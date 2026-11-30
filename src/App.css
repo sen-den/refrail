@@ -28,7 +28,7 @@ body,
 
 .app {
   display: grid;
-  grid-template-columns: 220px 220px 1fr 300px;
+  grid-template-columns: 260px 220px 1fr 300px;
   grid-template-rows: 1fr 24px;
   height: 100%;
 }
@@ -109,4 +109,232 @@ body,
 
 .warn {
   color: var(--warn);
+}
+
+.pane-title.with-action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+.icon-button {
+  background: none;
+  border: none;
+  border-radius: 4px;
+  color: var(--muted);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  padding: 3px 6px;
+  cursor: pointer;
+}
+
+.icon-button:hover {
+  background: var(--border);
+  color: var(--text);
+}
+
+/* Repository rail */
+
+.repo-list,
+.worktree-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.repo-list {
+  padding: 4px 0;
+}
+
+.repo-row,
+.worktree-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px 0 4px;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.repo-row:hover {
+  background: #33353a;
+}
+
+.repo-row.selected {
+  background: #2e436e;
+}
+
+.worktree-row {
+  padding-left: 26px;
+  color: var(--muted);
+}
+
+.submodule .repo-row {
+  padding-left: 18px;
+}
+
+.chevron {
+  width: 12px;
+  flex: none;
+  color: var(--muted);
+  text-align: center;
+  cursor: pointer;
+}
+
+.chevron.empty {
+  cursor: default;
+}
+
+.repo-name,
+.wt-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wt-name {
+  color: var(--text);
+  opacity: 0.85;
+}
+
+.branch {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #6f9ef8;
+  font-size: 12px;
+  text-align: right;
+}
+
+.branch.detached {
+  color: var(--muted);
+  font-style: italic;
+}
+
+.marker {
+  display: inline-block;
+  margin-right: 4px;
+  margin-left: 4px;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 14px;
+}
+
+.marker:first-child {
+  margin-left: 0;
+}
+
+.count {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.dot.dirty {
+  background: var(--warn);
+}
+
+.dot.unknown {
+  border: 1px solid var(--border);
+}
+
+/* Phase 1 log preview */
+
+.log-preview {
+  padding: 8px 0;
+}
+
+.summary {
+  margin: 0 12px 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.rows {
+  border-collapse: collapse;
+  width: 100%;
+  table-layout: auto;
+}
+
+.rows td {
+  padding: 0 8px 0 0;
+  height: 22px;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.rows td.graph {
+  padding-left: 4px;
+  width: 1px;
+}
+
+.graph-cell {
+  display: block;
+}
+
+.rows td.subject {
+  max-width: 0;
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rows td.author,
+.rows td.date,
+.rows td.hash {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.rows td.hash {
+  font-family: "JetBrains Mono", Consolas, monospace;
+}
+
+.ref {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: 11px;
+  line-height: 16px;
+  background: #3a3d42;
+  color: var(--text);
+}
+
+.ref.local {
+  background: #4b3f22;
+  color: #e5c07b;
+}
+
+.ref.remote {
+  background: #2c3e2e;
+  color: #8fc98f;
+}
+
+.ref.tag {
+  background: #3b3350;
+  color: #c3a6f0;
+}
+
+.ref.current {
+  outline: 1px solid #e5c07b;
+}
+
+.status-item {
+  margin-left: 16px;
 }
