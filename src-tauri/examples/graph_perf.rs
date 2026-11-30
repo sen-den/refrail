@@ -19,7 +19,7 @@ fn main() {
     }
     for path in paths {
         let started = Instant::now();
-        let commits = graph::log_command()
+        let commits = graph::log_command(&graph::LogFilter::default())
             .cwd(Path::new(&path))
             .stream()
             .map_err(|e| e.to_string())

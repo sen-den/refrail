@@ -2,17 +2,17 @@
 
 use std::io::BufRead;
 
-use super::{Commits, CommitsBuilder, Record, RefKind, RefLabel};
+use super::{Commits, CommitsBuilder, LogFilter, Record, RefKind, RefLabel};
 use crate::git::{self, Git};
 
 /// Fields of one record, each terminated by NUL (`-z` ends the record with NUL too):
-/// hash, parents, author name, author email, author time, decorations, subject.
-const FORMAT: &str = "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%D%x00%s";
+/// hash, parents, author name and email after `.mailmap`, author time, decorations, subject.
+const FORMAT: &str = "--format=%H%x00%P%x00%aN%x00%aE%x00%at%x00%D%x00%s";
 const FIELDS: usize = 7;
 
 /// Refs whose commits are not part of the history a person browses: stash entries, notes,
 /// `git maintenance` prefetch copies, filter-branch backups, replacements, bisect marks.
-const EXCLUDED: [&str; 6] = [
+pub(super) const EXCLUDED: [&str; 6] = [
     "refs/stash",
     "refs/notes/*",
     "refs/prefetch/*",
@@ -21,25 +21,26 @@ const EXCLUDED: [&str; 6] = [
     "refs/bisect/*",
 ];
 
-/// `git log --all --topo-order` with NUL-separated fields. `--all` includes the HEAD of every
-/// worktree, so detached agent worktrees show up.
-pub fn log_command() -> Git {
+/// `git log --topo-order` with NUL-separated fields over the filter's branches and paths;
+/// with no branches it is `--all`, which includes the HEAD of every worktree, so detached
+/// agent worktrees show up.
+pub fn log_command(filter: &LogFilter) -> Git {
     let mut args: Vec<String> = ["-c", "log.showSignature=false", "log"]
         .map(String::from)
         .to_vec();
-    args.extend(EXCLUDED.iter().map(|r| format!("--exclude={r}")));
     args.extend(
         [
-            "--all",
             "--topo-order",
             "-z",
             "--decorate=full",
             "--no-color",
             "--encoding=UTF-8",
+            "--use-mailmap",
             FORMAT,
         ]
         .map(String::from),
     );
+    args.extend(filter.walk_args());
     git::git(args).timeout(git::SLOW)
 }
 
@@ -217,7 +218,8 @@ mod tests {
         );
         let detached = sb.commit(&wt, "w.txt", "agent work");
 
-        let (graph, summary) = graph::load(&repo, &LayoutOptions::default()).unwrap();
+        let (graph, summary) =
+            graph::load(&repo, &LogFilter::default(), &LayoutOptions::default()).unwrap();
         let expected: usize = git_ok(
             &repo,
             &[
@@ -286,7 +288,8 @@ mod tests {
         let sb = Sandbox::new();
         let repo = sb.dir("empty");
         git_ok(&repo, &["init", "-q"]);
-        let (graph, _) = graph::load(&repo, &LayoutOptions::default()).unwrap();
+        let (graph, _) =
+            graph::load(&repo, &LogFilter::default(), &LayoutOptions::default()).unwrap();
         assert!(graph.is_empty());
         assert!(graph.rows(0, 50, false).is_empty());
     }
@@ -294,7 +297,7 @@ mod tests {
     #[test]
     fn reports_a_folder_that_is_not_a_repo() {
         let sb = Sandbox::new();
-        let err = graph::load(sb.path(), &LayoutOptions::default())
+        let err = graph::load(sb.path(), &LogFilter::default(), &LayoutOptions::default())
             .err()
             .expect("not a repo");
         assert!(err.to_string().contains("not a git repository"), "{err}");

@@ -77,6 +77,10 @@ pub struct Row {
     pub time: i64,
     pub parents: u32,
     pub refs: Vec<RefLabel>,
+    /// HEAD reaches this commit: it is on the current branch.
+    pub in_head: bool,
+    /// HEAD points at this commit.
+    pub is_head: bool,
     /// The commit's lane (0 = leftmost) and color id.
     pub lane: u16,
     pub color: i32,
@@ -97,6 +101,9 @@ pub struct Line {
     pub to: u16,
     pub up: bool,
     pub color: i32,
+    /// The edge stands for hidden commits (a filter or a collapsed linear branch).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub dotted: bool,
 }
 
 /// The visible end of a cut edge in lane `lane`, pointing up or down towards its hidden part.
@@ -295,6 +302,7 @@ impl Layout {
                             to,
                             up: false,
                             color,
+                            dotted: commits.is_dotted(edge_id),
                         }),
                         None => down_arrows[i].push(Arrow {
                             lane,
@@ -324,6 +332,7 @@ impl Layout {
                         to: l.from,
                         up: true,
                         color: l.color,
+                        dotted: l.dotted,
                     }));
                 }
                 for (lane, &elem) in order[i].iter().enumerate() {
@@ -350,6 +359,8 @@ impl Layout {
                     time: commits.time(row),
                     parents: commits.parents(row).len() as u32,
                     refs: commits.refs(row).iter().map(|(_, l)| l.clone()).collect(),
+                    in_head: commits.in_head(row),
+                    is_head: commits.head_row() == Some(row as u32),
                     lane,
                     color: self.color(self.layout_index[row]),
                     width: order[i].len() as u16,
@@ -621,7 +632,8 @@ mod tests {
                 from: 0,
                 to: 0,
                 up: false,
-                color: main
+                color: main,
+                dotted: false,
             }]
         );
         assert_eq!(rows[1].lines.len(), 2);
@@ -631,7 +643,8 @@ mod tests {
                 from: 0,
                 to: 0,
                 up: true,
-                color: main
+                color: main,
+                dotted: false,
             }]
         );
         assert!(rows.iter().all(|r| r.arrows.is_empty()));
@@ -680,13 +693,15 @@ mod tests {
                     from: 0,
                     to: 0,
                     up: false,
-                    color: main
+                    color: main,
+                    dotted: false,
                 },
                 Line {
                     from: 0,
                     to: 1,
                     up: false,
-                    color: 2
+                    color: 2,
+                    dotted: false,
                 }
             ]
         );
@@ -695,13 +710,15 @@ mod tests {
             from: 1,
             to: 0,
             up: false,
-            color: 2
+            color: 2,
+            dotted: false,
         }));
         assert!(rows[4].lines.contains(&Line {
             from: 0,
             to: 1,
             up: true,
-            color: 2
+            color: 2,
+            dotted: false,
         }));
     }
 
@@ -723,7 +740,8 @@ mod tests {
                 from: 0,
                 to: 1,
                 up: false,
-                color: java_hash("feature").wrapping_mul(13)
+                color: java_hash("feature").wrapping_mul(13),
+                dotted: false,
             }]
         );
     }
@@ -979,6 +997,7 @@ mod tests {
                         to: line.from,
                         up: !line.up,
                         color: line.color,
+                        dotted: line.dotted,
                     };
                     assert!(
                         other.lines.contains(&mirror),

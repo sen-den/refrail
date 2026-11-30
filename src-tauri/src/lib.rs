@@ -15,21 +15,77 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::discovery::Repo;
-use crate::graph::{Graph, GraphSummary, Row};
+use crate::graph::{Author, Graph, GraphSummary, LogFilter, Row};
 use crate::settings::Settings;
 use crate::watch::RefWatcher;
 
 /// Event sent to the UI with the ids of repos whose refs moved.
 const REPO_CHANGED: &str = "repo-changed";
 
-/// Graphs kept in memory; opening another repo drops the least recently loaded one.
+/// Graphs kept in memory (the full history and filtered views alike); loading another drops
+/// the least recently used one.
 const KEPT_GRAPHS: usize = 4;
 
 struct AppState {
     settings: Settings,
-    /// Loaded graphs by the path they were loaded from, least recently loaded first.
-    graphs: Mutex<Vec<(String, Arc<Graph>)>>,
+    graphs: Mutex<GraphStore>,
     watcher: RefWatcher,
+}
+
+/// Loaded views by key, least recently used first.
+#[derive(Default)]
+struct GraphStore {
+    views: Vec<View>,
+}
+
+struct View {
+    key: String,
+    path: String,
+    graph: Arc<Graph>,
+    summary: GraphSummary,
+}
+
+impl GraphStore {
+    fn get(&mut self, key: &str) -> Option<(Arc<Graph>, GraphSummary)> {
+        let index = self.views.iter().position(|v| v.key == key)?;
+        let view = self.views.remove(index);
+        let found = (Arc::clone(&view.graph), view.summary.clone());
+        self.views.push(view);
+        Some(found)
+    }
+
+    fn put(
+        &mut self,
+        path: &str,
+        key: String,
+        graph: Graph,
+        mut summary: GraphSummary,
+    ) -> Arc<Graph> {
+        summary.key = key.clone();
+        let graph = Arc::new(graph);
+        self.views.retain(|v| v.key != key);
+        self.views.push(View {
+            key,
+            path: path.to_string(),
+            graph: Arc::clone(&graph),
+            summary,
+        });
+        let excess = self.views.len().saturating_sub(KEPT_GRAPHS);
+        self.views.drain(..excess);
+        graph
+    }
+
+    fn forget(&mut self, path: &str) {
+        self.views.retain(|v| v.path != path);
+    }
+}
+
+/// The key of a view: the repo path and the filter, as the UI passes them back.
+fn view_key(path: &str, filter: &LogFilter) -> String {
+    format!(
+        "{path}\n{}",
+        serde_json::to_string(filter).unwrap_or_default()
+    )
 }
 
 #[derive(Serialize)]
@@ -98,45 +154,105 @@ async fn refresh_repo(app: AppHandle, path: String) -> Result<Repo, String> {
     .await
 }
 
-/// Reads and lays out the whole history of the repo at `path`, replacing any earlier copy.
+/// Reads and lays out the history of the repo at `path` as the filter narrows it, and returns
+/// its summary with the key the other graph commands take. A view already loaded is reused
+/// unless `reload` is set (refs moved), which drops every view of the repo.
 #[tauri::command]
-async fn graph_load(app: AppHandle, path: String) -> Result<GraphSummary, String> {
+async fn graph_load(
+    app: AppHandle,
+    path: String,
+    filter: Option<LogFilter>,
+    reload: Option<bool>,
+) -> Result<GraphSummary, String> {
     blocking(move || {
         let state = app.state::<AppState>();
-        let (graph, summary) =
-            graph::load(Path::new(&path), &state.settings.layout).map_err(|e| e.to_string())?;
-        let mut graphs = state.graphs.lock().unwrap_or_else(PoisonError::into_inner);
-        graphs.retain(|(p, _)| *p != path);
-        graphs.push((path, Arc::new(graph)));
-        let excess = graphs.len().saturating_sub(KEPT_GRAPHS);
-        graphs.drain(..excess);
-        Ok(summary)
+        let filter = filter.unwrap_or_default();
+        filter.validate()?;
+        let store = || state.graphs.lock().unwrap_or_else(PoisonError::into_inner);
+        if reload.unwrap_or(false) {
+            store().forget(&path);
+        }
+        let key = view_key(&path, &filter);
+        if let Some((_, summary)) = store().get(&key) {
+            return Ok(summary);
+        }
+        let layout = &state.settings.layout;
+        let base_filter = filter.structural();
+        let base_key = view_key(&path, &base_filter);
+        let base = match store().get(&base_key) {
+            Some((graph, _)) => graph,
+            None => {
+                let (graph, summary) = graph::load(Path::new(&path), &base_filter, layout)
+                    .map_err(|e| e.to_string())?;
+                store().put(&path, base_key.clone(), graph, summary)
+            }
+        };
+        if key != base_key {
+            let (graph, summary) = graph::narrow(&base, Path::new(&path), &filter, layout)
+                .map_err(|e| e.to_string())?;
+            store().put(&path, key.clone(), graph, summary);
+        }
+        store()
+            .get(&key)
+            .map(|(_, summary)| summary)
+            .ok_or_else(|| "the view was dropped while loading".to_string())
     })
     .await
 }
 
-/// Rows `offset..offset + count` of a graph loaded with `graph_load`.
+fn loaded(app: &AppHandle, key: &str) -> Result<Arc<Graph>, String> {
+    app.state::<AppState>()
+        .graphs
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(key)
+        .map(|(graph, _)| graph)
+        .ok_or_else(|| "this view is no longer loaded".to_string())
+}
+
+/// Rows `offset..offset + count` of a view loaded with `graph_load`.
 #[tauri::command]
 async fn graph_rows(
     app: AppHandle,
-    path: String,
+    key: String,
     offset: usize,
     count: usize,
     show_long_edges: Option<bool>,
 ) -> Result<Vec<Row>, String> {
     blocking(move || {
-        let state = app.state::<AppState>();
-        let graph = state
-            .graphs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .find(|(p, _)| *p == path)
-            .map(|(_, g)| Arc::clone(g))
-            .ok_or_else(|| format!("no graph loaded for {path}"))?;
+        let graph = loaded(&app, &key)?;
         Ok(graph.rows(offset, count.min(2000), show_long_edges.unwrap_or(false)))
     })
     .await
+}
+
+/// The rows of commits in a view (None for a commit the view does not show), so the UI can
+/// keep its selection across a reload and jump to a branch.
+#[tauri::command]
+async fn graph_find(
+    app: AppHandle,
+    key: String,
+    oids: Vec<String>,
+) -> Result<Vec<Option<u32>>, String> {
+    blocking(move || {
+        let graph = loaded(&app, &key)?;
+        Ok(oids
+            .iter()
+            .map(|oid| {
+                graph.commits.find(oid).or_else(|| {
+                    let rows = graph.commits.find_prefix(oid);
+                    (rows.len() == 1).then(|| rows[0])
+                })
+            })
+            .collect())
+    })
+    .await
+}
+
+/// Authors of a view with their commit counts, for the User filter.
+#[tauri::command]
+async fn graph_authors(app: AppHandle, key: String) -> Result<Vec<Author>, String> {
+    blocking(move || Ok(loaded(&app, &key)?.commits.authors())).await
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -150,7 +266,7 @@ pub fn run() {
             });
             app.manage(AppState {
                 settings: Settings::load(),
-                graphs: Mutex::new(Vec::new()),
+                graphs: Mutex::new(GraphStore::default()),
                 watcher,
             });
             Ok(())
@@ -160,7 +276,9 @@ pub fn run() {
             discover,
             refresh_repo,
             graph_load,
-            graph_rows
+            graph_rows,
+            graph_find,
+            graph_authors
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

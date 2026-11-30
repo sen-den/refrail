@@ -4,6 +4,7 @@
 //! Row `r` is the r-th commit in topological order: children always come before parents, so
 //! every edge points down. The UI asks for windows of rows (`Graph::rows`) and virtualizes.
 
+mod filter;
 mod layout;
 mod log;
 
@@ -15,11 +16,24 @@ use serde::Serialize;
 
 use crate::git::GitError;
 
+pub use filter::LogFilter;
 pub use layout::{Arrow, Layout, LayoutOptions, Line, LongEdges, Row};
 pub use log::{log_command, parse_log};
 
 /// A parent outside the log (a shallow clone's boundary): the edge has no lower end.
 pub const NONE: u32 = u32::MAX;
+
+/// Most nearest-kept-ancestors a hidden commit passes on when a view is narrowed. Real
+/// histories need one to three; the cap only guards against pathological merge fans.
+const MAX_FRONTIER: usize = 16;
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Author {
+    pub name: String,
+    pub email: String,
+    pub commits: u32,
+}
 
 /// One parent link: from the child's row (`up`) to the parent's row (`down`, or [`NONE`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +79,13 @@ pub struct Commits {
     subject_start: Vec<u32>,
     refs: Vec<(u32, RefLabel)>,
     by_prefix: Vec<(u64, u32)>,
+    /// The row HEAD points at in the worktree the log ran in, or [`NONE`].
+    head_row: u32,
+    /// Rows reachable from HEAD: the current branch, which the log tints.
+    in_head: Vec<bool>,
+    /// Per edge: it skips commits hidden by a filter or a collapsed linear branch. Empty when
+    /// nothing is hidden.
+    dotted: Vec<bool>,
 }
 
 impl Commits {
@@ -99,6 +120,164 @@ impl Commits {
                 .sum::<usize>()
             + self.refs.capacity() * size_of::<(u32, RefLabel)>()
             + self.by_prefix.capacity() * size_of::<(u64, u32)>()
+            + self.in_head.capacity()
+            + self.dotted.capacity()
+    }
+
+    /// The row HEAD points at, if it is in this log.
+    pub fn head_row(&self) -> Option<u32> {
+        (self.head_row != NONE).then_some(self.head_row)
+    }
+
+    /// Whether HEAD reaches this row (the row is on the current branch).
+    pub fn in_head(&self, row: usize) -> bool {
+        self.in_head.get(row).copied().unwrap_or(false)
+    }
+
+    /// Whether an edge (by id) stands for commits that are hidden.
+    pub fn is_dotted(&self, edge_id: u32) -> bool {
+        self.dotted.get(edge_id as usize).copied().unwrap_or(false)
+    }
+
+    /// Authors with their commit counts, most commits first.
+    pub fn authors(&self) -> Vec<Author> {
+        let mut counts = vec![0u32; self.people.len()];
+        for &p in &self.author_of {
+            counts[p as usize] += 1;
+        }
+        let mut authors: Vec<Author> = self
+            .people
+            .iter()
+            .zip(counts)
+            .filter(|(_, commits)| *commits > 0)
+            .map(|((name, email), commits)| Author {
+                name: name.clone(),
+                email: email.clone(),
+                commits,
+            })
+            .collect();
+        authors.sort_by(|a, b| b.commits.cmp(&a.commits).then(a.name.cmp(&b.name)));
+        authors
+    }
+
+    /// Number of children of every row.
+    fn child_counts(&self) -> Vec<u32> {
+        let mut children = vec![0u32; self.len()];
+        for e in self.edges.iter().filter(|e| e.down != NONE) {
+            children[e.down as usize] += 1;
+        }
+        children
+    }
+
+    /// The commits with `keep[row]` set, in the same order, each linked to its nearest kept
+    /// ancestors the way `git log --parents` rewrites parents for a path filter. A link that
+    /// skips hidden commits is dotted.
+    pub fn subset(&self, keep: &[bool]) -> Commits {
+        let n = self.len();
+        assert_eq!(keep.len(), n);
+        let mut new_row = vec![NONE; n];
+        let mut kept = 0u32;
+        for row in 0..n {
+            if keep[row] {
+                new_row[row] = kept;
+                kept += 1;
+            }
+        }
+        // Nearest kept ancestors of every hidden row, parents first (bottom-up), so each row
+        // reuses its parents' answers.
+        let mut frontier: Vec<Vec<u32>> = vec![Vec::new(); n];
+        for row in (0..n).rev() {
+            if keep[row] {
+                continue;
+            }
+            let mut found: Vec<u32> = Vec::new();
+            for e in self.parents(row).iter().filter(|e| e.down != NONE) {
+                let p = e.down as usize;
+                let reached: &[u32] = if keep[p] { &[p as u32] } else { &frontier[p] };
+                for &q in reached {
+                    if found.len() < MAX_FRONTIER && !found.contains(&q) {
+                        found.push(q);
+                    }
+                }
+            }
+            frontier[row] = found;
+        }
+
+        let mut c = Commits {
+            hex_len: self.hex_len,
+            people: self.people.clone(),
+            head_row: NONE,
+            ..Default::default()
+        };
+        c.subject_start.push(0);
+        c.edge_start.push(0);
+        for row in (0..n).filter(|&r| keep[r]) {
+            let up = new_row[row];
+            c.oids.push_str(self.oid(row));
+            c.author_of.push(self.author_of[row]);
+            c.times.push(self.times[row]);
+            c.subjects.push_str(self.subject(row));
+            c.subject_start.push(c.subjects.len() as u32);
+            c.in_head.push(self.in_head(row));
+            if self.head_row == row as u32 {
+                c.head_row = up;
+            }
+            c.refs
+                .extend(self.refs(row).iter().map(|(_, l)| (up, l.clone())));
+            let first = c.edges.len();
+            for (e, id) in self.parents(row).iter().zip(self.edge_ids(row)) {
+                let mut link = |down: u32, dotted: bool| {
+                    if down == NONE || !c.edges[first..].iter().any(|x| x.down == down) {
+                        c.edges.push(Edge { up, down });
+                        c.dotted.push(dotted);
+                    }
+                };
+                if e.down == NONE {
+                    link(NONE, false);
+                } else if keep[e.down as usize] {
+                    link(new_row[e.down as usize], self.is_dotted(id));
+                } else {
+                    for &q in &frontier[e.down as usize] {
+                        link(new_row[q as usize], true);
+                    }
+                }
+            }
+            c.edge_start.push(c.edges.len() as u32);
+        }
+        c.by_prefix = prefix_index(&c);
+        if !c.dotted.contains(&true) {
+            c.dotted = Vec::new();
+        }
+        c
+    }
+
+    /// Rows a collapsed view hides: commits inside a linear run (one parent, one child, no
+    /// refs, not HEAD) whose neighbours are inside the run too. Each run keeps its two ends,
+    /// joined by a dotted edge, as the JetBrains log collapses linear branches.
+    pub fn linear_interior(&self) -> Vec<bool> {
+        let n = self.len();
+        let children = self.child_counts();
+        let mut child_of = vec![NONE; n];
+        for e in self.edges.iter().filter(|e| e.down != NONE) {
+            child_of[e.down as usize] = e.up;
+        }
+        let linear: Vec<bool> = (0..n)
+            .map(|r| {
+                let parents = self.parents(r);
+                parents.len() == 1
+                    && parents[0].down != NONE
+                    && children[r] == 1
+                    && self.refs(r).is_empty()
+                    && self.head_row != r as u32
+            })
+            .collect();
+        (0..n)
+            .map(|r| {
+                linear[r]
+                    && linear[self.parents(r)[0].down as usize]
+                    && linear[child_of[r] as usize]
+            })
+            .collect()
     }
 
     pub fn oid(&self, row: usize) -> &str {
@@ -263,15 +442,7 @@ impl CommitsBuilder {
         if c.subject_start.is_empty() {
             c.subject_start.push(0);
         }
-        c.by_prefix = (0..rows)
-            .map(|row| {
-                (
-                    prefix_key(&c.oids[row * c.hex_len..(row + 1) * c.hex_len]),
-                    row as u32,
-                )
-            })
-            .collect();
-        c.by_prefix.sort_unstable();
+        c.by_prefix = prefix_index(&c);
 
         c.edge_start = Vec::with_capacity(rows + 1);
         c.edge_start.push(0);
@@ -301,8 +472,43 @@ impl CommitsBuilder {
         c.times.shrink_to_fit();
         c.refs.shrink_to_fit();
         c.people.shrink_to_fit();
+        mark_head(&mut c);
         c
     }
+}
+
+/// Finds the row HEAD points at (its branch label is `current`, or a detached `HEAD` label)
+/// and marks every row it reaches.
+fn mark_head(c: &mut Commits) {
+    c.head_row = c
+        .refs
+        .iter()
+        .find(|(_, l)| l.current)
+        .map_or(NONE, |(row, _)| *row);
+    c.in_head = vec![false; c.len()];
+    if c.head_row == NONE {
+        return;
+    }
+    let mut stack = vec![c.head_row];
+    while let Some(row) = stack.pop() {
+        if std::mem::replace(&mut c.in_head[row as usize], true) {
+            continue;
+        }
+        stack.extend(
+            c.parents(row as usize)
+                .iter()
+                .map(|e| e.down)
+                .filter(|&d| d != NONE && !c.in_head[d as usize]),
+        );
+    }
+}
+
+fn prefix_index(c: &Commits) -> Vec<(u64, u32)> {
+    let mut index: Vec<(u64, u32)> = (0..c.len())
+        .map(|row| (prefix_key(c.oid(row)), row as u32))
+        .collect();
+    index.sort_unstable();
+    index
 }
 
 fn prefix_key(oid: &str) -> u64 {
@@ -319,8 +525,12 @@ pub struct Graph {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GraphSummary {
+    /// The name `graph_rows` and the other graph commands know this view by.
+    pub key: String,
     pub rows: u32,
     pub heads: u32,
+    /// The row HEAD points at, when it is in this view.
+    pub head_row: Option<u32>,
     /// Running `git log` and parsing its output as it streams in.
     pub log_ms: u64,
     pub layout_ms: u64,
@@ -351,10 +561,31 @@ impl Graph {
     }
 }
 
-/// Reads the whole history of the repo at `path` and lays it out.
-pub fn load(path: &Path, options: &LayoutOptions) -> Result<(Graph, GraphSummary), GitError> {
+impl Graph {
+    fn summary(&self, log_ms: u64, layout_ms: u64) -> GraphSummary {
+        GraphSummary {
+            key: String::new(),
+            rows: self.len() as u32,
+            heads: self.layout.head_count() as u32,
+            head_row: self.commits.head_row(),
+            log_ms,
+            layout_ms,
+            long_edge_min: self.layout.long_edges().min_len,
+            long_edge_visible: self.layout.long_edges().visible_part,
+        }
+    }
+}
+
+/// Reads the history of the repo at `path` that git itself narrows: the filter's branches
+/// (all refs when it names none) and paths. Users, dates, text and collapsing are applied
+/// afterwards by [`narrow`].
+pub fn load(
+    path: &Path,
+    filter: &LogFilter,
+    options: &LayoutOptions,
+) -> Result<(Graph, GraphSummary), GitError> {
     let started = Instant::now();
-    let mut stream = log_command().cwd(path).stream()?;
+    let mut stream = log_command(filter).cwd(path).stream()?;
     let commits = match parse_log(&mut stream) {
         Ok(commits) => commits,
         Err(message) => {
@@ -371,14 +602,47 @@ pub fn load(path: &Path, options: &LayoutOptions) -> Result<(Graph, GraphSummary
 
     let started = Instant::now();
     let graph = Graph::new(commits, options);
-    let summary = GraphSummary {
-        rows: graph.len() as u32,
-        heads: graph.layout.head_count() as u32,
-        log_ms,
-        layout_ms: started.elapsed().as_millis() as u64,
-        long_edge_min: graph.layout.long_edges().min_len,
-        long_edge_visible: graph.layout.long_edges().visible_part,
-    };
+    let summary = graph.summary(log_ms, started.elapsed().as_millis() as u64);
+    Ok((graph, summary))
+}
+
+/// Narrows a history loaded by [`load`] (for the same branches and paths) to the commits that
+/// match the filter's users, dates and text, then collapses linear branches if asked. Hidden
+/// commits are bridged by dotted edges.
+pub fn narrow(
+    base: &Graph,
+    path: &Path,
+    filter: &LogFilter,
+    options: &LayoutOptions,
+) -> Result<(Graph, GraphSummary), GitError> {
+    let started = Instant::now();
+    let commits = &base.commits;
+    let mut keep = vec![true; commits.len()];
+    if let Some(command) = filter::match_command(filter) {
+        let text = command.cwd(path).text()?;
+        keep.fill(false);
+        for oid in text.split_ascii_whitespace() {
+            if let Some(row) = commits.find(oid) {
+                keep[row as usize] = true;
+            }
+        }
+        if let Some(prefix) = filter.hash_prefix() {
+            for row in commits.find_prefix(prefix) {
+                keep[row as usize] = true;
+            }
+        }
+    }
+    let log_ms = started.elapsed().as_millis() as u64;
+
+    let started = Instant::now();
+    let mut narrowed = commits.subset(&keep);
+    if filter.collapse_linear {
+        let hidden = narrowed.linear_interior();
+        let keep: Vec<bool> = hidden.iter().map(|h| !h).collect();
+        narrowed = narrowed.subset(&keep);
+    }
+    let graph = Graph::new(narrowed, options);
+    let summary = graph.summary(log_ms, started.elapsed().as_millis() as u64);
     Ok((graph, summary))
 }
 
@@ -480,6 +744,116 @@ mod tests {
         assert_eq!(
             c.find_prefix("00000000000000000000000000000000000000"),
             vec![0, 1, 2, 3]
+        );
+    }
+
+    fn links(c: &Commits) -> Vec<Vec<(u32, bool)>> {
+        (0..c.len())
+            .map(|r| {
+                c.parents(r)
+                    .iter()
+                    .zip(c.edge_ids(r))
+                    .map(|(e, id)| (e.down, c.is_dotted(id)))
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// M merges F2 into main; keeping M, F1 and A links M to A (through C and B) and to F1
+    /// (through F2), each by a dotted edge.
+    #[test]
+    fn a_subset_links_commits_to_their_nearest_kept_ancestors() {
+        let c = synthetic::commits(
+            &[
+                ("M", &["C", "F2"]),
+                ("F2", &["F1"]),
+                ("F1", &["B"]),
+                ("C", &["B"]),
+                ("B", &["A"]),
+                ("A", &[]),
+            ],
+            &[
+                ("M", "HEAD -> refs/heads/main"),
+                ("F1", "refs/heads/feature"),
+            ],
+        );
+        let keep = [true, false, true, false, false, true];
+        let s = c.subset(&keep);
+        assert_eq!(s.len(), 3);
+        assert_eq!((s.subject(0), s.subject(1), s.subject(2)), ("M", "F1", "A"));
+        assert_eq!(
+            links(&s),
+            [vec![(2, true), (1, true)], vec![(2, true)], vec![]]
+        );
+        assert_eq!(s.refs(1)[0].1.name, "feature");
+        assert_eq!(s.head_row(), Some(0));
+        assert_eq!(s.find(c.oid(2)), Some(1));
+        assert_eq!(s.author(1), ("Author", "author@example.com"));
+
+        // Keeping everything changes nothing and draws no dotted edge.
+        let all = c.subset(&[true; 6]);
+        assert_eq!(links(&all), links(&c));
+        assert!(all.dotted.is_empty());
+    }
+
+    #[test]
+    fn collapsing_keeps_the_ends_of_each_linear_run() {
+        let c = synthetic::commits(
+            &[
+                ("C5", &["C4"]),
+                ("C4", &["C3"]),
+                ("C3", &["C2"]),
+                ("C2", &["C1"]),
+                ("C1", &["C0"]),
+                ("C0", &[]),
+            ],
+            &[("C5", "HEAD -> refs/heads/main")],
+        );
+        let hidden = c.linear_interior();
+        assert_eq!(hidden, [false, false, true, true, false, false]);
+        let keep: Vec<bool> = hidden.iter().map(|h| !h).collect();
+        let s = c.subset(&keep);
+        let subjects: Vec<&str> = (0..s.len()).map(|r| s.subject(r)).collect();
+        assert_eq!(subjects, ["C5", "C4", "C1", "C0"]);
+        assert_eq!(
+            links(&s),
+            [vec![(1, false)], vec![(2, true)], vec![(3, false)], vec![]]
+        );
+    }
+
+    #[test]
+    fn marks_the_rows_head_reaches() {
+        let c = synthetic::commits(
+            &[("F", &["B"]), ("M", &["B"]), ("B", &["A"]), ("A", &[])],
+            &[
+                ("F", "refs/heads/feature"),
+                ("M", "HEAD -> refs/heads/main"),
+            ],
+        );
+        assert_eq!(c.head_row(), Some(1));
+        let reached: Vec<bool> = (0..c.len()).map(|r| c.in_head(r)).collect();
+        assert_eq!(reached, [false, true, true, true]);
+        let rows = Graph::new(c, &LayoutOptions::default()).rows(0, 4, false);
+        let heads: Vec<bool> = rows.iter().map(|r| r.is_head).collect();
+        assert_eq!(heads, [false, true, false, false]);
+
+        let detached = synthetic::commits(&[("X", &["Y"]), ("Y", &[])], &[("Y", "HEAD")]);
+        assert_eq!(detached.head_row(), Some(1));
+        assert!(!detached.in_head(0));
+        let none = synthetic::commits(&[("X", &[])], &[]);
+        assert_eq!(none.head_row(), None);
+    }
+
+    #[test]
+    fn counts_commits_per_author() {
+        let c = synthetic::commits(&[("B", &["A"]), ("A", &[])], &[]);
+        assert_eq!(
+            c.authors(),
+            [Author {
+                name: "Author".into(),
+                email: "author@example.com".into(),
+                commits: 2
+            }]
         );
     }
 

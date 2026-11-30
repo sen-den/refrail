@@ -57,7 +57,7 @@ export default function LogPreview({ repo, version }: { repo: Repo; version: num
       .then((s) => {
         if (cancelled) return;
         setSummary(s);
-        return invoke<GraphRow[]>("graph_rows", { path: repo.path, offset: 0, count: PREVIEW_ROWS });
+        return invoke<GraphRow[]>("graph_rows", { key: s.key, offset: 0, count: PREVIEW_ROWS });
       })
       .then((r) => {
         if (!cancelled && r) setRows(r);

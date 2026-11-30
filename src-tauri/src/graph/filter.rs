@@ -1,0 +1,426 @@
+//! What the log toolbar narrows the history to.
+//!
+//! Branches and paths go to the graph's own `git log` (with `--parents`, so git rewrites the
+//! parents of a path-limited history). Users, dates and text are matched by a second
+//! `git log --format=%H` over the same refs and paths, and the graph is narrowed to those
+//! commits in Rust: git does not rewrite parents past commits hidden by `--author` or
+//! `--grep`, so the nearest shown ancestors are found in the loaded history instead.
+
+use serde::{Deserialize, Serialize};
+
+use crate::git::{self, Git};
+
+/// Longest text, path or name the filter accepts, as a guard against pasted junk.
+const MAX_LEN: usize = 1000;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LogFilter {
+    /// Full ref names (`refs/heads/dev`, `refs/remotes/origin/dev`) or `HEAD`. Empty: every
+    /// ref, as `--all`.
+    pub branches: Vec<String>,
+    /// Paths relative to the repository root.
+    pub paths: Vec<String>,
+    /// Author names as the log shows them (after `.mailmap`), matched exactly.
+    pub users: Vec<String>,
+    /// Dates in a form git's date parser takes, such as `2026-11-01 00:00`.
+    pub since: Option<String>,
+    pub until: Option<String>,
+    /// Text searched in the whole commit message; a hex string of 4+ digits also matches
+    /// commit ids starting with it.
+    pub text: Option<String>,
+    pub regex: bool,
+    pub match_case: bool,
+    /// Hide the middle of linear runs, as the JetBrains log's "Collapse linear branches".
+    pub collapse_linear: bool,
+}
+
+impl LogFilter {
+    /// The part git applies while reading the graph itself.
+    pub fn structural(&self) -> LogFilter {
+        LogFilter {
+            branches: self.branches.clone(),
+            paths: self.paths.clone(),
+            ..Default::default()
+        }
+    }
+
+    pub fn is_structural(&self) -> bool {
+        *self == self.structural()
+    }
+
+    fn text(&self) -> Option<&str> {
+        self.text.as_deref().filter(|t| !t.is_empty())
+    }
+
+    /// The text when it can be the start of a commit id.
+    pub fn hash_prefix(&self) -> Option<&str> {
+        self.text()
+            .filter(|t| (4..=64).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_hexdigit()))
+    }
+
+    /// Rejects values that could be read as options or that no ref or path can have.
+    pub fn validate(&self) -> Result<(), String> {
+        for branch in &self.branches {
+            let ok = (branch == "HEAD" || branch.starts_with("refs/"))
+                && !branch.contains("..")
+                && !branch.bytes().any(|b| b.is_ascii_control() || b == b' ');
+            if !ok {
+                return Err(format!("not a branch: {branch:?}"));
+            }
+        }
+        for path in &self.paths {
+            if path.is_empty() || path.len() > MAX_LEN || path.contains('\0') {
+                return Err(format!("not a path: {path:?}"));
+            }
+        }
+        for user in &self.users {
+            if user.is_empty() || user.len() > MAX_LEN || user.contains(['\0', '\n']) {
+                return Err(format!("not a user: {user:?}"));
+            }
+        }
+        for date in [&self.since, &self.until].into_iter().flatten() {
+            let ok = !date.is_empty()
+                && !date.starts_with('-')
+                && date.len() <= 40
+                && date
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b" :.-+".contains(&b));
+            if !ok {
+                return Err(format!("not a date: {date:?}"));
+            }
+        }
+        if let Some(text) = &self.text
+            && (text.len() > MAX_LEN || text.contains(['\0', '\n']))
+        {
+            return Err("the search text is too long or has line breaks".into());
+        }
+        Ok(())
+    }
+
+    /// The revisions and paths every git log of this filter walks.
+    pub(super) fn walk_args(&self) -> Vec<String> {
+        let mut args = Vec::new();
+        if self.branches.is_empty() {
+            args.extend(
+                super::log::EXCLUDED
+                    .iter()
+                    .map(|r| format!("--exclude={r}")),
+            );
+            args.push("--all".into());
+        }
+        if !self.paths.is_empty() {
+            args.push("--parents".into());
+        }
+        args.push("--end-of-options".into());
+        args.extend(self.branches.iter().cloned());
+        args.push("--".into());
+        args.extend(self.paths.iter().cloned());
+        args
+    }
+}
+
+/// `git log --format=%H` listing the commits that match the users, dates and text of the
+/// filter, or None when the filter has none of those.
+pub fn match_command(filter: &LogFilter) -> Option<Git> {
+    let text = filter.text();
+    if filter.users.is_empty() && filter.since.is_none() && filter.until.is_none() && text.is_none()
+    {
+        return None;
+    }
+    let mut args: Vec<String> = vec![
+        "-c".into(),
+        "log.showSignature=false".into(),
+        "log".into(),
+        "--use-mailmap".into(),
+        "--format=%H".into(),
+    ];
+    // `--fixed-strings` would apply to the author patterns too, so a plain-text search is
+    // escaped into a basic regex instead; a regex search makes every pattern extended.
+    let extended = text.is_some() && filter.regex;
+    for user in &filter.users {
+        args.push(format!("--author=^{} <", escape_regex(user, extended)));
+    }
+    if let Some(since) = &filter.since {
+        args.push(format!("--since={since}"));
+    }
+    if let Some(until) = &filter.until {
+        args.push(format!("--until={until}"));
+    }
+    if let Some(text) = text {
+        if filter.regex {
+            args.push(format!("--grep={text}"));
+            args.push("--extended-regexp".into());
+        } else {
+            args.push(format!("--grep={}", escape_regex(text, false)));
+        }
+    }
+    if !filter.match_case {
+        // Also makes the author match case-insensitive; harmless for exact names.
+        args.push("--regexp-ignore-case".into());
+    }
+    args.extend(filter.walk_args());
+    Some(git::git(args).timeout(git::SLOW))
+}
+
+/// Escapes a literal for a basic or an extended regular expression. In a basic one `+?(){}|`
+/// are literal, and escaping them would turn them into operators.
+fn escape_regex(text: &str, extended: bool) -> String {
+    let mut out = String::with_capacity(text.len() + 4);
+    for c in text.chars() {
+        let special = matches!(c, '\\' | '.' | '[' | ']' | '*' | '^' | '$')
+            || (extended && matches!(c, '+' | '?' | '(' | ')' | '{' | '}' | '|'));
+        if special {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splits_what_git_narrows_from_what_is_matched_afterwards() {
+        let filter = LogFilter {
+            branches: vec!["refs/heads/dev".into()],
+            users: vec!["Ann".into()],
+            ..Default::default()
+        };
+        assert_eq!(filter.structural().branches, ["refs/heads/dev"]);
+        assert!(filter.structural().users.is_empty());
+        assert!(!filter.is_structural());
+        assert!(filter.structural().is_structural());
+    }
+
+    #[test]
+    fn refuses_values_git_would_read_as_options() {
+        let bad = [
+            LogFilter {
+                branches: vec!["--output=x".into()],
+                ..Default::default()
+            },
+            LogFilter {
+                branches: vec!["refs/heads/a..refs/heads/b".into()],
+                ..Default::default()
+            },
+            LogFilter {
+                since: Some("--all".into()),
+                ..Default::default()
+            },
+            LogFilter {
+                since: Some("2026-11-01;rm".into()),
+                ..Default::default()
+            },
+            LogFilter {
+                text: Some("a\nb".into()),
+                ..Default::default()
+            },
+        ];
+        for filter in bad {
+            assert!(filter.validate().is_err(), "{filter:?}");
+        }
+        let good = LogFilter {
+            branches: vec!["HEAD".into(), "refs/remotes/origin/dev".into()],
+            paths: vec!["src/app dir".into()],
+            users: vec!["Ann O'Neil".into()],
+            since: Some("2026-11-01 00:00".into()),
+            until: Some("2026-11-30 23:59:59".into()),
+            text: Some("fix(log): [x]".into()),
+            ..Default::default()
+        };
+        assert_eq!(good.validate(), Ok(()));
+    }
+
+    #[test]
+    fn walks_all_refs_or_the_chosen_branches_and_ends_options_first() {
+        let all = LogFilter::default().walk_args();
+        assert!(all.contains(&"--all".to_string()));
+        assert!(all.contains(&"--exclude=refs/stash".to_string()));
+        assert_eq!(all[all.len() - 2..], ["--end-of-options", "--"]);
+
+        let some = LogFilter {
+            branches: vec!["refs/heads/dev".into()],
+            paths: vec!["src".into()],
+            ..Default::default()
+        }
+        .walk_args();
+        assert_eq!(
+            some,
+            [
+                "--parents",
+                "--end-of-options",
+                "refs/heads/dev",
+                "--",
+                "src"
+            ]
+        );
+    }
+
+    #[test]
+    fn recognises_hash_prefixes() {
+        let text = |t: &str| LogFilter {
+            text: Some(t.into()),
+            ..Default::default()
+        };
+        assert_eq!(text("4654de16").hash_prefix(), Some("4654de16"));
+        assert_eq!(text("abc").hash_prefix(), None);
+        assert_eq!(text("fix").hash_prefix(), None);
+        assert!(match_command(&LogFilter::default()).is_none());
+        assert!(match_command(&text("fix")).is_some());
+    }
+
+    #[test]
+    fn escapes_literals_for_both_regex_kinds() {
+        assert_eq!(escape_regex("A. B [x] (y)", false), r"A\. B \[x\] (y)");
+        assert_eq!(escape_regex("A. B [x] (y)", true), r"A\. B \[x\] \(y\)");
+    }
+
+    use crate::graph::{self, Graph, LayoutOptions};
+    use crate::testutil::{Sandbox, git_ok};
+    use std::path::Path;
+
+    /// main: initial - fix(a) by Ann - docs by Bob - feat(b) by Ann under her old address
+    /// (mapped by `.mailmap`) - chore by Bob touching `src/`.
+    fn team_repo(sb: &Sandbox) -> std::path::PathBuf {
+        let repo = sb.repo("repo");
+        let as_user = |name: &str, email: &str, file: &str, message: &str| {
+            std::fs::create_dir_all(repo.join(file).parent().unwrap()).unwrap();
+            std::fs::write(repo.join(file), message).unwrap();
+            git_ok(&repo, &["add", file]);
+            sb.git_timed(
+                &repo,
+                &[
+                    "-c",
+                    &format!("user.name={name}"),
+                    "-c",
+                    &format!("user.email={email}"),
+                    "commit",
+                    "-q",
+                    "-m",
+                    message,
+                ],
+            );
+        };
+        std::fs::write(
+            repo.join(".mailmap"),
+            "Ann <ann@new.example> <ann@old.example>\n",
+        )
+        .unwrap();
+        as_user("Ann", "ann@new.example", "a.txt", "fix(a): the first fix");
+        as_user("Bob", "bob@example.com", "docs.md", "docs: explain it");
+        as_user("Ann Old", "ann@old.example", "b.txt", "feat(b): a feature");
+        as_user("Bob", "bob@example.com", "src/main.rs", "chore: tidy src");
+        repo
+    }
+
+    fn view(repo: &Path, filter: &LogFilter) -> Graph {
+        let options = LayoutOptions::default();
+        let (base, _) = graph::load(repo, &filter.structural(), &options).unwrap();
+        if filter.is_structural() {
+            return base;
+        }
+        graph::narrow(&base, repo, filter, &options).unwrap().0
+    }
+
+    fn subjects(g: &Graph) -> Vec<&str> {
+        (0..g.len()).map(|r| g.commits.subject(r)).collect()
+    }
+
+    #[test]
+    fn narrows_to_a_user_through_the_mailmap_and_bridges_the_gaps() {
+        let sb = Sandbox::new();
+        let repo = team_repo(&sb);
+        let g = view(
+            &repo,
+            &LogFilter {
+                users: vec!["Ann".into()],
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            subjects(&g),
+            ["feat(b): a feature", "fix(a): the first fix"]
+        );
+        assert_eq!(g.commits.author(0), ("Ann", "ann@new.example"));
+        // feat(b) -> docs (hidden) -> fix(a): one dotted edge.
+        assert_eq!(g.commits.parents(0)[0].down, 1);
+        assert!(g.commits.is_dotted(g.commits.edge_ids(0).start));
+        assert!(g.rows(0, 2, false)[0].lines.iter().any(|l| l.dotted));
+    }
+
+    #[test]
+    fn narrows_by_path_text_date_and_hash() {
+        let sb = Sandbox::new();
+        let repo = team_repo(&sb);
+        let by_path = view(
+            &repo,
+            &LogFilter {
+                paths: vec!["src".into()],
+                ..Default::default()
+            },
+        );
+        assert_eq!(subjects(&by_path), ["chore: tidy src"]);
+
+        let text = |t: &str, regex: bool, match_case: bool| LogFilter {
+            text: Some(t.into()),
+            regex,
+            match_case,
+            ..Default::default()
+        };
+        assert_eq!(
+            subjects(&view(&repo, &text("FIX(A)", false, false))),
+            ["fix(a): the first fix"]
+        );
+        assert!(subjects(&view(&repo, &text("FIX(A)", false, true))).is_empty());
+        assert_eq!(
+            subjects(&view(&repo, &text("^(feat|chore)", true, false))),
+            ["chore: tidy src", "feat(b): a feature"]
+        );
+
+        let all = view(&repo, &LogFilter::default());
+        let oid = all.commits.oid(1)[..8].to_string();
+        assert_eq!(
+            subjects(&view(&repo, &text(&oid, false, false))),
+            ["feat(b): a feature"]
+        );
+
+        // The sandbox clock starts at 2023-11-14 22:13:20 UTC and ticks a second per commit.
+        let since = LogFilter {
+            since: Some("2023-11-14 22:13:23 +0000".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            subjects(&view(&repo, &since)),
+            ["chore: tidy src", "feat(b): a feature", "docs: explain it"]
+        );
+    }
+
+    #[test]
+    fn follows_only_the_chosen_branches() {
+        let sb = Sandbox::new();
+        let repo = sb.repo("repo");
+        git_ok(&repo, &["switch", "-q", "-c", "side"]);
+        sb.commit(&repo, "s.txt", "side work");
+        git_ok(&repo, &["switch", "-q", "main"]);
+        sb.commit(&repo, "m.txt", "main work");
+        let g = view(
+            &repo,
+            &LogFilter {
+                branches: vec!["refs/heads/side".into()],
+                ..Default::default()
+            },
+        );
+        assert_eq!(subjects(&g), ["side work", "initial"]);
+        let collapsed = view(
+            &repo,
+            &LogFilter {
+                collapse_linear: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(collapsed.len(), 3, "nothing linear enough to hide");
+    }
+}

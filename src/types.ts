@@ -41,7 +41,9 @@ export type Discovery = {
 };
 
 export type GraphSummary = {
+  key: string;
   rows: number;
+  headRow: number | null;
   heads: number;
   logMs: number;
   layoutMs: number;
