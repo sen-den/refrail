@@ -1,6 +1,8 @@
+pub mod commit;
 pub mod discovery;
 pub mod git;
 pub mod graph;
+pub mod refs;
 pub mod settings;
 pub mod watch;
 
@@ -14,8 +16,10 @@ use std::time::Instant;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::commit::{CommitDetails, FileChange};
 use crate::discovery::Repo;
 use crate::graph::{Author, Graph, GraphSummary, LogFilter, Row};
+use crate::refs::{Identity, Refs};
 use crate::settings::Settings;
 use crate::watch::RefWatcher;
 
@@ -255,6 +259,37 @@ async fn graph_authors(app: AppHandle, key: String) -> Result<Vec<Author>, Strin
     blocking(move || Ok(loaded(&app, &key)?.commits.authors())).await
 }
 
+/// Branches and tags for the branch tree.
+#[tauri::command]
+async fn repo_refs(path: String) -> Result<Refs, String> {
+    blocking(move || refs::list(Path::new(&path)).map_err(|e| e.to_string())).await
+}
+
+/// The user's names and emails in this repo, `.mailmap` applied, to mark their own commits.
+#[tauri::command]
+async fn repo_identity(path: String) -> Result<Identity, String> {
+    blocking(move || refs::identity(Path::new(&path)).map_err(|e| e.to_string())).await
+}
+
+/// Messages, authors and dates of the selected commits.
+#[tauri::command]
+async fn commit_details(path: String, oids: Vec<String>) -> Result<Vec<CommitDetails>, String> {
+    blocking(move || commit::details(Path::new(&path), &oids).map_err(|e| e.to_string())).await
+}
+
+/// Files changed by the selected commits, merged into one list.
+#[tauri::command]
+async fn commit_files(path: String, oids: Vec<String>) -> Result<Vec<FileChange>, String> {
+    blocking(move || commit::changed_files(Path::new(&path), &oids).map_err(|e| e.to_string()))
+        .await
+}
+
+/// Branches containing a commit ("In N branches").
+#[tauri::command]
+async fn commit_branches(path: String, oid: String) -> Result<Vec<String>, String> {
+    blocking(move || refs::containing(Path::new(&path), &oid).map_err(|e| e.to_string())).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -278,7 +313,12 @@ pub fn run() {
             graph_load,
             graph_rows,
             graph_find,
-            graph_authors
+            graph_authors,
+            repo_refs,
+            repo_identity,
+            commit_details,
+            commit_files,
+            commit_branches
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
