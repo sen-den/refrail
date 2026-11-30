@@ -170,38 +170,57 @@ async fn graph_load(
 ) -> Result<GraphSummary, String> {
     blocking(move || {
         let state = app.state::<AppState>();
-        let filter = filter.unwrap_or_default();
-        filter.validate()?;
-        let store = || state.graphs.lock().unwrap_or_else(PoisonError::into_inner);
-        if reload.unwrap_or(false) {
-            store().forget(&path);
-        }
-        let key = view_key(&path, &filter);
-        if let Some((_, summary)) = store().get(&key) {
-            return Ok(summary);
-        }
-        let layout = &state.settings.layout;
-        let base_filter = filter.structural();
-        let base_key = view_key(&path, &base_filter);
-        let base = match store().get(&base_key) {
-            Some((graph, _)) => graph,
-            None => {
-                let (graph, summary) = graph::load(Path::new(&path), &base_filter, layout)
-                    .map_err(|e| e.to_string())?;
-                store().put(&path, base_key.clone(), graph, summary)
-            }
-        };
-        if key != base_key {
-            let (graph, summary) = graph::narrow(&base, Path::new(&path), &filter, layout)
-                .map_err(|e| e.to_string())?;
-            store().put(&path, key.clone(), graph, summary);
-        }
-        store()
-            .get(&key)
-            .map(|(_, summary)| summary)
-            .ok_or_else(|| "the view was dropped while loading".to_string())
+        load_view(
+            &state.graphs,
+            &path,
+            &filter.unwrap_or_default(),
+            reload.unwrap_or(false),
+            &state.settings.layout,
+        )
     })
     .await
+}
+
+/// The body of `graph_load`. The store is locked only around each lookup and insert, never
+/// while git runs, so other views stay readable during a load.
+fn load_view(
+    graphs: &Mutex<GraphStore>,
+    path: &str,
+    filter: &LogFilter,
+    reload: bool,
+    layout: &graph::LayoutOptions,
+) -> Result<GraphSummary, String> {
+    filter.validate()?;
+    let store = || graphs.lock().unwrap_or_else(PoisonError::into_inner);
+    if reload {
+        store().forget(path);
+    }
+    let key = view_key(path, filter);
+    let cached = store().get(&key);
+    if let Some((_, summary)) = cached {
+        return Ok(summary);
+    }
+    let base_filter = filter.structural();
+    let base_key = view_key(path, &base_filter);
+    // Bound first: a guard taken in a match scrutinee would live through the arms.
+    let cached = store().get(&base_key);
+    let base = match cached {
+        Some((graph, _)) => graph,
+        None => {
+            let (graph, summary) =
+                graph::load(Path::new(path), &base_filter, layout).map_err(|e| e.to_string())?;
+            store().put(path, base_key.clone(), graph, summary)
+        }
+    };
+    if key != base_key {
+        let (graph, summary) =
+            graph::narrow(&base, Path::new(path), filter, layout).map_err(|e| e.to_string())?;
+        store().put(path, key.clone(), graph, summary);
+    }
+    let loaded = store().get(&key);
+    loaded
+        .map(|(_, summary)| summary)
+        .ok_or_else(|| "the view was dropped while loading".to_string())
 }
 
 fn loaded(app: &AppHandle, key: &str) -> Result<Arc<Graph>, String> {
@@ -322,4 +341,72 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::Sandbox;
+
+    #[test]
+    fn loads_reuses_and_reloads_views() {
+        let sb = Sandbox::new();
+        let repo = sb.repo("repo");
+        sb.commit(&repo, "a.txt", "fix: one");
+        sb.commit(&repo, "b.txt", "feat: two");
+        let path = repo.to_string_lossy().into_owned();
+        let graphs = Mutex::new(GraphStore::default());
+        let layout = graph::LayoutOptions::default();
+
+        let all = load_view(&graphs, &path, &LogFilter::default(), false, &layout).unwrap();
+        assert_eq!(all.rows, 3);
+        let fixes = LogFilter {
+            text: Some("fix".into()),
+            ..Default::default()
+        };
+        // The filtered view is built on the full one already loaded.
+        let narrowed = load_view(&graphs, &path, &fixes, false, &layout).unwrap();
+        assert_eq!(narrowed.rows, 1);
+        assert_ne!(narrowed.key, all.key);
+        assert_eq!(graphs.lock().unwrap().views.len(), 2);
+
+        // A cached view comes back as it was; a reload drops every view of the repo first.
+        sb.commit(&repo, "c.txt", "fix: three");
+        assert_eq!(
+            load_view(&graphs, &path, &fixes, false, &layout)
+                .unwrap()
+                .rows,
+            1
+        );
+        assert_eq!(
+            load_view(&graphs, &path, &fixes, true, &layout)
+                .unwrap()
+                .rows,
+            2
+        );
+        assert_eq!(graphs.lock().unwrap().views.len(), 2);
+
+        let bad = LogFilter {
+            branches: vec!["--all".into()],
+            ..Default::default()
+        };
+        assert!(load_view(&graphs, &path, &bad, false, &layout).is_err());
+    }
+
+    #[test]
+    fn keeps_at_most_four_views() {
+        let sb = Sandbox::new();
+        let repo = sb.repo("repo");
+        let path = repo.to_string_lossy().into_owned();
+        let graphs = Mutex::new(GraphStore::default());
+        let layout = graph::LayoutOptions::default();
+        for text in ["a", "b", "c", "d", "e"] {
+            let filter = LogFilter {
+                text: Some(text.into()),
+                ..Default::default()
+            };
+            load_view(&graphs, &path, &filter, false, &layout).unwrap();
+        }
+        assert_eq!(graphs.lock().unwrap().views.len(), KEPT_GRAPHS);
+    }
 }
