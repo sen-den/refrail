@@ -49,9 +49,18 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
   - A branch's color is `13 * name.hashCode()` as in JetBrains, except that the remote prefix is dropped, so `feature` and `origin/feature` share a color and a lane keeps it across fetches.
   - Long edges use the JetBrains rule: when over 10% of the edges in the first 20,000 rows span 30+ rows, edges of 30+ rows keep one row at each end; otherwise only edges of 1,000+ rows are cut, keeping 250 rows at each end.
   - The log is `git log --all --topo-order`, which includes every worktree's HEAD, minus `refs/stash`, notes, prefetch, filter-branch backups, replace and bisect refs.
+  - Rows are 20 px with 14 px lanes and 3.6 px dots: the JetBrains 22/16/4 px scaled to the row. The HEAD commit is a ringed dot (`HeadNodePainter`). Rows HEAD reaches get the "current branch" tint (`#1d2335` in the reference), the selection is `#2b4372`.
+  - Lane colors map the color id onto a 12-color palette, ordered so `dev` lands on the olive of the reference. JetBrains' own palette class was not found in intellij-community, so the hues are matched by eye.
+  - Ref labels sit at the right end of the subject, a local branch and its remote copies on one commit grouped as `origin & dev`; more than three groups fold into `+N`.
+  - Author names and emails go through `.mailmap` (`%aN`/`%aE`). "Me" is `user.name`/`user.email` plus what `git check-mailmap` maps them to; those authors are bold.
 - Filters: branch, user, date, paths; text and hash search with regex and case toggles.
+  - Branches and paths go to the graph's own `git log` (`--parents`, so git rewrites parents past commits that miss the paths). Users, dates and text are matched by a second `git log --format=%H` over the same refs and paths, and the view is narrowed in Rust: git leaves the parents of `--author`/`--grep` results dangling (measured on ksu24.front-new: 18 of 40), so each shown commit links to its nearest shown ancestors by a dotted edge. A hex text of 4+ digits also matches commit ids.
+  - "Collapse linear branches" hides the middle of every linear run (one parent, one child, no ref, not HEAD) and joins its ends by a dotted edge; clicking a dotted edge expands all of them (JetBrains expands one fragment).
+  - The app keeps up to 4 laid-out views (the full history and filtered ones) keyed by repo and filter; a `repo-changed` event drops all views of that repo and the open one reloads, keeping the selection and the top row by commit id.
+- Branch tree: click shows the branch's commit in the log, double-click filters the log to it (JetBrains checks out on double-click; refrail never does). Favorites are kept in the webview's local storage per repo until the SQLite store exists; `master`, `main`, `dev` and their `origin/` copies start starred.
+- Details: the changed files of the selection as one tree (up to 100 commits, folded oldest first, merges against their first parent, single-folder chains compacted as `src\shared\components`), messages of up to 10 commits, and "In N branches" for up to 3.
 - Multi-select and keyboard navigation.
-- A CI check column from GitHub.
+- A CI check column from GitHub. Phase 2 leaves a 24 px empty column for it.
 
 ### Diffs (unified only)
 
@@ -107,7 +116,9 @@ src-tauri/src/
                locks, timeouts that kill the process tree, at most 4 git processes at once
   discovery    roots -> repos + worktrees
   watch        HEAD / refs / packed-refs watcher
-  graph        log stream -> lanes -> visible rows
+  graph        log stream -> filters -> lanes -> visible rows
+  refs         branch tree refs, branches containing a commit, who "me" is
+  commit       messages, dates and changed files of selected commits
   settings     root folders, scan depth, trunk order (hard-coded until a settings screen)
   unread       snapshots, counts, force-push detection
   schedule     background fetch, notification rules
@@ -115,7 +126,7 @@ src-tauri/src/
   github       PRs, checks
   claude       claude -p runner
   store        SQLite
-src/           React: rail, branch tree, log, details, tabs, console
+src/           React: rail, branch tree, log (src/log: view, canvas painter, toolbar), details, tabs, console
 ```
 
 ## Phases
@@ -141,6 +152,10 @@ Total: about 26–34 agent hours. Phases 6, 7 and 8 do not depend on each other 
 
 - [x] Phase 0: scaffold, CI workflows, CLAUDE.md, this plan.
 - [x] Phase 1: git runner with timeouts and a 4-process limit, discovery with nested worktrees and submodules, debounced ref watcher, streamed log parser, JetBrains lane layout with windowed rows, and a repo rail with a first-rows preview. Measured on this machine (release build, read only): `django` 51,577 commits, `git log` plus parse 0.4–0.7 s, layout under 1 ms, a 60-row window 0.03 ms, 8.6 MB of commit data; `ksu24.back` 21,016 commits, 0.18–0.22 s; scanning `C:\dev` finds 25 repos in 0.4–0.5 s. Private working set as Task Manager counts it, WebView2 included: 134 MB with the rail, 151 MB with `django` loaded (the Rust core 18 MB of it), against the 150 MB target.
+- [x] Phase 2: the log view (canvas lanes, virtual rows, labels, bold own commits, current-branch tint, long-edge arrows that jump, dotted edges for hidden commits, collapse of linear branches, multi-select and keyboard), the toolbar filters, the branch tree with favorites, the details pane, and live refresh that keeps the selection and the top row. Rust commands `graph_find`, `graph_authors`, `repo_refs`, `repo_identity`, `commit_details`, `commit_files`, `commit_branches`; `graph_load` takes a filter and returns the view's key. Checked in the release build over the DevTools port (screenshots in `output/phase2/`, not committed):
+  - Side by side with the JetBrains log on ksu24.front-new (`side-by-side-ksu24-front-new.png`): rows, lanes, ringed HEAD dot, current-branch tint, selection, `origin & dev` grouping, bold own commits, date forms, changed-files tree and the details text match; the details of `4654de16` read word for word as in JetBrains. Remaining differences: no CI marks yet (phase 7); Segoe UI instead of the IDE's bundled Inter; JetBrains' extra toolbar actions (cherry-pick, the eye menu, IntelliSort) and file-type icons are absent; the lane palette is matched by eye; collapsed linear branches expand all at once instead of one fragment; the IDE's tool-window chrome (Git/Console/Worktrees tabs, icon strip) is replaced by the repo rail. Dates and the HEAD row differ only because the repo moved since the reference was taken.
+  - `django`: first screen 0.5 s from a cold click; scrolling runs at the display rate (median and p99 6.1–6.2 ms per frame on a 165 Hz screen, no blank rows while flinging 31,800 rows); arrow click jumps 1,767 rows to the fork point. Filters on ksu24.front-new: text 4 commits, hash 1, "me" 40, "me" in the last 7 days 4, a path 1, collapsed 40 → 23; a bad regex shows git's error.
+  - Memory (private working set, WebView2 included): 92 MB with the rail, 110 MB with `django` open, 160 MB right after scrolling 33,600 rows and 153 MB once idle; Chromium trims to about 142 MB under memory pressure. The live data is small (V8 6 MB, DOM 3 MB, about 1,000 nodes); the rest is the renderer's own caches. With default flags the same scroll left 346 MB, so the window runs WebView2 with `--disable-gpu --js-flags="--optimize-for-size --expose-gc"`, recycles row elements and collects garbage once a long scroll rests. The 150 MB target holds with a big log open and is about 5% over after a long scroll; a fixed-size viewport with its own scrollbar (no million-pixel scroll layer) is the next lever if that matters.
 
 ## Targets
 
@@ -150,7 +165,8 @@ Total: about 26–34 agent hours. Phases 6, 7 and 8 do not depend on each other 
 
 ## Risks
 
-- **Graph fidelity.** JetBrains lane colors and long-edge arrows are the hardest part; phase 2 ends with a side-by-side comparison.
+- **Graph fidelity.** JetBrains lane colors and long-edge arrows are the hardest part; phase 2 ended with a side-by-side comparison (see Progress) whose remaining differences are cosmetic.
+- **WebView2 memory.** The renderer keeps 50–70 MB of its own caches after a long scroll whatever the app holds; software compositing and a lean V8 keep the total near the target. If a teammate's machine scrolls poorly without GPU compositing, drop `--disable-gpu` from `tauri.conf.json` (it costs about 60 MB).
 - **Expired credentials in background fetch** must fail quietly (invariant 3) and show on the repo, never pop a dialog.
 - **`git replay`** is still marked experimental and does not replay merge commits; such branches get "rebase manually".
 - **Teammates' git versions:** 2.44+ is needed for the replay operations.
