@@ -3,7 +3,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import "./App.css";
 import RepoRail from "./RepoRail";
+import BranchTree from "./BranchTree";
 import LogView from "./log/LogView";
+import Details from "./Details";
 import { NO_FILTER, type Discovery, type GitInfo, type Identity, type LogFilter, type Refs, type Repo } from "./types";
 
 const TABS = ["Log", "Stats"] as const;
@@ -77,10 +79,10 @@ export default function App() {
   const [version, setVersion] = useState(0);
   const [filter, setFilter] = useState<LogFilter>(NO_FILTER);
   const [refs, setRefs] = useState<Refs | null>(null);
-  const [, setRefsError] = useState<string | null>(null);
+  const [refsError, setRefsError] = useState<string | null>(null);
   const [me, setMe] = useState<Identity | null>(null);
   const [jump, setJump] = useState<{ oid: string; name: string; seq: number } | null>(null);
-  const [, setSelection] = useState<string[]>([]);
+  const [selection, setSelection] = useState<string[]>([]);
   const [railWidth, setRailWidth] = useWidth("rail", 210);
   const [treeWidth, setTreeWidth] = useWidth("branches", 160);
   const [detailsWidth, setDetailsWidth] = useWidth("details", 360);
@@ -167,6 +169,11 @@ export default function App() {
     setJump(null);
   };
 
+  const onJump = useCallback((oid: string, name: string) => {
+    setTab("Log");
+    setJump((j) => ({ oid, name, seq: (j?.seq ?? 0) + 1 }));
+  }, []);
+
   return (
     <div
       className="app"
@@ -175,7 +182,18 @@ export default function App() {
       <RepoRail repos={repos} error={scanError} selectedId={selectedId} onSelect={open} onRescan={scan} />
       <Splitter width={railWidth} onWidth={setRailWidth} />
 
-      <section className="pane branches" />
+      {selected && !selected.error ? (
+        <BranchTree
+          repo={selected}
+          refs={refs}
+          error={refsError}
+          filtered={filter.branches}
+          onJump={onJump}
+          onFilterBranch={(full) => setFilter((f) => ({ ...f, branches: [full] }))}
+        />
+      ) : (
+        <section className="pane branches" />
+      )}
       <Splitter width={treeWidth} onWidth={setTreeWidth} />
 
       <main className="pane center">
@@ -208,7 +226,11 @@ export default function App() {
       </main>
       <Splitter width={detailsWidth} onWidth={setDetailsWidth} invert />
 
-      <aside className="pane details" />
+      {selected && !selected.error ? (
+        <Details repo={selected} oids={selection} />
+      ) : (
+        <aside className="pane details" />
+      )}
 
       <footer className="statusbar">
         <GitStatus />
