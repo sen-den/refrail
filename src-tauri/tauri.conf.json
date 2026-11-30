@@ -16,7 +16,8 @@
         "width": 1400,
         "height": 860,
         "minWidth": 900,
-        "minHeight": 500
+        "minHeight": 500,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-gpu --js-flags=\"--optimize-for-size --expose-gc\""
       }
     ],
     "security": {
