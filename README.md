@@ -7,7 +7,7 @@ A lightweight git viewer for Windows, macOS and Linux, in the spirit of the JetB
 - A JetBrains-style commit graph, activity stats, and unified diffs.
 - A few team operations (review finalize, rebase onto dev, branch cleanup) that only ever move refs and never touch your working trees.
 
-Status: scaffold. See [docs/PLAN.md](docs/PLAN.md) for the requirements and phases.
+Status: phase 1 of 9, the git core: repository discovery, a live ref watcher and the graph layout, with a repo list in the app. See [docs/PLAN.md](docs/PLAN.md) for the requirements and phases.
 
 ## Development
 

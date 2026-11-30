@@ -24,8 +24,9 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
 
 - Settings hold root folders. Each is scanned to depth 3 by default, skipping `node_modules`, `.venv`, `target`, `vendor`.
 - A `.git` directory is a main repo. A `.git` file is a linked worktree or a submodule, grouped under its main repo through `git rev-parse --git-common-dir`. Worktrees outside the roots (Claude's, for example) come from `git worktree list --porcelain`.
-- Worktrees nest under their repo in the rail, with their checked-out branch and a dirty marker.
-- A watcher on `HEAD`, `refs/` and `packed-refs` updates the view live as agents commit.
+- Worktrees nest under their repo in the rail, with their checked-out branch and a dirty marker. The rail shows the scan first and fills the dirty markers in per repo, because `git status` is most of the scan time (`C:\dev`: 0.4 s without it, 0.9–1.9 s with it).
+- git runs with `GIT_OPTIONAL_LOCKS=0`, so a background `git status` never takes `index.lock` from an agent working in the same checkout.
+- A watcher on `HEAD`, `refs/` and `packed-refs` updates the view live as agents commit. One recursive watcher per shared git directory covers every worktree's `HEAD` (`worktrees/<name>/HEAD`); events are debounced (250 ms quiet, 1 s at most).
 
 ### Unread
 
@@ -36,13 +37,18 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
 ### Fetching and notifications
 
 - refrail lives in the tray. Closing the window destroys the webview and keeps the Rust core running.
-- Background `git fetch --prune` every N minutes (default 10), 4 repos at a time.
+- Background `git fetch --prune` every N minutes (default 10), 4 repos at a time. Phase 1 has one app-wide limit of 4 git processes; background fetch gets its own limiter so a slow remote never holds up the log.
 - OS notifications by rule: `origin/dev` moved; someone else pushed to a branch you authored or have locally; someone force-pushed your branch; CI failed on your branch.
 
 ### Log: the JetBrains look
 
 - Layout: repo rail | branch tree (HEAD, Local, Remote, Tags, favorites) | tabs `Log` / `Stats` / `Diff: <file>` | details pane (changed-files tree, message, hashes, dates, "In N branches").
 - Graph: colored lanes, ref labels inside the row, own commits in bold, long edges collapsed to arrows that jump to the other end, collapse of linear branches.
+- The lane layout follows the JetBrains log (`graph/layout.rs` explains it): a layout index from a first-parent-first walk of the heads in branch order, lanes by sorting each row's elements on that index, nothing carried between rows.
+  - Heads are laid out trunk first: `master`, `main`, `dev`, each local before `origin/` (a setting), then local branches, remote branches, tags, by name.
+  - A branch's color is `13 * name.hashCode()` as in JetBrains, except that the remote prefix is dropped, so `feature` and `origin/feature` share a color and a lane keeps it across fetches.
+  - Long edges use the JetBrains rule: when over 10% of the edges in the first 20,000 rows span 30+ rows, edges of 30+ rows keep one row at each end; otherwise only edges of 1,000+ rows are cut, keeping 250 rows at each end.
+  - The log is `git log --all --topo-order`, which includes every worktree's HEAD, minus `refs/stash`, notes, prefetch, filter-branch backups, replace and bisect refs.
 - Filters: branch, user, date, paths; text and hash search with regex and case toggles.
 - Multi-select and keyboard navigation.
 - A CI check column from GitHub.
@@ -97,10 +103,12 @@ All three run the headless `claude -p` CLI in the repo with the user's own Claud
 
 ```
 src-tauri/src/
-  git.rs       the only place git is spawned: no prompts, no console window, timeouts
+  git.rs       the only place git is spawned: no prompts, no console window, no optional
+               locks, timeouts that kill the process tree, at most 4 git processes at once
   discovery    roots -> repos + worktrees
   watch        HEAD / refs / packed-refs watcher
   graph        log stream -> lanes -> visible rows
+  settings     root folders, scan depth, trunk order (hard-coded until a settings screen)
   unread       snapshots, counts, force-push detection
   schedule     background fetch, notification rules
   ops          preflight -> planned commands -> run -> Console log
@@ -132,6 +140,7 @@ Total: about 26–34 agent hours. Phases 6, 7 and 8 do not depend on each other 
 ### Progress
 
 - [x] Phase 0: scaffold, CI workflows, CLAUDE.md, this plan.
+- [x] Phase 1: git runner with timeouts and a 4-process limit, discovery with nested worktrees and submodules, debounced ref watcher, streamed log parser, JetBrains lane layout with windowed rows, and a repo rail with a first-rows preview. Measured on this machine (release build, read only): `django` 51,577 commits, `git log` plus parse 0.4–0.7 s, layout under 1 ms, a 60-row window 0.03 ms, 8.6 MB of commit data; `ksu24.back` 21,016 commits, 0.18–0.22 s; scanning `C:\dev` finds 25 repos in 0.4–0.5 s. Private working set as Task Manager counts it, WebView2 included: 134 MB with the rail, 151 MB with `django` loaded (the Rust core 18 MB of it), against the 150 MB target.
 
 ## Targets
 
