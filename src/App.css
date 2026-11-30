@@ -1,0 +1,112 @@
+/* JetBrains New UI dark, approximately. Light theme comes later. */
+:root {
+  --bg: #1e1f22;
+  --panel: #2b2d30;
+  --border: #393b40;
+  --text: #dfe1e5;
+  --muted: #6f737a;
+  --accent: #3574f0;
+  --warn: #e5a03b;
+
+  font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--bg);
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+.app {
+  display: grid;
+  grid-template-columns: 220px 220px 1fr 300px;
+  grid-template-rows: 1fr 24px;
+  height: 100%;
+}
+
+.pane {
+  border-right: 1px solid var(--border);
+  overflow: auto;
+  min-width: 0;
+}
+
+.rail,
+.branches,
+.details {
+  background: var(--panel);
+}
+
+.details {
+  border-right: none;
+  border-left: 1px solid var(--border);
+}
+
+.pane-title {
+  padding: 8px 12px;
+  color: var(--muted);
+  font-size: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.tree {
+  list-style: none;
+  margin: 0;
+  padding: 6px 12px;
+  line-height: 22px;
+}
+
+.tabs {
+  display: flex;
+  gap: 2px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.tab {
+  background: none;
+  border: none;
+  border-radius: 6px;
+  color: var(--text);
+  font: inherit;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+
+.tab:hover {
+  background: var(--border);
+}
+
+.tab.active {
+  background: var(--accent);
+  color: #fff;
+}
+
+.placeholder {
+  color: var(--muted);
+  padding: 12px;
+  margin: 0;
+}
+
+.statusbar {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.warn {
+  color: var(--warn);
+}

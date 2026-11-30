@@ -1,0 +1,28 @@
+# refrail
+
+A lightweight cross-platform git viewer in the spirit of the JetBrains Git log, for a team whose code is written by AI agents. Requirements, phases and decisions live in [docs/PLAN.md](docs/PLAN.md); read it before starting a phase, and update it in the same commit when a decision changes or a phase is done.
+
+## Invariants (never break these)
+
+1. **Refs only.** refrail never writes the working tree or the index of a user checkout: no `checkout`, `switch`, `reset`, `rebase`, `merge`, `pull`, `stash`, `commit`, `cherry-pick`, `clean`, `restore`. Allowed writes are `fetch`, `push`, `update-ref` with an expected old value, branch and tag create/delete, and `git replay` piped into `update-ref --stdin`.
+2. **A branch checked out in any worktree is never moved.** Block the operation and offer the Claude hand-off.
+3. **git is spawned only through `src-tauri/src/git.rs`.** It sets `GIT_TERMINAL_PROMPT=0` and `GCM_INTERACTIVE=never` and hides the console window on Windows. Background work never prompts.
+4. **Every operation shows its exact git commands before running** and logs them to the Console tab.
+
+## Commands
+
+- `npm install` once.
+- `npm run tauri dev`: run the app with hot reload.
+- `npm run build`: type-check and build the UI into `dist/` (the Rust crate needs `dist/` to compile).
+- `cargo test --manifest-path src-tauri/Cargo.toml` and `cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings`.
+
+## Testing rules
+
+- Tests that run git operations create throwaway repositories with a local bare "origin" in a temp directory. Never point a test at a real repository under `C:\dev` or anywhere else.
+- The graph lane layout is tested on synthetic histories built in the test itself.
+
+## Conventions
+
+- Commit messages follow the team's style: `feat(scope): ...`, `fix(scope): ...`, `test(scope): ...`, `docs: ...`, `chore: ...`.
+- Estimates are agent hours, not human days.
+- UI text is English.
