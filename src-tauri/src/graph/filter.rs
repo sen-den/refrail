@@ -349,6 +349,10 @@ mod tests {
         assert_eq!(g.commits.parents(0)[0].down, 1);
         assert!(g.commits.is_dotted(g.commits.edge_ids(0).start));
         assert!(g.rows(0, 2, false)[0].lines.iter().any(|l| l.dotted));
+        // The lane keeps main's color although main's own commit is hidden.
+        let full = view(&repo, &LogFilter::default());
+        let main_color = full.rows(0, 1, false)[0].color;
+        assert!(g.rows(0, 2, false).iter().all(|r| r.color == main_color));
     }
 
     #[test]

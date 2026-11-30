@@ -126,6 +126,8 @@ pub struct Layout {
     long: LongEdges,
     /// Edge ids passing through row `k * CHECKPOINT`.
     checkpoints: Vec<Vec<u32>>,
+    /// Per-row color ids that replace the layout's own (see `set_row_colors`).
+    row_colors: Option<Vec<i32>>,
 }
 
 /// An element of a row: its commit or an edge passing through.
@@ -203,6 +205,7 @@ impl Layout {
             head_color,
             long,
             checkpoints,
+            row_colors: None,
         }
     }
 
@@ -224,6 +227,7 @@ impl Layout {
                 .iter()
                 .map(|c| c.capacity() * 4 + 24)
                 .sum::<usize>()
+            + self.row_colors.as_ref().map_or(0, |c| c.capacity() * 4)
     }
 
     /// The layout index of a row (exposed for tests and diagnostics).
@@ -362,7 +366,7 @@ impl Layout {
                     in_head: commits.in_head(row),
                     is_head: commits.head_row() == Some(row as u32),
                     lane,
-                    color: self.color(self.layout_index[row]),
+                    color: self.row_color(row),
                     width: order[i].len() as u16,
                     lines,
                     arrows,
@@ -444,13 +448,29 @@ impl Layout {
         }
     }
 
+    /// The color id of a row: given from outside (a filtered view keeps the colors of the full
+    /// history), or from its layout index.
+    pub fn row_color(&self, row: usize) -> i32 {
+        match &self.row_colors {
+            Some(colors) => colors[row],
+            None => self.color(self.layout_index[row]),
+        }
+    }
+
+    /// An edge takes the color of its end with the larger layout index.
     fn edge_color(&self, edge: Edge) -> i32 {
-        let li = if edge.down == NONE {
-            self.li(edge.up)
+        let row = if edge.down != NONE && self.li(edge.down) > self.li(edge.up) {
+            edge.down
         } else {
-            self.li(edge.up).max(self.li(edge.down))
+            edge.up
         };
-        self.color(li)
+        self.row_color(row as usize)
+    }
+
+    /// Colors rows as given (one id per row) instead of by this layout's own heads.
+    pub fn set_row_colors(&mut self, colors: Vec<i32>) {
+        assert_eq!(colors.len(), self.layout_index.len());
+        self.row_colors = Some(colors);
     }
 }
 

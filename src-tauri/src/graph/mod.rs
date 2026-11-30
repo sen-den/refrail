@@ -636,12 +636,24 @@ pub fn narrow(
 
     let started = Instant::now();
     let mut narrowed = commits.subset(&keep);
+    // The rows of the full history each shown row comes from, to keep their colors.
+    let mut source: Vec<usize> = (0..commits.len()).filter(|&r| keep[r]).collect();
     if filter.collapse_linear {
         let hidden = narrowed.linear_interior();
         let keep: Vec<bool> = hidden.iter().map(|h| !h).collect();
         narrowed = narrowed.subset(&keep);
+        source = source
+            .into_iter()
+            .zip(keep)
+            .filter_map(|(r, k)| k.then_some(r))
+            .collect();
     }
-    let graph = Graph::new(narrowed, options);
+    let mut graph = Graph::new(narrowed, options);
+    // A lane keeps the color it has in the full history, as in the JetBrains log, even when
+    // the filter hides the commit that carries its branch name.
+    graph
+        .layout
+        .set_row_colors(source.iter().map(|&r| base.layout.row_color(r)).collect());
     let summary = graph.summary(log_ms, started.elapsed().as_millis() as u64);
     Ok((graph, summary))
 }
