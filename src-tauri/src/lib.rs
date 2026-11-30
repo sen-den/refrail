@@ -1,5 +1,6 @@
 pub mod discovery;
 pub mod git;
+pub mod watch;
 
 #[cfg(test)]
 mod testutil;
