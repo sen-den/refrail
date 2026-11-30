@@ -1,0 +1,101 @@
+//! Throwaway repositories for tests, in a temp dir that is deleted afterwards.
+//! Never point a test at a real repository.
+
+use std::cell::Cell;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use tempfile::TempDir;
+
+use crate::git::git;
+
+/// Pins everything in the user's config that could change what a fixture commit does:
+/// identity, signing, hooks, templates, line endings, the default branch name.
+#[rustfmt::skip]
+const FIXTURE_CONFIG: [&str; 18] = [
+    "-c", "user.name=Test",
+    "-c", "user.email=test@example.com",
+    "-c", "commit.gpgsign=false",
+    "-c", "tag.gpgsign=false",
+    "-c", "core.autocrlf=false",
+    "-c", "core.hooksPath=.no-hooks",
+    "-c", "init.defaultBranch=main",
+    "-c", "init.templateDir=",
+    "-c", "protocol.file.allow=always",
+];
+
+/// Runs git in `dir` with the fixture config and panics with git's stderr if it fails.
+pub fn git_ok(dir: &Path, args: &[&str]) -> String {
+    git_at(dir, args, None)
+}
+
+fn git_at(dir: &Path, args: &[&str], time: Option<i64>) -> String {
+    let mut all: Vec<&str> = FIXTURE_CONFIG.to_vec();
+    all.extend_from_slice(args);
+    let mut cmd = git(all).cwd(dir);
+    if let Some(t) = time {
+        let date = format!("{t} +0000");
+        cmd = cmd
+            .env("GIT_AUTHOR_DATE", &date)
+            .env("GIT_COMMITTER_DATE", &date);
+    }
+    match cmd.text() {
+        Ok(out) => out,
+        Err(e) => panic!("in {}: {e}", dir.display()),
+    }
+}
+
+pub struct Sandbox {
+    dir: TempDir,
+    clock: Cell<i64>,
+}
+
+impl Sandbox {
+    pub fn new() -> Self {
+        Sandbox {
+            dir: tempfile::tempdir().expect("temp dir"),
+            clock: Cell::new(1_700_000_000),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// Creates `rel` (and its parents) inside the sandbox.
+    pub fn dir(&self, rel: &str) -> PathBuf {
+        let path = self.path().join(rel);
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    /// `git init` at `rel` with one commit on `main`.
+    pub fn repo(&self, rel: &str) -> PathBuf {
+        let path = self.dir(rel);
+        git_ok(&path, &["init", "-q", "-b", "main"]);
+        self.commit(&path, "README.md", "initial");
+        path
+    }
+
+    /// A bare repo at `rel`, for use as a local "origin".
+    pub fn bare(&self, rel: &str) -> PathBuf {
+        let path = self.dir(rel);
+        git_ok(&path, &["init", "-q", "--bare", "-b", "main"]);
+        path
+    }
+
+    /// Writes `file` and commits it with `message`, one second after the previous commit.
+    pub fn commit(&self, repo: &Path, file: &str, message: &str) -> String {
+        fs::write(repo.join(file), format!("{message}\n")).unwrap();
+        git_ok(repo, &["add", file]);
+        self.git_timed(repo, &["commit", "-q", "-m", message]);
+        git_ok(repo, &["rev-parse", "HEAD"]).trim().to_string()
+    }
+
+    /// Runs git with author and committer dates one second after the previous timed call.
+    pub fn git_timed(&self, repo: &Path, args: &[&str]) -> String {
+        let t = self.clock.get() + 1;
+        self.clock.set(t);
+        git_at(repo, args, Some(t))
+    }
+}

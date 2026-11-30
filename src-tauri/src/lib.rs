@@ -1,9 +1,12 @@
-mod git;
+pub mod git;
+
+#[cfg(test)]
+mod testutil;
 
 /// Version of the git on PATH and whether replay-based operations are available.
 #[tauri::command]
 async fn git_info() -> Result<git::GitInfo, String> {
-    tauri::async_runtime::spawn_blocking(git::info)
+    tauri::async_runtime::spawn_blocking(|| git::info().map_err(|e| e.to_string()))
         .await
         .map_err(|e| e.to_string())?
 }
