@@ -1,0 +1,1017 @@
+//! Lane layout the way the JetBrains (IntelliJ) VCS log computes it.
+//!
+//! 1. **Layout index.** Heads (commits without children) are ordered by branch priority:
+//!    trunk branches first (`master`, `main`, `dev` by default; local before `origin/`), then
+//!    local branches, remote branches, tags, by name. A depth-first walk from each head in that
+//!    order, first parent first, gives every commit a layout index; the index grows by one each
+//!    time the walk hits a commit with no unvisited parent. So a head's first-parent chain shares
+//!    one index, and each side branch discovered on the way back up gets the next one.
+//! 2. **Positions.** A row holds its commit and every edge passing through it. They are sorted
+//!    by layout index (an edge counts as the larger index of its two ends, ties broken by
+//!    structure), and an element's lane is its place in that order. Nothing is kept between
+//!    rows, which is why lanes stay put without a lane allocator.
+//! 3. **Colors.** The first-parent chain of a head takes the color of its branch: a hash of the
+//!    branch name, with the remote prefix dropped so `feature` and `origin/feature` match and a
+//!    lane keeps its color across fetches and refreshes. Side fragments are colored by their
+//!    layout index. An edge takes the color of its end with the larger index.
+//! 4. **Long edges.** If more than 10% of the first 20,000 rows' edges span 30+ rows, edges of 30+
+//!    rows are cut to one row at each end; otherwise only edges of 1,000+ rows are cut, keeping 250
+//!    rows at each end. A cut edge takes no lane in between and ends in an arrow that knows the
+//!    row at the other end, so the UI can draw it and jump there.
+//!
+//! Colors are ids: the UI maps one to its palette with `palette[id.rem_euclid(len)]`.
+
+use std::cmp::Ordering;
+use std::collections::HashMap;
+
+use serde::Serialize;
+
+use super::{Commits, Edge, NONE, RefKind, RefLabel};
+
+/// The color id of a head that carries no ref at all.
+const DEFAULT_COLOR: i32 = 0;
+
+const LONG_EDGE: u32 = 30;
+const LONG_EDGE_PART: u32 = 1;
+const VERY_LONG_EDGE: u32 = 1000;
+const VERY_LONG_EDGE_PART: u32 = 250;
+const LONG_EDGE_SAMPLE_ROWS: usize = 20_000;
+const LONG_EDGE_SHARE: f64 = 0.1;
+
+/// Rows between snapshots of the edges passing through, used to start a window anywhere.
+const CHECKPOINT: usize = 256;
+
+#[derive(Debug, Clone)]
+pub struct LayoutOptions {
+    /// Branch names laid out first, in this order; `origin/<name>` follows each one.
+    pub trunk: Vec<String>,
+}
+
+impl Default for LayoutOptions {
+    fn default() -> Self {
+        LayoutOptions {
+            trunk: ["master", "main", "dev"].map(String::from).to_vec(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LongEdges {
+    /// Edges spanning at least this many rows are cut.
+    pub min_len: u32,
+    /// Rows of a cut edge kept visible next to each of its ends.
+    pub visible_part: u32,
+}
+
+/// One drawable row of the graph.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Row {
+    pub row: u32,
+    pub oid: String,
+    pub subject: String,
+    pub author: String,
+    pub email: String,
+    /// Author time, seconds since the epoch.
+    pub time: i64,
+    pub parents: u32,
+    pub refs: Vec<RefLabel>,
+    /// The commit's lane (0 = leftmost) and color id.
+    pub lane: u16,
+    pub color: i32,
+    /// Lanes used in this row: the commit plus the edges passing through.
+    pub width: u16,
+    /// Edge halves to draw in this row.
+    pub lines: Vec<Line>,
+    /// Ends of cut long edges (and of parents outside the log) in this row.
+    pub arrows: Vec<Arrow>,
+}
+
+/// Half of an edge between this row and the next (`up == false`) or the previous one. Draw it
+/// from (`from`, row middle) to the row boundary halfway towards lane `to` of that other row.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Line {
+    pub from: u16,
+    pub to: u16,
+    pub up: bool,
+    pub color: i32,
+}
+
+/// The visible end of a cut edge in lane `lane`, pointing up or down towards its hidden part.
+/// `target` is the row at the other end of the edge, or None for a parent outside the log.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Arrow {
+    pub lane: u16,
+    pub up: bool,
+    pub color: i32,
+    pub target: Option<u32>,
+}
+
+/// The layout of one history. Rows are produced on demand from it.
+pub struct Layout {
+    layout_index: Vec<u32>,
+    /// Per head, in layout order: the layout index its walk started at and its branch color.
+    head_start: Vec<u32>,
+    head_color: Vec<i32>,
+    long: LongEdges,
+    /// Edge ids passing through row `k * CHECKPOINT`.
+    checkpoints: Vec<Vec<u32>>,
+}
+
+/// An element of a row: its commit or an edge passing through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Elem {
+    Node(u32),
+    Edge(u32),
+}
+
+impl Layout {
+    pub fn build(commits: &Commits, options: &LayoutOptions) -> Layout {
+        let n = commits.len();
+        let edges = commits.edges();
+
+        let mut has_child = vec![false; n];
+        for e in edges.iter().filter(|e| e.down != NONE) {
+            has_child[e.down as usize] = true;
+        }
+        let mut heads: Vec<u32> = (0..n as u32).filter(|&r| !has_child[r as usize]).collect();
+        let keys: HashMap<u32, HeadKey> = heads
+            .iter()
+            .map(|&h| (h, head_key(commits.refs(h as usize), h, &options.trunk)))
+            .collect();
+        heads.sort_by(|a, b| keys[a].cmp(&keys[b]));
+
+        // Depth-first walk from each head, first parent first (GraphLayoutBuilder).
+        let mut layout_index = vec![0u32; n];
+        let mut current = 1u32;
+        let mut head_start = Vec::with_capacity(heads.len());
+        let mut head_color = Vec::with_capacity(heads.len());
+        let mut stack: Vec<u32> = Vec::new();
+        for &head in &heads {
+            if layout_index[head as usize] != 0 {
+                continue;
+            }
+            head_start.push(current);
+            head_color.push(branch_color(commits.refs(head as usize), &options.trunk));
+            stack.push(head);
+            while let Some(&node) = stack.last() {
+                let first_visit = layout_index[node as usize] == 0;
+                if first_visit {
+                    layout_index[node as usize] = current;
+                }
+                let next = commits
+                    .parents(node as usize)
+                    .iter()
+                    .map(|e| e.down)
+                    .find(|&p| p != NONE && layout_index[p as usize] == 0);
+                match next {
+                    Some(parent) => stack.push(parent),
+                    None => {
+                        if first_visit {
+                            current += 1;
+                        }
+                        stack.pop();
+                    }
+                }
+            }
+        }
+
+        let long = choose_long_edges(commits);
+
+        let mut checkpoints = Vec::with_capacity(n / CHECKPOINT + 1);
+        let mut active: Vec<u32> = Vec::new();
+        for row in 0..n {
+            if row % CHECKPOINT == 0 {
+                checkpoints.push(active.clone());
+            }
+            advance(commits, &mut active, row);
+        }
+
+        Layout {
+            layout_index,
+            head_start,
+            head_color,
+            long,
+            checkpoints,
+        }
+    }
+
+    pub fn long_edges(&self) -> LongEdges {
+        self.long
+    }
+
+    pub fn head_count(&self) -> usize {
+        self.head_start.len()
+    }
+
+    /// Bytes held on the heap (capacities, not counting allocator overhead).
+    pub fn heap_bytes(&self) -> usize {
+        self.layout_index.capacity() * 4
+            + self.head_start.capacity() * 4
+            + self.head_color.capacity() * 4
+            + self
+                .checkpoints
+                .iter()
+                .map(|c| c.capacity() * 4 + 24)
+                .sum::<usize>()
+    }
+
+    /// The layout index of a row (exposed for tests and diagnostics).
+    pub fn layout_index(&self, row: usize) -> u32 {
+        self.layout_index[row]
+    }
+
+    /// Rows `offset..offset + count`, clipped to the history.
+    pub fn rows(
+        &self,
+        commits: &Commits,
+        offset: usize,
+        count: usize,
+        show_long_edges: bool,
+    ) -> Vec<Row> {
+        let n = commits.len();
+        let start = offset.min(n);
+        let end = offset.saturating_add(count).min(n);
+        if start >= end {
+            return Vec::new();
+        }
+        // Lines need the order of the rows just above and below the window too.
+        let first = start.saturating_sub(1);
+        let last = (end + 1).min(n);
+
+        let edges = commits.edges();
+        let mut active = self.passing(commits, first);
+        let mut order: Vec<Vec<Elem>> = Vec::with_capacity(last - first);
+        let mut place: Vec<HashMap<Elem, u16>> = Vec::with_capacity(last - first);
+        for row in first..last {
+            // Sorted ids first: the element comparator is structural, so the same input order
+            // keeps a window identical to the same rows of a full pass.
+            let mut visible: Vec<u32> = active
+                .iter()
+                .copied()
+                .filter(|&e| self.visible(edges[e as usize], row, show_long_edges))
+                .collect();
+            visible.sort_unstable();
+            let mut elems = Vec::with_capacity(visible.len() + 1);
+            elems.push(Elem::Node(row as u32));
+            elems.extend(visible.into_iter().map(Elem::Edge));
+            merge_sort(&mut elems, &|a, b| self.compare(edges, a, b));
+            place.push(
+                elems
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &e)| (e, i as u16))
+                    .collect(),
+            );
+            order.push(elems);
+            advance(commits, &mut active, row);
+        }
+
+        // Edge halves between each row and the next: computed once, drawn in both rows.
+        let mut down_lines: Vec<Vec<Line>> = vec![Vec::new(); last - first];
+        let mut down_arrows: Vec<Vec<Arrow>> = vec![Vec::new(); last - first];
+        for row in first..end {
+            let i = row - first;
+            for (lane, &elem) in order[i].iter().enumerate() {
+                let lane = lane as u16;
+                let mut link = |edge_id: u32| {
+                    let edge = edges[edge_id as usize];
+                    let color = self.edge_color(edge);
+                    let below = if edge.down == NONE {
+                        None
+                    } else if edge.down as usize == row + 1 {
+                        place.get(i + 1).and_then(|p| p.get(&Elem::Node(edge.down)))
+                    } else if self.visible(edge, row + 1, show_long_edges) {
+                        place.get(i + 1).and_then(|p| p.get(&Elem::Edge(edge_id)))
+                    } else {
+                        None
+                    };
+                    match below {
+                        Some(&to) => down_lines[i].push(Line {
+                            from: lane,
+                            to,
+                            up: false,
+                            color,
+                        }),
+                        None => down_arrows[i].push(Arrow {
+                            lane,
+                            up: false,
+                            color,
+                            target: (edge.down != NONE).then_some(edge.down),
+                        }),
+                    }
+                };
+                match elem {
+                    Elem::Node(r) => commits.edge_ids(r as usize).for_each(&mut link),
+                    Elem::Edge(e) => link(e),
+                }
+            }
+        }
+
+        (start..end)
+            .map(|row| {
+                let i = row - first;
+                let (name, email) = commits.author(row);
+                let lane = place[i][&Elem::Node(row as u32)];
+                let mut lines = down_lines[i].clone();
+                let mut arrows = down_arrows[i].clone();
+                if row > first {
+                    lines.extend(down_lines[i - 1].iter().map(|l| Line {
+                        from: l.to,
+                        to: l.from,
+                        up: true,
+                        color: l.color,
+                    }));
+                }
+                for (lane, &elem) in order[i].iter().enumerate() {
+                    if let Elem::Edge(e) = elem {
+                        let edge = edges[e as usize];
+                        if edge.up as usize != row - 1
+                            && !self.visible(edge, row - 1, show_long_edges)
+                        {
+                            arrows.push(Arrow {
+                                lane: lane as u16,
+                                up: true,
+                                color: self.edge_color(edge),
+                                target: Some(edge.up),
+                            });
+                        }
+                    }
+                }
+                Row {
+                    row: row as u32,
+                    oid: commits.oid(row).to_string(),
+                    subject: commits.subject(row).to_string(),
+                    author: name.to_string(),
+                    email: email.to_string(),
+                    time: commits.time(row),
+                    parents: commits.parents(row).len() as u32,
+                    refs: commits.refs(row).iter().map(|(_, l)| l.clone()).collect(),
+                    lane,
+                    color: self.color(self.layout_index[row]),
+                    width: order[i].len() as u16,
+                    lines,
+                    arrows,
+                }
+            })
+            .collect()
+    }
+
+    /// Edge ids passing through `row` (child above it, parent below it), from the nearest
+    /// checkpoint.
+    fn passing(&self, commits: &Commits, row: usize) -> Vec<u32> {
+        let edges = commits.edges();
+        let base = row / CHECKPOINT * CHECKPOINT;
+        let mut active: Vec<u32> = self.checkpoints[row / CHECKPOINT]
+            .iter()
+            .copied()
+            .filter(|&e| edges[e as usize].down as usize > row)
+            .collect();
+        for r in base..row {
+            active.extend(commits.edge_ids(r).filter(|&e| {
+                let down = edges[e as usize].down;
+                down != NONE && down as usize > row
+            }));
+        }
+        active
+    }
+
+    fn visible(&self, edge: Edge, row: usize, show_long_edges: bool) -> bool {
+        let (up, down, row) = (edge.up, edge.down, row as u32);
+        if show_long_edges || down - up < self.long.min_len {
+            return true;
+        }
+        row - up <= self.long.visible_part || down - row <= self.long.visible_part
+    }
+
+    fn li(&self, row: u32) -> u32 {
+        self.layout_index[row as usize]
+    }
+
+    /// GraphElementComparatorByLayoutIndex, for the elements of one row.
+    fn compare(&self, edges: &[Edge], a: Elem, b: Elem) -> Ordering {
+        match (a, b) {
+            (Elem::Edge(x), Elem::Edge(y)) => {
+                let (ex, ey) = (edges[x as usize], edges[y as usize]);
+                if ex.up == ey.up {
+                    self.li(ex.down)
+                        .cmp(&self.li(ey.down))
+                        .then(ex.down.cmp(&ey.down))
+                        .then(x.cmp(&y))
+                } else if ex.up < ey.up {
+                    self.compare_edge_node(ex, ey.up)
+                } else {
+                    self.compare_edge_node(ey, ex.up).reverse()
+                }
+            }
+            (Elem::Edge(x), Elem::Node(n)) => self.compare_edge_node(edges[x as usize], n),
+            (Elem::Node(n), Elem::Edge(x)) => {
+                self.compare_edge_node(edges[x as usize], n).reverse()
+            }
+            (Elem::Node(m), Elem::Node(n)) => m.cmp(&n),
+        }
+    }
+
+    fn compare_edge_node(&self, edge: Edge, node: u32) -> Ordering {
+        let edge_li = self.li(edge.up).max(self.li(edge.down));
+        edge_li.cmp(&self.li(node)).then(edge.up.cmp(&node))
+    }
+
+    /// The color id of a layout index: its head's branch color on the head's own chain, the
+    /// index itself on side fragments.
+    fn color(&self, layout_index: u32) -> i32 {
+        let head = self
+            .head_start
+            .partition_point(|&s| s <= layout_index)
+            .saturating_sub(1);
+        match self.head_start.get(head) {
+            Some(&start) if start == layout_index => self.head_color[head],
+            _ => layout_index as i32,
+        }
+    }
+
+    fn edge_color(&self, edge: Edge) -> i32 {
+        let li = if edge.down == NONE {
+            self.li(edge.up)
+        } else {
+            self.li(edge.up).max(self.li(edge.down))
+        };
+        self.color(li)
+    }
+}
+
+/// Moves `active` (edges passing through `row`) to the edges passing through `row + 1`.
+fn advance(commits: &Commits, active: &mut Vec<u32>, row: usize) {
+    let edges = commits.edges();
+    let next = row as u32 + 1;
+    active.retain(|&e| edges[e as usize].down > next);
+    active.extend(commits.edge_ids(row).filter(|&e| {
+        let down = edges[e as usize].down;
+        down != NONE && down > next
+    }));
+}
+
+fn choose_long_edges(commits: &Commits) -> LongEdges {
+    let sample = commits.len().min(LONG_EDGE_SAMPLE_ROWS);
+    let (mut all, mut long) = (0usize, 0usize);
+    for row in 0..sample {
+        for e in commits.parents(row).iter().filter(|e| e.down != NONE) {
+            all += 1;
+            if e.down - e.up >= LONG_EDGE {
+                long += 1;
+            }
+        }
+    }
+    if long as f64 > all as f64 * LONG_EDGE_SHARE {
+        LongEdges {
+            min_len: LONG_EDGE,
+            visible_part: LONG_EDGE_PART,
+        }
+    } else {
+        LongEdges {
+            min_len: VERY_LONG_EDGE,
+            visible_part: VERY_LONG_EDGE_PART,
+        }
+    }
+}
+
+/// Sort key of a head: refs first, then trunk rank, kind, name; row breaks ties.
+type HeadKey = (bool, usize, u8, String, u32);
+
+fn head_key(refs: &[(u32, RefLabel)], row: u32, trunk: &[String]) -> HeadKey {
+    refs.iter()
+        .map(|(_, l)| {
+            (
+                false,
+                trunk_rank(l, trunk),
+                kind_rank(l.kind),
+                l.name.clone(),
+                row,
+            )
+        })
+        .min()
+        .unwrap_or((true, usize::MAX, u8::MAX, String::new(), row))
+}
+
+fn trunk_rank(label: &RefLabel, trunk: &[String]) -> usize {
+    let position = |name: &str| trunk.iter().position(|t| t == name);
+    match label.kind {
+        RefKind::Local => position(&label.name).map_or(usize::MAX, |i| 2 * i),
+        RefKind::Remote => label
+            .name
+            .strip_prefix("origin/")
+            .and_then(position)
+            .map_or(usize::MAX, |i| 2 * i + 1),
+        _ => usize::MAX,
+    }
+}
+
+fn kind_rank(kind: RefKind) -> u8 {
+    match kind {
+        RefKind::Local => 0,
+        RefKind::Remote => 1,
+        RefKind::Tag => 2,
+        RefKind::Head => 3,
+        RefKind::Other => 4,
+    }
+}
+
+/// `13 * name.hashCode()` as the JetBrains log colors a branch, from the head's best ref.
+/// A remote branch is named without its remote so it keeps the local branch's color.
+fn branch_color(refs: &[(u32, RefLabel)], trunk: &[String]) -> i32 {
+    let best = refs.iter().map(|(_, l)| l).min_by_key(|l| {
+        (
+            l.kind == RefKind::Head,
+            trunk_rank(l, trunk),
+            kind_rank(l.kind),
+            l.name.clone(),
+        )
+    });
+    let Some(label) = best else {
+        return DEFAULT_COLOR;
+    };
+    let name = match label.kind {
+        RefKind::Remote => label
+            .name
+            .split_once('/')
+            .map_or(label.name.as_str(), |(_, branch)| branch),
+        _ => label.name.as_str(),
+    };
+    java_hash(name).wrapping_mul(13)
+}
+
+/// Java's `String.hashCode`.
+fn java_hash(text: &str) -> i32 {
+    text.encode_utf16().fold(0i32, |h, unit| {
+        h.wrapping_mul(31).wrapping_add(i32::from(unit))
+    })
+}
+
+/// A merge sort that tolerates a comparator which is not a strict total order (the JetBrains
+/// element comparator is structural, not a key), where the standard sort may panic.
+fn merge_sort<T: Copy>(items: &mut [T], cmp: &impl Fn(T, T) -> Ordering) {
+    let n = items.len();
+    if n <= 16 {
+        for i in 1..n {
+            let mut j = i;
+            while j > 0 && cmp(items[j - 1], items[j]) == Ordering::Greater {
+                items.swap(j - 1, j);
+                j -= 1;
+            }
+        }
+        return;
+    }
+    let mid = n / 2;
+    merge_sort(&mut items[..mid], cmp);
+    merge_sort(&mut items[mid..], cmp);
+    let mut merged = Vec::with_capacity(n);
+    let (mut i, mut j) = (0, mid);
+    while i < mid && j < n {
+        if cmp(items[j], items[i]) == Ordering::Less {
+            merged.push(items[j]);
+            j += 1;
+        } else {
+            merged.push(items[i]);
+            i += 1;
+        }
+    }
+    merged.extend_from_slice(&items[i..mid]);
+    merged.extend_from_slice(&items[j..n]);
+    items.copy_from_slice(&merged);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::synthetic;
+
+    fn lanes(rows: &[Row]) -> Vec<u16> {
+        rows.iter().map(|r| r.lane).collect()
+    }
+
+    fn widths(rows: &[Row]) -> Vec<u16> {
+        rows.iter().map(|r| r.width).collect()
+    }
+
+    #[test]
+    fn java_hash_matches_java() {
+        assert_eq!(java_hash(""), 0);
+        assert_eq!(java_hash("a"), 97);
+        assert_eq!(java_hash("master"), -1_081_267_614);
+        assert_eq!(java_hash("hello world"), 1_794_106_052);
+    }
+
+    #[test]
+    fn a_linear_history_is_one_lane_of_one_color() {
+        let g = synthetic::graph(
+            &[("C", &["B"]), ("B", &["A"]), ("A", &[])],
+            &[("C", "HEAD -> refs/heads/main")],
+        );
+        let rows = g.rows(0, 10, false);
+        assert_eq!(lanes(&rows), [0, 0, 0]);
+        assert_eq!(widths(&rows), [1, 1, 1]);
+        let main = java_hash("main").wrapping_mul(13);
+        assert!(rows.iter().all(|r| r.color == main));
+        assert_eq!(
+            rows[0].lines,
+            [Line {
+                from: 0,
+                to: 0,
+                up: false,
+                color: main
+            }]
+        );
+        assert_eq!(rows[1].lines.len(), 2);
+        assert_eq!(
+            rows[2].lines,
+            [Line {
+                from: 0,
+                to: 0,
+                up: true,
+                color: main
+            }]
+        );
+        assert!(rows.iter().all(|r| r.arrows.is_empty()));
+    }
+
+    /// M merges F2 into main:
+    /// ```text
+    /// M        lane 0
+    /// | F2     lane 1
+    /// | F1     lane 1
+    /// C |      lane 0
+    /// B        lane 0
+    /// A
+    /// ```
+    #[test]
+    fn a_merged_feature_branch_gets_the_second_lane() {
+        let g = synthetic::graph(
+            &[
+                ("M", &["C", "F2"]),
+                ("F2", &["F1"]),
+                ("F1", &["B"]),
+                ("C", &["B"]),
+                ("B", &["A"]),
+                ("A", &[]),
+            ],
+            &[("M", "HEAD -> refs/heads/main")],
+        );
+        let li: Vec<u32> = (0..6).map(|r| g.layout.layout_index(r)).collect();
+        assert_eq!(li, [1, 2, 2, 1, 1, 1]);
+        let rows = g.rows(0, 6, false);
+        assert_eq!(lanes(&rows), [0, 1, 1, 0, 0, 0]);
+        assert_eq!(widths(&rows), [1, 2, 2, 2, 1, 1]);
+
+        let main = java_hash("main").wrapping_mul(13);
+        assert_eq!(rows[0].color, main);
+        assert_eq!(
+            rows[1].color, 2,
+            "a fragment without a ref is colored by its layout index"
+        );
+        let mut from_merge = rows[0].lines.clone();
+        from_merge.sort_by_key(|l| l.to);
+        assert_eq!(
+            from_merge,
+            [
+                Line {
+                    from: 0,
+                    to: 0,
+                    up: false,
+                    color: main
+                },
+                Line {
+                    from: 0,
+                    to: 1,
+                    up: false,
+                    color: 2
+                }
+            ]
+        );
+        // F1 -> B runs in lane 1 next to C, then joins B in lane 0.
+        assert!(rows[3].lines.contains(&Line {
+            from: 1,
+            to: 0,
+            up: false,
+            color: 2
+        }));
+        assert!(rows[4].lines.contains(&Line {
+            from: 0,
+            to: 1,
+            up: true,
+            color: 2
+        }));
+    }
+
+    /// The trunk is laid out first, so main keeps lane 0 below the newer feature commit.
+    #[test]
+    fn the_trunk_takes_the_first_lane_whatever_its_row() {
+        let g = synthetic::graph(
+            &[("F", &["B"]), ("M", &["B"]), ("B", &["A"]), ("A", &[])],
+            &[("F", "refs/heads/feature"), ("M", "refs/heads/main")],
+        );
+        let li: Vec<u32> = (0..4).map(|r| g.layout.layout_index(r)).collect();
+        assert_eq!(li, [2, 1, 1, 1]);
+        let rows = g.rows(0, 4, false);
+        assert_eq!(lanes(&rows), [0, 0, 0, 0]);
+        assert_eq!(widths(&rows), [1, 2, 1, 1]);
+        assert_eq!(
+            rows[0].lines,
+            [Line {
+                from: 0,
+                to: 1,
+                up: false,
+                color: java_hash("feature").wrapping_mul(13)
+            }]
+        );
+    }
+
+    #[test]
+    fn branch_colors_follow_names_not_positions() {
+        let a = synthetic::graph(
+            &[("X", &["B"]), ("M", &["B"]), ("B", &[])],
+            &[("X", "refs/remotes/origin/topic"), ("M", "refs/heads/main")],
+        );
+        let b = synthetic::graph(
+            &[("M", &["Q"]), ("Q", &["B"]), ("X", &["B"]), ("B", &[])],
+            &[("X", "refs/heads/topic"), ("M", "refs/remotes/origin/main")],
+        );
+        let color_of = |g: &crate::graph::Graph, subject: &str| {
+            g.rows(0, g.len(), false)
+                .into_iter()
+                .find(|r| r.subject == subject)
+                .unwrap()
+                .color
+        };
+        let topic = java_hash("topic").wrapping_mul(13);
+        let main = java_hash("main").wrapping_mul(13);
+        assert_eq!(color_of(&a, "X"), topic, "origin/topic is colored as topic");
+        assert_eq!(color_of(&b, "X"), topic);
+        assert_eq!(color_of(&a, "M"), main);
+        assert_eq!(color_of(&b, "M"), main);
+    }
+
+    #[test]
+    fn the_trunk_order_is_a_setting() {
+        let history: &[(&str, &[&str])] = &[("D", &["B"]), ("M", &["B"]), ("B", &[])];
+        let refs = [("D", "refs/heads/dev"), ("M", "refs/heads/master")];
+        let default = synthetic::graph(history, &refs);
+        assert_eq!(
+            default.layout.layout_index(1),
+            1,
+            "master before dev by default"
+        );
+        let dev_first = LayoutOptions {
+            trunk: vec!["dev".into(), "master".into()],
+        };
+        let g = crate::graph::Graph::new(synthetic::commits(history, &refs), &dev_first);
+        assert_eq!(g.layout.layout_index(0), 1);
+    }
+
+    /// Five feature tips at the top all branch from the root 40+ rows below: more than 10% of
+    /// the edges are long, so edges of 30+ rows are cut to one row at each end.
+    fn fan() -> crate::graph::Graph {
+        let mut names: Vec<String> = (1..=5).map(|i| format!("F{i}")).collect();
+        names.extend((0..40).map(|i| format!("M{i}")));
+        let mut history: Vec<(&str, Vec<&str>)> = Vec::new();
+        for name in &names[..5] {
+            history.push((name, vec!["M39"]));
+        }
+        for i in 0..40 {
+            let parents = if i < 39 {
+                vec![names[5 + i + 1].as_str()]
+            } else {
+                vec![]
+            };
+            history.push((&names[5 + i], parents));
+        }
+        let history: Vec<(&str, &[&str])> =
+            history.iter().map(|(n, p)| (*n, p.as_slice())).collect();
+        let refs: Vec<(String, String)> = (1..=5)
+            .map(|i| (format!("F{i}"), format!("refs/heads/f{i}")))
+            .chain([("M0".into(), "refs/heads/main".into())])
+            .collect();
+        let refs: Vec<(&str, &str)> = refs.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        synthetic::graph(&history, &refs)
+    }
+
+    #[test]
+    fn long_edges_end_in_arrows_and_free_their_lanes() {
+        let g = fan();
+        assert_eq!(
+            g.layout.long_edges(),
+            LongEdges {
+                min_len: 30,
+                visible_part: 1
+            }
+        );
+        let rows = g.rows(0, g.len(), false);
+        let root = (g.len() - 1) as u32;
+
+        // F1 -> root is visible in row 1 only, then cut: an arrow down to the root.
+        assert_eq!(rows[1].width, 2);
+        assert!(rows[1].arrows.contains(&Arrow {
+            lane: 0,
+            up: false,
+            color: rows[0].color,
+            target: Some(root)
+        }));
+        // In the middle only main is left.
+        for row in &rows[6..42] {
+            assert_eq!(row.width, 1, "row {}", row.row);
+            assert!(row.arrows.is_empty());
+        }
+        // Next to the root all five edges come back, each with an arrow up to its tip.
+        let near_root = &rows[root as usize - 1];
+        assert_eq!(near_root.width, 6);
+        assert_eq!(near_root.lane, 0);
+        let mut targets: Vec<u32> = near_root
+            .arrows
+            .iter()
+            .filter(|a| a.up)
+            .filter_map(|a| a.target)
+            .collect();
+        targets.sort();
+        assert_eq!(targets, [0, 1, 2, 3, 4]);
+
+        // With long edges shown, every edge keeps its lane all the way.
+        let full = g.rows(0, g.len(), true);
+        assert_eq!(full[20].width, 6);
+        assert!(full.iter().all(|r| r.arrows.is_empty()));
+    }
+
+    #[test]
+    fn a_few_long_edges_in_a_narrow_graph_stay_whole() {
+        let mut names: Vec<String> = vec!["F".into()];
+        names.extend((0..60).map(|i| format!("M{i}")));
+        let mut history: Vec<(&str, Vec<&str>)> = vec![(&names[0], vec!["M59"])];
+        for i in 0..60 {
+            history.push((
+                &names[1 + i],
+                if i < 59 {
+                    vec![names[2 + i].as_str()]
+                } else {
+                    vec![]
+                },
+            ));
+        }
+        let history: Vec<(&str, &[&str])> =
+            history.iter().map(|(n, p)| (*n, p.as_slice())).collect();
+        let g = synthetic::graph(&history, &[("M0", "refs/heads/main")]);
+        assert_eq!(
+            g.layout.long_edges(),
+            LongEdges {
+                min_len: 1000,
+                visible_part: 250
+            }
+        );
+        assert!(
+            g.rows(0, g.len(), false)
+                .iter()
+                .all(|r| r.arrows.is_empty())
+        );
+    }
+
+    #[test]
+    fn a_parent_outside_the_log_ends_in_an_open_arrow() {
+        let mut b = crate::graph::CommitsBuilder::new();
+        let (oid, parent) = ("a".repeat(40), "f".repeat(40));
+        b.push(crate::graph::Record {
+            oid: &oid,
+            parents: &parent,
+            ..Default::default()
+        })
+        .unwrap();
+        let g = crate::graph::Graph::new(b.finish(), &LayoutOptions::default());
+        let rows = g.rows(0, 1, false);
+        assert_eq!(
+            rows[0].arrows,
+            [Arrow {
+                lane: 0,
+                up: false,
+                color: rows[0].color,
+                target: None
+            }]
+        );
+    }
+
+    /// A deterministic pseudo-random history with merges, many heads and long edges.
+    fn random_history(n: usize, seed: u64) -> crate::graph::Graph {
+        let mut state = seed;
+        let mut next = move |bound: usize| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 33) as usize) % bound.max(1)
+        };
+        let names: Vec<String> = (0..n).map(|i| format!("c{i}")).collect();
+        let mut parents: Vec<Vec<&str>> = Vec::with_capacity(n);
+        for row in 0..n {
+            let left = n - row - 1;
+            let mut p = Vec::new();
+            if left > 0 {
+                let reach = if next(10) == 0 { 400 } else { 3 };
+                let first = row + 1 + next(left.min(reach));
+                p.push(names[first].as_str());
+                if next(4) == 0 {
+                    let second = row + 1 + next(left);
+                    if second != first {
+                        p.push(names[second].as_str());
+                    }
+                }
+            }
+            parents.push(p);
+        }
+        let history: Vec<(&str, &[&str])> = names
+            .iter()
+            .map(String::as_str)
+            .zip(parents.iter().map(Vec::as_slice))
+            .collect();
+        let refs: Vec<(&str, &str)> = vec![
+            ("c0", "refs/heads/main"),
+            ("c1", "refs/remotes/origin/x"),
+            ("c7", "tag: refs/tags/t"),
+        ];
+        synthetic::graph(&history, &refs)
+    }
+
+    #[test]
+    fn windows_match_the_whole_layout_across_checkpoints() {
+        for show_long in [false, true] {
+            let g = random_history(900, 7);
+            let all = g.rows(0, g.len(), show_long);
+            assert_eq!(all.len(), 900);
+            for (offset, count) in [
+                (0, 1),
+                (1, 37),
+                (255, 3),
+                (256, 1),
+                (300, 260),
+                (511, 2),
+                (899, 50),
+                (950, 5),
+            ] {
+                let window = g.rows(offset, count, show_long);
+                let expected: Vec<Row> = all.iter().skip(offset).take(count).cloned().collect();
+                assert_eq!(
+                    window, expected,
+                    "window {offset}+{count}, long edges shown: {show_long}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_line_meets_its_other_half() {
+        for seed in [1, 2, 3] {
+            let g = random_history(700, seed);
+            let rows = g.rows(0, g.len(), false);
+            for (r, row) in rows.iter().enumerate() {
+                assert!(row.lane < row.width);
+                for line in &row.lines {
+                    assert!(line.from < row.width, "row {r}: {line:?}");
+                    let other = if line.up { &rows[r - 1] } else { &rows[r + 1] };
+                    assert!(line.to < other.width, "row {r}: {line:?}");
+                    let mirror = Line {
+                        from: line.to,
+                        to: line.from,
+                        up: !line.up,
+                        color: line.color,
+                    };
+                    assert!(
+                        other.lines.contains(&mirror),
+                        "row {r}: {line:?} has no other half"
+                    );
+                }
+                for arrow in &row.arrows {
+                    assert!(arrow.lane < row.width);
+                    if let Some(target) = arrow.target {
+                        assert!(if arrow.up {
+                            (target as usize) < r
+                        } else {
+                            target as usize > r
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn merge_sort_survives_an_inconsistent_comparator() {
+        let mut v: Vec<u32> = (0..100).rev().collect();
+        merge_sort(&mut v, &|a, b| {
+            if (a + b) % 3 == 0 {
+                Ordering::Less
+            } else {
+                a.cmp(&b)
+            }
+        });
+        assert_eq!(v.len(), 100);
+        let mut w: Vec<u32> = (0..100).rev().collect();
+        merge_sort(&mut w, &|a, b| a.cmp(&b));
+        assert_eq!(w, (0..100).collect::<Vec<_>>());
+    }
+}
