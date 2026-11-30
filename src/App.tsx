@@ -3,11 +3,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import "./App.css";
 import RepoRail from "./RepoRail";
-import LogPreview from "./LogPreview";
-import type { Discovery, GitInfo, Repo } from "./types";
+import LogView from "./log/LogView";
+import { NO_FILTER, type Discovery, type GitInfo, type Identity, type LogFilter, type Refs, type Repo } from "./types";
 
 const TABS = ["Log", "Stats"] as const;
 type Tab = (typeof TABS)[number];
+
+const LAST_REPO = "refrail.lastRepo";
 
 function GitStatus() {
   const [info, setInfo] = useState<GitInfo | null>(null);
@@ -29,14 +31,60 @@ function GitStatus() {
   );
 }
 
+/** A pane width the user can drag, remembered across launches. */
+function useWidth(name: string, initial: number): [number, (w: number) => void] {
+  const key = `refrail.width.${name}`;
+  const [width, setWidth] = useState(() => Number(localStorage.getItem(key)) || initial);
+  const set = useCallback(
+    (w: number) => {
+      const clamped = Math.round(Math.max(120, Math.min(900, w)));
+      localStorage.setItem(key, String(clamped));
+      setWidth(clamped);
+    },
+    [key],
+  );
+  return [width, set];
+}
+
+function Splitter({ width, onWidth, invert = false }: { width: number; onWidth: (w: number) => void; invert?: boolean }) {
+  return (
+    <div
+      className="splitter"
+      onPointerDown={(e) => {
+        const start = e.clientX;
+        const startWidth = width;
+        const target = e.currentTarget;
+        target.setPointerCapture(e.pointerId);
+        const move = (ev: PointerEvent) => onWidth(startWidth + (invert ? start - ev.clientX : ev.clientX - start));
+        const up = () => {
+          target.removeEventListener("pointermove", move);
+          target.removeEventListener("pointerup", up);
+        };
+        target.addEventListener("pointermove", move);
+        target.addEventListener("pointerup", up);
+      }}
+    />
+  );
+}
+
 export default function App() {
   const [tab, setTab] = useState<Tab>("Log");
   const [discovery, setDiscovery] = useState<Discovery | null>(null);
   const [repos, setRepos] = useState<Repo[] | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  // Bumped when the selected repo's refs move, so the log reloads.
-  const [graphVersion, setGraphVersion] = useState(0);
+  const [selectedId, setSelectedId] = useState<string | null>(() => localStorage.getItem(LAST_REPO));
+  // Bumped when the selected repo's refs move, so the log and the branch tree reload.
+  const [version, setVersion] = useState(0);
+  const [filter, setFilter] = useState<LogFilter>(NO_FILTER);
+  const [refs, setRefs] = useState<Refs | null>(null);
+  const [, setRefsError] = useState<string | null>(null);
+  const [me, setMe] = useState<Identity | null>(null);
+  const [jump, setJump] = useState<{ oid: string; name: string; seq: number } | null>(null);
+  const [, setSelection] = useState<string[]>([]);
+  const [railWidth, setRailWidth] = useWidth("rail", 210);
+  const [treeWidth, setTreeWidth] = useWidth("branches", 160);
+  const [detailsWidth, setDetailsWidth] = useWidth("details", 360);
+
   const reposRef = useRef<Repo[] | null>(null);
   reposRef.current = repos;
   const selectedRef = useRef<string | null>(null);
@@ -70,7 +118,7 @@ export default function App() {
       for (const id of event.payload) {
         const repo = reposRef.current?.find((r) => r.id === id);
         if (repo) refresh(repo);
-        if (id === selectedRef.current) setGraphVersion((v) => v + 1);
+        if (id === selectedRef.current) setVersion((v) => v + 1);
       }
     });
     return () => {
@@ -79,26 +127,56 @@ export default function App() {
   }, [refresh]);
 
   const selected = repos?.find((r) => r.id === selectedId) ?? null;
+  const selectedPath = selected && !selected.error ? selected.path : null;
+
+  // Branch tree refs: on opening a repo and whenever its refs move.
+  useEffect(() => {
+    if (!selectedPath) return;
+    let cancelled = false;
+    invoke<Refs>("repo_refs", { path: selectedPath })
+      .then((r) => {
+        if (cancelled) return;
+        setRefs(r);
+        setRefsError(null);
+      })
+      .catch((e) => !cancelled && setRefsError(String(e)));
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedPath, version]);
+
+  useEffect(() => {
+    if (!selectedPath) return;
+    let cancelled = false;
+    setMe(null);
+    invoke<Identity>("repo_identity", { path: selectedPath })
+      .then((m) => !cancelled && setMe(m))
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedPath]);
+
+  const open = (repo: Repo) => {
+    if (repo.id === selectedId) return;
+    localStorage.setItem(LAST_REPO, repo.id);
+    setSelectedId(repo.id);
+    setFilter(NO_FILTER);
+    setRefs(null);
+    setSelection([]);
+    setJump(null);
+  };
 
   return (
-    <div className="app">
-      <RepoRail
-        repos={repos}
-        error={scanError}
-        selectedId={selectedId}
-        onSelect={(repo) => setSelectedId(repo.id)}
-        onRescan={scan}
-      />
+    <div
+      className="app"
+      style={{ gridTemplateColumns: `${railWidth}px 4px ${treeWidth}px 4px 1fr 4px ${detailsWidth}px` }}
+    >
+      <RepoRail repos={repos} error={scanError} selectedId={selectedId} onSelect={open} onRescan={scan} />
+      <Splitter width={railWidth} onWidth={setRailWidth} />
 
-      <section className="pane branches">
-        <header className="pane-title">Branches</header>
-        <ul className="tree">
-          <li>HEAD</li>
-          <li>▸ Local</li>
-          <li>▸ Remote</li>
-          <li>▸ Tags</li>
-        </ul>
-      </section>
+      <section className="pane branches" />
+      <Splitter width={treeWidth} onWidth={setTreeWidth} />
 
       <main className="pane center">
         <nav className="tabs">
@@ -108,21 +186,29 @@ export default function App() {
             </button>
           ))}
         </nav>
-        {tab === "Log" &&
-          (selected && !selected.error ? (
-            <LogPreview repo={selected} version={graphVersion} />
-          ) : (
-            <div className="placeholder">Select a repository.</div>
-          ))}
+        {selected && !selected.error ? (
+          <div className="tab-body" hidden={tab !== "Log"}>
+            <LogView
+              repo={selected}
+              filter={filter}
+              onFilter={setFilter}
+              refs={refs}
+              me={me}
+              version={version}
+              jump={jump}
+              onSelect={setSelection}
+            />
+          </div>
+        ) : (
+          tab === "Log" && <div className="placeholder">{selected?.error ?? "Select a repository."}</div>
+        )}
         {tab === "Stats" && (
           <div className="placeholder">Branch board, activity, time totals and hotspots arrive in phase 6.</div>
         )}
       </main>
+      <Splitter width={detailsWidth} onWidth={setDetailsWidth} invert />
 
-      <aside className="pane details">
-        <header className="pane-title">Changes</header>
-        <p className="placeholder">Select a commit.</p>
-      </aside>
+      <aside className="pane details" />
 
       <footer className="statusbar">
         <GitStatus />

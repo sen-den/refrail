@@ -1,0 +1,482 @@
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import Toolbar from "./Toolbar";
+import RefLabels from "./RefLabels";
+import { ROW_H, arrowAt, graphWidth, laneX, paintGraph } from "./paint";
+import { logDate } from "../format";
+import { NO_FILTER, type GraphRow, type GraphSummary, type Identity, type LogFilter, type Refs, type Repo } from "../types";
+
+// The log: a virtualized list of 20 px rows with the lanes painted on a canvas behind the
+// subjects. Rows come from Rust in chunks; only the chunks near the viewport are kept.
+
+const CHUNK = 200;
+const OVERSCAN = 12;
+/// The rendered window moves in steps of this many rows, so scrolling re-renders React once
+/// per step instead of once per row (fewer allocations, less garbage to collect).
+const STEP = 8;
+/// A scroll over more rows than this is followed by a garbage collection once it rests.
+const GC_AFTER_ROWS = 200;
+const GC_DELAY = 1500;
+const MAX_CHUNKS = 30;
+/** Commits whose details and files the details pane is given at most. */
+const MAX_DETAILS = 100;
+
+const BG = "#191a1c";
+const CURRENT_BG = "#1d2335";
+const SELECTED_BG = "#2b4372";
+
+type Props = {
+  repo: Repo;
+  filter: LogFilter;
+  onFilter: (filter: LogFilter) => void;
+  refs: Refs | null;
+  me: Identity | null;
+  /** Bumped when the repo's refs moved: reload, keeping the selection and the scroll. */
+  version: number;
+  /** A commit to select and scroll to (from the branch tree). */
+  jump: { oid: string; name: string; seq: number } | null;
+  onSelect: (oids: string[]) => void;
+};
+
+type Selection = { rows: Set<number>; lead: number; anchor: number };
+const NOTHING: Selection = { rows: new Set(), lead: -1, anchor: -1 };
+
+function range(a: number, b: number): Set<number> {
+  const rows = new Set<number>();
+  for (let i = Math.min(a, b); i <= Math.max(a, b); i++) rows.add(i);
+  return rows;
+}
+
+export default function LogView({ repo, filter, onFilter, refs, me, version, jump, onSelect }: Props) {
+  const [summary, setSummary] = useState<GraphSummary | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [showLongEdges, setShowLongEdges] = useState(() => localStorage.getItem("refrail.longEdges") === "1");
+  const [sel, setSel] = useState<Selection>(NOTHING);
+  const [viewport, setViewport] = useState({ first: 0, height: 600 });
+  const [, setTick] = useState(0);
+  // Bumped by the reload button: read the history again even though nothing says it moved.
+  const [manual, setManual] = useState(0);
+
+  const chunks = useRef(new Map<number, GraphRow[]>());
+  const pending = useRef(new Set<number>());
+  const cacheId = useRef("");
+  const scroller = useRef<HTMLDivElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const pendingScroll = useRef<number | null>(null);
+  const selRef = useRef(sel);
+  selRef.current = sel;
+  const summaryRef = useRef(summary);
+  summaryRef.current = summary;
+  const filterRef = useRef(filter);
+  filterRef.current = filter;
+  const showLongEdgesRef = useRef(showLongEdges);
+  showLongEdgesRef.current = showLongEdges;
+
+  const rowAt = useCallback((i: number): GraphRow | undefined => chunks.current.get(Math.floor(i / CHUNK))?.[i % CHUNK], []);
+
+  const fetchChunk = useCallback((chunk: number) => {
+    const s = summaryRef.current;
+    if (!s || chunks.current.has(chunk) || pending.current.has(chunk)) return;
+    if (chunk * CHUNK >= s.rows) return;
+    const id = cacheId.current;
+    pending.current.add(chunk);
+    invoke<GraphRow[]>("graph_rows", { key: s.key, offset: chunk * CHUNK, count: CHUNK, showLongEdges: id.endsWith("|long") })
+      .then((rows) => {
+        if (cacheId.current !== id) return;
+        pending.current.delete(chunk);
+        chunks.current.set(chunk, rows);
+        if (chunks.current.size > MAX_CHUNKS) {
+          // Drop the chunk farthest from this one.
+          let far = chunk;
+          for (const c of chunks.current.keys()) if (Math.abs(c - chunk) > Math.abs(far - chunk)) far = c;
+          chunks.current.delete(far);
+        }
+        setTick((t) => t + 1);
+      })
+      .catch((e) => {
+        pending.current.delete(chunk);
+        if (cacheId.current === id) setError(String(e));
+      });
+  }, []);
+
+  const resetCache = useCallback((key: string, long: boolean) => {
+    cacheId.current = `${key}|${long ? "long" : "cut"}`;
+    chunks.current.clear();
+    pending.current.clear();
+  }, []);
+
+  /** Oids of the selected rows that are loaded, top first, at most MAX_DETAILS. */
+  const selectedOids = useCallback(() => {
+    const rows = [...selRef.current.rows].sort((a, b) => a - b).slice(0, MAX_DETAILS);
+    return rows.map(rowAt).filter((r): r is GraphRow => !!r).map((r) => r.oid);
+  }, [rowAt]);
+
+  // Load the view whenever the repo, the filter or the refs change.
+  const filterJson = JSON.stringify(filter);
+  const loadedPath = useRef<string | null>(null);
+  const loadedVersion = useRef(version);
+  const loadedManual = useRef(manual);
+  useEffect(() => {
+    let cancelled = false;
+    const samePath = loadedPath.current === repo.path;
+    const reload = samePath && (loadedVersion.current !== version || loadedManual.current !== manual);
+    loadedVersion.current = version;
+    loadedManual.current = manual;
+    const keep = samePath ? selectedOids() : [];
+    const el = scroller.current;
+    const top = el ? Math.floor(el.scrollTop / ROW_H) : 0;
+    const topOid = samePath && reload ? rowAt(top)?.oid : undefined;
+    const topOffset = el ? el.scrollTop - top * ROW_H : 0;
+    setLoading(true);
+    setNotice(null);
+    // Another repo: show its loading state instead of the old rows.
+    if (!samePath) setSummary(null);
+    invoke<GraphSummary>("graph_load", { path: repo.path, filter: JSON.parse(filterJson), reload })
+      .then(async (s) => {
+        const wanted = topOid ? [...keep, topOid] : keep;
+        const found = wanted.length ? await invoke<(number | null)[]>("graph_find", { key: s.key, oids: wanted }) : [];
+        if (cancelled) return;
+        loadedPath.current = repo.path;
+        resetCache(s.key, showLongEdgesRef.current);
+        const rows = found.slice(0, keep.length).filter((r): r is number => r !== null);
+        const topRow = topOid ? found[found.length - 1] : null;
+        if (rows.length) {
+          const lead = rows[0];
+          setSel({ rows: new Set(rows), lead, anchor: lead });
+          const height = scroller.current?.clientHeight ?? 600;
+          pendingScroll.current =
+            topRow !== null && topRow !== undefined ? topRow * ROW_H + topOffset : Math.max(0, lead * ROW_H - height / 2);
+        } else {
+          setSel(s.rows > 0 ? { rows: new Set([0]), lead: 0, anchor: 0 } : NOTHING);
+          pendingScroll.current = topRow !== null && topRow !== undefined ? topRow * ROW_H + topOffset : 0;
+        }
+        setError(null);
+        setSummary(s);
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        setError(String(e));
+        setSummary(null);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [repo.path, filterJson, version, manual, resetCache, rowAt, selectedOids]);
+
+  const toggleLongEdges = useCallback(
+    (show: boolean) => {
+      localStorage.setItem("refrail.longEdges", show ? "1" : "0");
+      setShowLongEdges(show);
+      if (summaryRef.current) resetCache(summaryRef.current.key, show);
+      setTick((t) => t + 1);
+    },
+    [resetCache],
+  );
+  const refresh = useCallback(() => setManual((m) => m + 1), []);
+
+  // Apply a scroll position chosen while loading, once the spacer has its new height.
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (pendingScroll.current === null || !el) return;
+    el.scrollTop = pendingScroll.current;
+    pendingScroll.current = null;
+    setViewport((v) => ({ ...v, first: Math.floor(el.scrollTop / ROW_H / STEP) * STEP }));
+  }, [summary]);
+
+  // Track the viewport size.
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => setViewport((v) => ({ ...v, height: el.clientHeight })));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const total = summary?.rows ?? 0;
+  // The window always spans the same number of rows, so a row leaving at one end hands its
+  // element (keyed by slot) to the row entering at the other: scrolling patches rows in place
+  // instead of creating and dropping DOM, whose garbage the webview collects only lazily.
+  const span = Math.ceil(viewport.height / ROW_H) + STEP + 2 * OVERSCAN;
+  const from = Math.max(0, Math.min(viewport.first - OVERSCAN, total - span));
+  const to = Math.min(total, from + span);
+
+  // Fetch the chunks the window needs.
+  useEffect(() => {
+    if (!summary) return;
+    for (let c = Math.floor(from / CHUNK); c <= Math.floor((to - 1) / CHUNK); c++) fetchChunk(c);
+  });
+
+  // Hand the selected commits to the details pane once their rows are loaded.
+  const sentOids = useRef("");
+  useEffect(() => {
+    const rows = [...sel.rows].sort((a, b) => a - b).slice(0, MAX_DETAILS);
+    const missing = rows.filter((r) => !rowAt(r));
+    if (missing.length) {
+      new Set(missing.map((r) => Math.floor(r / CHUNK))).forEach(fetchChunk);
+      return;
+    }
+    const oids = rows.map((r) => rowAt(r)!.oid);
+    const joined = oids.join(",");
+    if (joined !== sentOids.current) {
+      sentOids.current = joined;
+      onSelect(oids);
+    }
+  });
+
+  const reveal = useCallback((row: number, center = false) => {
+    const el = scroller.current;
+    if (!el) return;
+    const top = row * ROW_H;
+    if (center) el.scrollTop = Math.max(0, top - el.clientHeight / 2 + ROW_H / 2);
+    else if (top < el.scrollTop) el.scrollTop = top;
+    else if (top + ROW_H > el.scrollTop + el.clientHeight) el.scrollTop = top + ROW_H - el.clientHeight;
+  }, []);
+
+  const selectOnly = useCallback(
+    (row: number, center = false) => {
+      setSel({ rows: new Set([row]), lead: row, anchor: row });
+      reveal(row, center);
+    },
+    [reveal],
+  );
+
+  // Jump to a commit picked in the branch tree.
+  useEffect(() => {
+    if (!jump || !summary) return;
+    invoke<(number | null)[]>("graph_find", { key: summary.key, oids: [jump.oid] })
+      .then(([row]) => {
+        if (row === null || row === undefined) setNotice(`${jump.name} is not in this view.`);
+        else {
+          setNotice(null);
+          selectOnly(row, true);
+          scroller.current?.focus();
+        }
+      })
+      .catch((e) => setNotice(String(e)));
+    // Only a new jump request moves the selection.
+  }, [jump?.seq]);
+
+  const onRowDown = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>, i: number) => {
+      if (e.button !== 0) return;
+      const row = rowAt(i);
+      const rect = e.currentTarget.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      const arrow = row && arrowAt(row, x, y);
+      if (arrow && arrow.target !== null) {
+        selectOnly(arrow.target, true);
+        return;
+      }
+      if (row && filterRef.current.collapseLinear && row.lines.some((l) => l.dotted && Math.abs(x - laneX(l.from)) <= 4 && (l.up ? y < ROW_H / 2 : y > ROW_H / 2))) {
+        onFilter({ ...filterRef.current, collapseLinear: false });
+        return;
+      }
+      const s = selRef.current;
+      if (e.ctrlKey || e.metaKey) {
+        const rows = new Set(s.rows);
+        if (rows.has(i)) rows.delete(i);
+        else rows.add(i);
+        setSel({ rows, lead: i, anchor: i });
+      } else if (e.shiftKey && s.anchor >= 0) {
+        setSel({ rows: range(s.anchor, i), lead: i, anchor: s.anchor });
+      } else {
+        setSel({ rows: new Set([i]), lead: i, anchor: i });
+      }
+    },
+    [rowAt, selectOnly, onFilter],
+  );
+
+  const onRowMove = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>, i: number) => {
+      const row = rowAt(i);
+      if (!row) return;
+      const rect = e.currentTarget.getBoundingClientRect();
+      const arrow = arrowAt(row, e.clientX - rect.left, e.clientY - rect.top);
+      const el = e.currentTarget;
+      el.style.cursor = arrow?.target != null ? "pointer" : "";
+      el.title = arrow
+        ? arrow.target === null
+          ? "The parent is not in the log"
+          : `Jump to the other end of this edge (row ${(arrow.target + 1).toLocaleString()})`
+        : "";
+    },
+    [rowAt],
+  );
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (!total) return;
+    const page = Math.max(1, Math.floor(viewport.height / ROW_H) - 1);
+    // The ref, not the render's state: two keys can land before React renders again.
+    const current = selRef.current;
+    const lead = current.lead;
+    let target: number | null = null;
+    switch (e.key) {
+      case "ArrowDown":
+        target = lead + 1;
+        break;
+      case "ArrowUp":
+        target = lead < 0 ? 0 : lead - 1;
+        break;
+      case "PageDown":
+        target = lead + page;
+        break;
+      case "PageUp":
+        target = lead - page;
+        break;
+      case "Home":
+        target = 0;
+        break;
+      case "End":
+        target = total - 1;
+        break;
+      case "a":
+        if (e.ctrlKey || e.metaKey) {
+          e.preventDefault();
+          setSel({ rows: range(0, total - 1), lead: Math.max(lead, 0), anchor: 0 });
+        }
+        return;
+      default:
+        return;
+    }
+    e.preventDefault();
+    target = Math.max(0, Math.min(total - 1, target));
+    const next: Selection =
+      e.shiftKey && current.anchor >= 0
+        ? { rows: range(current.anchor, target), lead: target, anchor: current.anchor }
+        : { rows: new Set([target]), lead: target, anchor: target };
+    selRef.current = next;
+    setSel(next);
+    reveal(target);
+  };
+
+  const scrolledRows = useRef(0);
+  const gcTimer = useRef<number | undefined>(undefined);
+  const onScroll = () => {
+    const el = scroller.current;
+    if (!el) return;
+    const first = Math.floor(el.scrollTop / ROW_H / STEP) * STEP;
+    if (first === viewport.first) return;
+    scrolledRows.current += Math.abs(first - viewport.first);
+    setViewport((v) => ({ ...v, first }));
+    // After a long scroll comes to rest, collect its garbage at once rather than whenever the
+    // webview gets to it (the window flags expose gc; see tauri.conf.json).
+    window.clearTimeout(gcTimer.current);
+    gcTimer.current = window.setTimeout(() => {
+      const gc = (window as unknown as { gc?: () => void }).gc;
+      if (gc && scrolledRows.current > GC_AFTER_ROWS) gc();
+      scrolledRows.current = 0;
+    }, GC_DELAY);
+  };
+
+  // Paint the lanes of the rendered window.
+  const windowRows: (GraphRow | undefined)[] = [];
+  for (let i = from; i < to; i++) windowRows.push(rowAt(i));
+  const canvasWidth = Math.max(40, ...windowRows.map((r) => (r ? graphWidth(r) : 0)));
+  useLayoutEffect(() => {
+    const c = canvas.current;
+    if (!c) return;
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvasWidth;
+    const h = Math.max(1, (to - from) * ROW_H);
+    if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) {
+      c.width = Math.round(w * dpr);
+      c.height = Math.round(h * dpr);
+      c.style.width = `${w}px`;
+      c.style.height = `${h}px`;
+    }
+    const g = c.getContext("2d");
+    if (!g) return;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, h);
+    paintGraph(g, windowRows, 0, (row) => (sel.rows.has(row.row) ? SELECTED_BG : row.inHead ? CURRENT_BG : BG));
+  });
+
+  const isMine = (row: GraphRow) =>
+    !!me && (me.emails.includes(row.email.toLowerCase()) || me.names.includes(row.author));
+
+  return (
+    <div className="log">
+      <Toolbar
+        repo={repo}
+        filter={filter}
+        onFilter={onFilter}
+        refs={refs}
+        me={me}
+        summary={summary}
+        loading={loading}
+        showLongEdges={showLongEdges}
+        onShowLongEdges={toggleLongEdges}
+        onRefresh={refresh}
+      />
+      <div className="log-body">
+        <div className="log-scroll" ref={scroller} tabIndex={0} onScroll={onScroll} onKeyDown={onKeyDown}>
+          <div className="log-spacer" style={{ height: total * ROW_H }}>
+            <div className="log-window" style={{ top: from * ROW_H }}>
+              <canvas ref={canvas} className="log-canvas" />
+            </div>
+            {windowRows.map((row, k) => {
+              const i = from + k;
+              return (
+                <LogRow
+                  key={i % span}
+                  index={i}
+                  row={row}
+                  selected={sel.rows.has(i)}
+                  mine={row ? isMine(row) : false}
+                  onDown={onRowDown}
+                  onMove={onRowMove}
+                />
+              );
+            })}
+          </div>
+        </div>
+        {error && <div className="log-message warn">{error}</div>}
+        {!error && summary && total === 0 && (
+          <div className="log-message">{filterJson === JSON.stringify(NO_FILTER) ? "No commits yet." : "No commits match the filters."}</div>
+        )}
+        {!error && !summary && loading && <div className="log-message">Reading the history of {repo.name}…</div>}
+        {notice && (
+          <div className="log-notice" onClick={() => setNotice(null)}>
+            {notice}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+type RowProps = {
+  index: number;
+  row: GraphRow | undefined;
+  selected: boolean;
+  mine: boolean;
+  onDown: (e: React.MouseEvent<HTMLDivElement>, index: number) => void;
+  onMove: (e: React.MouseEvent<HTMLDivElement>, index: number) => void;
+};
+
+const LogRow = memo(function LogRow({ index, row, selected, mine, onDown, onMove }: RowProps) {
+  const cls = selected ? "lrow selected" : row?.inHead ? "lrow current" : "lrow";
+  return (
+    <div
+      className={cls}
+      style={{ top: index * ROW_H }}
+      onMouseDown={(e) => onDown(e, index)}
+      onMouseMove={(e) => onMove(e, index)}
+    >
+      {/* The same cells whether or not the row has arrived, so a recycled element keeps them. */}
+      <div className="c-subject" style={{ paddingLeft: row ? graphWidth(row) : 0 }}>
+        <span className="subject-text">{row?.subject}</span>
+        {row && <RefLabels refs={row.refs} />}
+      </div>
+      <div className={mine ? "c-author mine" : "c-author"}>{row?.author}</div>
+      <div className="c-date">{row && logDate(row.time)}</div>
+      <div className="c-ci" />
+    </div>
+  );
+});

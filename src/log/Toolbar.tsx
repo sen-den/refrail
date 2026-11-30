@@ -1,0 +1,350 @@
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import Dropdown from "./Dropdown";
+import { isoDate } from "../format";
+import type { Author, GraphSummary, Identity, LogFilter, Refs, Repo } from "../types";
+
+// The JetBrains log toolbar: a text-or-hash search with regex (.*) and case (Cc) toggles, then
+// Branch, User, Date and Paths filters, and the view toggles on the right.
+
+type Props = {
+  repo: Repo;
+  filter: LogFilter;
+  onFilter: (filter: LogFilter) => void;
+  refs: Refs | null;
+  me: Identity | null;
+  summary: GraphSummary | null;
+  loading: boolean;
+  showLongEdges: boolean;
+  onShowLongEdges: (show: boolean) => void;
+  onRefresh: () => void;
+};
+
+const SEARCH_DELAY = 400;
+
+// Memoized: the log re-renders while it scrolls, the toolbar has no reason to.
+export default memo(function Toolbar(props: Props) {
+  const { filter, onFilter, summary } = props;
+  return (
+    <div className="log-toolbar">
+      <SearchBox filter={filter} onFilter={onFilter} />
+      <BranchFilter {...props} />
+      <UserFilter {...props} />
+      <DateFilter filter={filter} onFilter={onFilter} />
+      <PathFilter filter={filter} onFilter={onFilter} />
+      <span className="toolbar-gap" />
+      <span className="log-count">
+        {props.loading ? "loading…" : summary ? `${summary.rows.toLocaleString()} ${summary.rows === 1 ? "commit" : "commits"}` : ""}
+      </span>
+      <button className="tool-icon" title="Reload the log" onClick={props.onRefresh}>
+        ⟳
+      </button>
+      <button
+        className={filter.collapseLinear ? "tool-icon on" : "tool-icon"}
+        title={filter.collapseLinear ? "Expand linear branches" : "Collapse linear branches"}
+        onClick={() => onFilter({ ...filter, collapseLinear: !filter.collapseLinear })}
+      >
+        {filter.collapseLinear ? "⇳" : "⇕"}
+      </button>
+      <button
+        className={props.showLongEdges ? "tool-icon on" : "tool-icon"}
+        title={props.showLongEdges ? "Collapse long edges into arrows" : "Show long edges"}
+        onClick={() => props.onShowLongEdges(!props.showLongEdges)}
+      >
+        ⤓
+      </button>
+    </div>
+  );
+});
+
+function SearchBox({ filter, onFilter }: Pick<Props, "filter" | "onFilter">) {
+  const [text, setText] = useState(filter.text ?? "");
+  // Follow outside changes (another repo, a cleared filter).
+  useEffect(() => setText((t) => ((t.trim() || null) === (filter.text ?? null) ? t : (filter.text ?? ""))), [filter.text]);
+  useEffect(() => {
+    const wanted = text.trim() || null;
+    if (wanted === (filter.text ?? null)) return;
+    const timer = setTimeout(() => onFilter({ ...filter, text: wanted }), SEARCH_DELAY);
+    return () => clearTimeout(timer);
+  }, [text, filter, onFilter]);
+
+  return (
+    <div className="search-box">
+      <span className="search-icon">⌕</span>
+      <input
+        value={text}
+        placeholder="Text or hash"
+        spellCheck={false}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") onFilter({ ...filter, text: text.trim() || null });
+          if (e.key === "Escape") {
+            setText("");
+            onFilter({ ...filter, text: null });
+          }
+        }}
+      />
+      <button
+        className={filter.regex ? "toggle on" : "toggle"}
+        title="Regex"
+        onClick={() => onFilter({ ...filter, regex: !filter.regex })}
+      >
+        .*
+      </button>
+      <button
+        className={filter.matchCase ? "toggle on" : "toggle"}
+        title="Match case"
+        onClick={() => onFilter({ ...filter, matchCase: !filter.matchCase })}
+      >
+        Cc
+      </button>
+    </div>
+  );
+}
+
+/** A searchable list of checkable items inside a filter popup. */
+function PickList({
+  items,
+  selected,
+  onToggle,
+  placeholder,
+}: {
+  items: { value: string; label: string; note?: string; group?: string }[];
+  selected: string[];
+  onToggle: (value: string) => void;
+  placeholder: string;
+}) {
+  const [query, setQuery] = useState("");
+  const shown = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const matching = q ? items.filter((i) => i.label.toLowerCase().includes(q)) : items;
+    return matching.slice(0, 300);
+  }, [items, query]);
+  let group: string | undefined;
+  return (
+    <div className="pick-list">
+      <input autoFocus value={query} placeholder={placeholder} spellCheck={false} onChange={(e) => setQuery(e.target.value)} />
+      <ul>
+        {shown.map((item) => {
+          const header = item.group !== group ? item.group : undefined;
+          group = item.group;
+          return (
+            <li key={item.value}>
+              {header && <div className="pick-group">{header}</div>}
+              <label className="pick-item">
+                <input type="checkbox" checked={selected.includes(item.value)} onChange={() => onToggle(item.value)} />
+                <span className="pick-label">{item.label}</span>
+                {item.note && <span className="pick-note">{item.note}</span>}
+              </label>
+            </li>
+          );
+        })}
+        {shown.length === 0 && <li className="pick-empty">Nothing matches.</li>}
+      </ul>
+    </div>
+  );
+}
+
+function toggled(list: string[], value: string) {
+  return list.includes(value) ? list.filter((v) => v !== value) : [...list, value];
+}
+
+function shortRef(full: string) {
+  return full.replace(/^refs\/(heads|remotes|tags)\//, "");
+}
+
+function summarize(values: string[], name: (v: string) => string) {
+  if (values.length === 0) return null;
+  return values.length === 1 ? name(values[0]) : `${name(values[0])} +${values.length - 1}`;
+}
+
+function BranchFilter({ filter, onFilter, refs }: Props) {
+  const items = useMemo(() => {
+    const list: { value: string; label: string; group?: string }[] = [{ value: "HEAD", label: "HEAD" }];
+    for (const r of refs?.refs ?? []) {
+      const group = r.kind === "local" ? "Local" : r.kind === "remote" ? "Remote" : "Tags";
+      list.push({ value: r.full, label: r.name, group });
+    }
+    return list;
+  }, [refs]);
+  return (
+    <Dropdown
+      label="Branch"
+      value={summarize(filter.branches, shortRef)}
+      onClear={() => onFilter({ ...filter, branches: [] })}
+    >
+      {() => (
+        <PickList
+          items={items}
+          selected={filter.branches}
+          placeholder="Branch or tag"
+          onToggle={(v) => onFilter({ ...filter, branches: toggled(filter.branches, v) })}
+        />
+      )}
+    </Dropdown>
+  );
+}
+
+function UserFilter({ repo, filter, onFilter, me }: Props) {
+  const [authors, setAuthors] = useState<Author[] | null>(null);
+  const requested = useRef<string | null>(null);
+  const load = () => {
+    if (requested.current === repo.path) return;
+    requested.current = repo.path;
+    // The authors of the whole history for these branches and paths, not just the matches.
+    invoke<GraphSummary>("graph_load", { path: repo.path, filter: { ...filter, users: [], since: null, until: null, text: null, collapseLinear: false } })
+      .then((s) => invoke<Author[]>("graph_authors", { key: s.key }))
+      .then(setAuthors)
+      .catch(() => setAuthors([]));
+  };
+  useEffect(() => {
+    setAuthors(null);
+    requested.current = null;
+  }, [repo.path]);
+  const myNames = me?.names ?? [];
+  const isMe = filter.users.length > 0 && myNames.length > 0 && filter.users.every((u) => myNames.includes(u)) && myNames.every((n) => filter.users.includes(n));
+  const items = useMemo(
+    () => (authors ?? []).map((a) => ({ value: a.name, label: a.name, note: a.commits.toLocaleString() })),
+    [authors],
+  );
+  return (
+    <Dropdown
+      label="User"
+      value={isMe ? "me" : summarize(filter.users, (u) => u)}
+      onClear={() => onFilter({ ...filter, users: [] })}
+    >
+      {() => {
+        load();
+        return (
+          <div>
+            {myNames.length > 0 && (
+              <label className="pick-item me">
+                <input
+                  type="checkbox"
+                  checked={isMe}
+                  onChange={() => onFilter({ ...filter, users: isMe ? [] : myNames })}
+                />
+                <span className="pick-label">me</span>
+                <span className="pick-note">{myNames.join(", ")}</span>
+              </label>
+            )}
+            {authors ? (
+              <PickList
+                items={items}
+                selected={filter.users}
+                placeholder="User"
+                onToggle={(v) => onFilter({ ...filter, users: toggled(filter.users, v) })}
+              />
+            ) : (
+              <p className="pick-empty">Reading authors…</p>
+            )}
+          </div>
+        );
+      }}
+    </Dropdown>
+  );
+}
+
+const DAY = 86_400_000;
+const PRESETS: [string, number][] = [
+  ["Last 24 hours", 1],
+  ["Last 7 days", 7],
+  ["Last 30 days", 30],
+  ["Last 90 days", 90],
+  ["Last year", 365],
+];
+
+function dateLabel(filter: LogFilter) {
+  if (!filter.since && !filter.until) return null;
+  const preset = filter.since?.match(/^(\d+) days ago$/);
+  if (preset && !filter.until) {
+    const found = PRESETS.find(([, days]) => String(days) === preset[1]);
+    if (found) return found[0];
+  }
+  const day = (v: string | null) => v?.slice(0, 10) ?? "…";
+  return `${day(filter.since)} – ${day(filter.until)}`;
+}
+
+function DateFilter({ filter, onFilter }: Pick<Props, "filter" | "onFilter">) {
+  const [since, setSince] = useState(filter.since?.match(/^\d{4}-\d\d-\d\d/)?.[0] ?? "");
+  const [until, setUntil] = useState(filter.until?.match(/^\d{4}-\d\d-\d\d/)?.[0] ?? "");
+  return (
+    <Dropdown label="Date" value={dateLabel(filter)} onClear={() => onFilter({ ...filter, since: null, until: null })}>
+      {(close) => (
+        <div className="date-popup">
+          {PRESETS.map(([label, days]) => (
+            <button
+              key={label}
+              className="menu-item"
+              onClick={() => {
+                onFilter({ ...filter, since: `${days} days ago`, until: null });
+                close();
+              }}
+            >
+              {label}
+            </button>
+          ))}
+          <div className="date-range">
+            <label>
+              From <input type="date" value={since} max={isoDate(new Date(Date.now() + DAY))} onChange={(e) => setSince(e.target.value)} />
+            </label>
+            <label>
+              To <input type="date" value={until} onChange={(e) => setUntil(e.target.value)} />
+            </label>
+            <button
+              className="apply"
+              onClick={() => {
+                onFilter({
+                  ...filter,
+                  since: since ? `${since} 00:00:00` : null,
+                  until: until ? `${until} 23:59:59` : null,
+                });
+                close();
+              }}
+            >
+              Apply
+            </button>
+          </div>
+        </div>
+      )}
+    </Dropdown>
+  );
+}
+
+function PathFilter({ filter, onFilter }: Pick<Props, "filter" | "onFilter">) {
+  const [text, setText] = useState(filter.paths.join("\n"));
+  useEffect(() => setText(filter.paths.join("\n")), [filter.paths]);
+  return (
+    <Dropdown
+      label="Paths"
+      value={summarize(filter.paths, (p) => p)}
+      onClear={() => onFilter({ ...filter, paths: [] })}
+    >
+      {(close) => (
+        <div className="paths-popup">
+          <textarea
+            autoFocus
+            rows={5}
+            value={text}
+            spellCheck={false}
+            placeholder={"One path per line, relative to the repository root\nsrc/shared\npackage.json"}
+            onChange={(e) => setText(e.target.value)}
+          />
+          <button
+            className="apply"
+            onClick={() => {
+              const paths = text
+                .split("\n")
+                .map((p) => p.trim().split("\\").join("/").replace(/^\/+/, ""))
+                .filter(Boolean);
+              onFilter({ ...filter, paths });
+              close();
+            }}
+          >
+            Apply
+          </button>
+        </div>
+      )}
+    </Dropdown>
+  );
+}

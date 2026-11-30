@@ -40,24 +40,54 @@ export type Discovery = {
   watchErrors: [string, string][];
 };
 
+/** What the log toolbar narrows the history to (graph::LogFilter). */
+export type LogFilter = {
+  /** Full ref names or "HEAD"; empty means every ref. */
+  branches: string[];
+  paths: string[];
+  /** Author names as the log shows them. */
+  users: string[];
+  since: string | null;
+  until: string | null;
+  text: string | null;
+  regex: boolean;
+  matchCase: boolean;
+  collapseLinear: boolean;
+};
+
+export const NO_FILTER: LogFilter = {
+  branches: [],
+  paths: [],
+  users: [],
+  since: null,
+  until: null,
+  text: null,
+  regex: false,
+  matchCase: false,
+  collapseLinear: false,
+};
+
 export type GraphSummary = {
+  /** Names this view in graph_rows, graph_find and graph_authors. */
   key: string;
   rows: number;
-  headRow: number | null;
   heads: number;
+  headRow: number | null;
   logMs: number;
   layoutMs: number;
   longEdgeMin: number;
   longEdgeVisible: number;
 };
 
+export type RefKind = "head" | "local" | "remote" | "tag" | "other";
+
 export type RefLabel = {
   name: string;
-  kind: "head" | "local" | "remote" | "tag" | "other";
+  kind: RefKind;
   current: boolean;
 };
 
-export type Line = { from: number; to: number; up: boolean; color: number };
+export type Line = { from: number; to: number; up: boolean; color: number; dotted?: boolean };
 export type Arrow = { lane: number; up: boolean; color: number; target: number | null };
 
 export type GraphRow = {
@@ -69,9 +99,49 @@ export type GraphRow = {
   time: number;
   parents: number;
   refs: RefLabel[];
+  inHead: boolean;
+  isHead: boolean;
   lane: number;
   color: number;
   width: number;
   lines: Line[];
   arrows: Arrow[];
+};
+
+export type Author = { name: string; email: string; commits: number };
+
+export type BranchRef = {
+  full: string;
+  name: string;
+  kind: RefKind;
+  oid: string;
+  current: boolean;
+  upstream: string | null;
+  worktree: string | null;
+};
+
+export type Refs = {
+  head: string | null;
+  headBranch: string | null;
+  refs: BranchRef[];
+};
+
+export type Identity = { names: string[]; emails: string[] };
+
+export type CommitDetails = {
+  oid: string;
+  parents: string[];
+  author: string;
+  email: string;
+  authorTime: number;
+  committer: string;
+  committerEmail: string;
+  commitTime: number;
+  message: string;
+};
+
+export type FileChange = {
+  path: string;
+  oldPath: string | null;
+  status: "A" | "M" | "D" | "R" | "C" | "T";
 };
