@@ -155,6 +155,26 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
       - A row shows the branch's tip in that repo's log, opening the repo; the log waits for that repo's view before it selects the commit.
       - Finalize, rebase, PRs and CI stay in each repo's own Stats.
   - **Ticket ids** were planned to be grouped across repos too. In the team's repos over a year, commit subjects hold almost none (19 in ksu24.back's 6,055), and the three found in two repos were dependency advisory ids (`PYJWT-2` and alike). So only branch names are grouped. Shared branch names are common, though: 90 between ksu24.back and the two fronts.
+- How phase 14 settled the code insights (the Stats tab's **Code** section, for a repo or a project; the period does not apply):
+  - **What is read.** The trunk's tip (`origin/dev`, `main` or `master`; `HEAD` without origin).
+    - Its text files come from `git ls-tree -r` and `git diff --numstat` against the empty tree. Left out: binary files, symlinks, submodules, lock files, minified files and source maps, and anything under a `vendor`, `vendored`, `third_party` or `node_modules` folder.
+    - Each file is read by `git blame --incremental -w <tip> -- <file>`, so a whitespace-only reformat takes no lines. It is cached per (path, blob) in `blame_file` as lines per author and month, and `.mailmap` is applied when read.
+  - **In the background.** Measured on the team's repos (read only, 4 at a time): a full blame takes about 7 minutes for ksu24.back (12,511 files, 2.1 M lines), 2 for ksu24.front-new, 5 for django.
+    - So the first look returns at once with what the cache holds, and a job reads the rest, the growth months first, then the files.
+    - It runs 2 at a time, leaving the app's other 2 git processes to the log. A newer tip stops an older job; a file that fails is not tried again for that tip.
+    - The Code view asks again every 3 s while a repo is being read and says how far it got; the Console logs each job's start and end.
+  - **Survival.**
+    - Lines alive per author, against the lines the trunk's own commits by them added ("written", from the Stats cache of `git rev-list --no-merges <tip>`), and their last commit on the trunk.
+    - The lines alive by the quarter they were written, each quarter's tooltip giving what it wrote and the share still alive.
+    - The first 60 authors by lines are listed, the rest summed.
+  - **Ownership.**
+    - Folders two levels deep, the 40 with the most lines: their three biggest holders, their bus factor (the fewest people holding over half), and the main owner's last commit on the trunk.
+    - A folder is at risk when its main owner holds half or more and has not committed on the trunk for 90 days. The repo's own bus factor leads the view. A click filters the log to the folder.
+  - **Growth.**
+    - The trunk's first-parent snapshot at the end of each month, from its first month.
+    - Each step between two snapshots is a `git diff --numstat --no-renames`, cached per (base, head) in `growth_step`, so a moved file leaves its old folder as it enters the new one.
+    - Lines by language (by extension) or by top folder, a stacked area chart of the biggest seven and "N more". Colors: slots 1–7 of the dataviz reference palette's dark steps, validated on the app's surface.
+  - **A project** adds its repos up: a person across repos by their mailmapped name, folders with their repo, growth summed over the repos' months.
 
 ### Operations
 
@@ -488,6 +508,21 @@ Total: about 32–43 agent hours through phase 11, and 21–27 more for phases 1
     - A board row opened its repo's log with the branch tip selected, also into a repo left filtered from before (it opens fresh) and into the other repo. A repo's own board still selected its tip.
     - Renamed to "squad", the project stayed open, also after a reload; deleted, its repos went back to the list.
 
+- [x] Phase 14: insights from the code that exists (see Stats, "How phase 14 settled the code insights").
+  - **Core.** `code/` holds the parts: `blame.rs` (the tip's files and their blame), `growth.rs` (month snapshots and steps), `job.rs` (the background reading) and `mod.rs` (the insights, with each tip's files, months and history kept in memory). The store gained `blame_file` and `growth_step` (schema 6), and `--example code -- <repo> [more]` times the whole read.
+  - **UI.** The Stats tab's Code section has Survival (authors table, cohort bars), Ownership (folders, at-risk marks) and Growth (stacked area by language or folder, with a crosshair).
+  - **Measured** with the example on ksu24.front-new (read only, in-memory cache):
+    - The first look took 3.3 s, reading 3,535 files and 46 months.
+    - The background read all of it in 141 s. Each look while it ran took 55–80 ms.
+    - In the result, 473,940 lines are alive with a bus factor of 1, held by Oleksandr Lemeshchuk (279,843 of them; 300,391 written).
+  - 149 tests in all, among them one that reads a sandbox repo through the background job end to end. Checked in a release build on the sandbox repos (screenshots in `output/phase14/`, not committed):
+    - alpha read in under a second: 322 lines by three authors, and 10 quarters whose tooltips give what each wrote and kept.
+    - Its folders `src`, `src/api`, `src/ui` and `docs` had a bus factor of 2. Growth went from 2024 to 2026 in three languages and two folders, and a hover named the month and its lines.
+    - gamma (115 authors, 10 years) read in 3.6 s. It listed 60 authors and "55 more", with quarters labelled by year.
+    - The team project showed its folders with their repo.
+    - The Console logged each start and end.
+    - Fixed after the check: the quarter labels sit under their bars, and a tooltip near the right edge opens to the left.
+
 ## From daily use after M2 (2026-12-01)
 
 What the author noted after a day on refrail, and what came of each point. The author chose the three open questions (the recommended answer each time); phase 10 built the rest.
@@ -536,7 +571,7 @@ The author, after Stats proved useful, asked for three things; the decisions are
      - one branch board with a repo column.
    - A ticket id or branch name found in several of the repos is shown once with its repos. The Log stays per repo.
 4. **Code insights.** The author picked these, one by one, from twelve offered:
-   - From the code that exists (phase 14), read by `git blame` of the trunk tip in the background. The cache is per file version, so a new trunk tip re-reads only the files that changed.
+   - From the code that exists (phase 14, done), read by `git blame` of the trunk tip in the background. The cache is per file version, so a new trunk tip re-reads only the files that changed.
      - **Code survival.** The lines each author wrote that are still in the trunk, and a cohort chart of the lines alive today by the quarter they were written. Also the share of each quarter's lines still alive.
      - **Ownership and bus factor.** Per folder, who wrote its surviving lines, and the folders where one person holds most of them and has not committed for a while.
      - **Growth.** Lines by language and by top folder, month by month.

@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { ago } from "../RepoRail";
 import { displayPath, isoDate } from "../format";
 import { CiMark, open } from "../github";
+import CodeView from "./CodeView";
 import type {
   AuthorStats,
   Board,
@@ -19,7 +20,7 @@ import type {
   StatsUnit,
 } from "../types";
 
-const SECTIONS = ["Branches", "Activity", "Time", "Hotspots"] as const;
+const SECTIONS = ["Branches", "Activity", "Time", "Hotspots", "Code"] as const;
 type Section = (typeof SECTIONS)[number];
 /** Days, 0 for all time. */
 const PERIODS: { days: number; label: string }[] = [
@@ -187,7 +188,7 @@ export default function StatsView({ scope, version, onJump, onOperation, onShowP
   const reposJson = JSON.stringify(scope.repos.map((r) => ({ id: r.id, name: r.name, path: r.path })));
   const key = `${scope.id}|${scope.repos.map((r) => r.id).join(",")}|${days}|${version}`;
   const needBoard = section === "Branches" || section === "Time";
-  const needSummary = section !== "Branches";
+  const needSummary = section === "Activity" || section === "Time" || section === "Hotspots";
 
   useEffect(() => {
     if (!needBoard || board?.key === key) return;
@@ -235,7 +236,9 @@ export default function StatsView({ scope, version, onJump, onOperation, onShowP
 
   let body: ReactNode;
   const failed = (needBoard && shownBoard?.error) || (needSummary && shownSummary?.error);
-  if (failed) {
+  if (section === "Code") {
+    body = <CodeView scope={scope} version={version} showTip={showTip} onShowPath={onShowPath} />;
+  } else if (failed) {
     body = <div className="placeholder error">{failed}</div>;
   } else if ((needBoard && !shownBoard?.data) || (needSummary && !shownSummary?.data)) {
     body = (
@@ -271,7 +274,7 @@ export default function StatsView({ scope, version, onJump, onOperation, onShowP
         cacheError: shownBoard.data.map((b) => b.board?.cacheError).find(Boolean) ?? null,
       }
     : null;
-  const meta = section === "Branches" ? boardMeta : shownSummary?.data;
+  const meta = section === "Code" ? null : section === "Branches" ? boardMeta : shownSummary?.data;
   return (
     <div
       className="stats"
@@ -289,13 +292,17 @@ export default function StatsView({ scope, version, onJump, onOperation, onShowP
             </button>
           ))}
         </div>
-        <div className="segmented" aria-label="Period">
-          {PERIODS.map((p) => (
-            <button key={p.days} aria-pressed={p.days === days} className={p.days === days ? "on" : ""} onClick={() => pickDays(p.days)}>
-              {p.label}
-            </button>
-          ))}
-        </div>
+        {section === "Code" ? (
+          <span className="muted">the code at the trunk's tip now; growth over all time</span>
+        ) : (
+          <div className="segmented" aria-label="Period">
+            {PERIODS.map((p) => (
+              <button key={p.days} aria-pressed={p.days === days} className={p.days === days ? "on" : ""} onClick={() => pickDays(p.days)}>
+                {p.label}
+              </button>
+            ))}
+          </div>
+        )}
         <span className="stats-meta">
           {loading && meta ? "Updating…" : meta ? `Read in ${count(meta.elapsedMs)} ms` : ""}
           {meta?.cacheError && <span className="warn" title={meta.cacheError}> · not cached</span>}
@@ -306,7 +313,11 @@ export default function StatsView({ scope, version, onJump, onOperation, onShowP
         {body}
       </div>
       {tip && (
-        <div className="stats-tip" style={{ left: tip.x + 14, top: tip.y + 14 }}>
+        <div
+          className="stats-tip"
+          // Near the right edge it opens to the left of the pointer, so it stays on screen.
+          style={tip.x > window.innerWidth - 360 ? { left: tip.x - 14, top: tip.y + 14, transform: "translateX(-100%)" } : { left: tip.x + 14, top: tip.y + 14 }}
+        >
           <strong>{tip.value}</strong>
           <span>{tip.label}</span>
         </div>

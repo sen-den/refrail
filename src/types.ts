@@ -378,6 +378,55 @@ export type RepoTotals = {
 /** `repo` indexes StatsSummary.repos. */
 export type Hotspot = { repo: number; path: string; commits: number; added: number; removed: number; authors: number };
 
+/** Insights from the code at the trunk's tip (code::CodeInsights): survival, ownership, growth. */
+export type CodeInsights = {
+  repos: CodeRepo[];
+  /** Lines in the files read so far. */
+  lines: number;
+  authors: CodeOwner[];
+  otherAuthors: number;
+  otherLines: number;
+  /** The fewest people holding over half of the lines. */
+  busFactor: number;
+  cohorts: { quarter: string; alive: number; written: number }[];
+  folders: FolderOwners[];
+  growth: { months: string[]; languages: GrowthSeries[]; folders: GrowthSeries[]; complete: boolean };
+  staleDays: number;
+  elapsedMs: number;
+};
+
+export type CodeRepo = {
+  id: string;
+  name: string;
+  /** "origin/dev", or "HEAD" in a repo without origin. */
+  trunk: string | null;
+  tip: string | null;
+  files: number;
+  read: number;
+  failed: number;
+  months: number;
+  monthsRead: number;
+  /** The background reading is under way. */
+  running: boolean;
+  error: string | null;
+};
+
+export type CodeOwner = { name: string; email: string; me: boolean; lines: number; written: number; last: number | null };
+
+export type FolderOwners = {
+  /** Indexes CodeInsights.repos. */
+  repo: number;
+  path: string;
+  lines: number;
+  owners: { name: string; lines: number }[];
+  busFactor: number;
+  ownerLast: number | null;
+  atRisk: boolean;
+};
+
+/** `folded`: the series past the biggest seven, summed ("4 more"). */
+export type GrowthSeries = { name: string; values: number[]; folded: boolean };
+
 /** One repo's branch board in a repo's or a project's Stats (stats::board::RepoBoard). */
 export type RepoBoard = { id: string; name: string; board: Board | null; error: string | null };
 

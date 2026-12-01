@@ -36,7 +36,7 @@ pub struct FetchRecord {
     pub auth_failed: bool,
 }
 
-const SCHEMA_VERSION: i32 = 5;
+const SCHEMA_VERSION: i32 = 6;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS snapshot (
@@ -93,6 +93,20 @@ CREATE TABLE IF NOT EXISTS repo_pref (
     key   TEXT NOT NULL,
     value TEXT NOT NULL,
     PRIMARY KEY (repo, key)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS blame_file (
+    repo TEXT NOT NULL,
+    path TEXT NOT NULL,
+    blob TEXT NOT NULL,
+    runs TEXT NOT NULL,
+    PRIMARY KEY (repo, path, blob)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS growth_step (
+    repo  TEXT NOT NULL,
+    base  TEXT NOT NULL,
+    head  TEXT NOT NULL,
+    delta TEXT NOT NULL,
+    PRIMARY KEY (repo, base, head)
 ) WITHOUT ROWID;
 ";
 
@@ -394,6 +408,79 @@ impl Store {
         Ok(())
     }
 
+    /// The cached blame of each (path, blob) that has one, by path: JSON as [`Store::save_blame`]
+    /// wrote it.
+    pub fn blames(
+        &self,
+        repo: &str,
+        files: &[(&str, &str)],
+    ) -> rusqlite::Result<HashMap<String, String>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT runs FROM blame_file WHERE repo = ?1 AND path = ?2 AND blob = ?3",
+        )?;
+        let mut found = HashMap::new();
+        for (path, blob) in files {
+            if let Some(runs) = stmt
+                .query_row(params![repo, path, blob], |r| r.get::<_, String>(0))
+                .optional()?
+            {
+                found.insert(path.to_string(), runs);
+            }
+        }
+        Ok(found)
+    }
+
+    pub fn save_blame(
+        &self,
+        repo: &str,
+        path: &str,
+        blob: &str,
+        runs: &str,
+    ) -> rusqlite::Result<()> {
+        self.conn().execute(
+            "INSERT OR REPLACE INTO blame_file (repo, path, blob, runs) VALUES (?1, ?2, ?3, ?4)",
+            params![repo, path, blob, runs],
+        )?;
+        Ok(())
+    }
+
+    /// The cached growth steps among `steps` (base, head), as JSON.
+    pub fn growth_steps(
+        &self,
+        repo: &str,
+        steps: &[(String, String)],
+    ) -> rusqlite::Result<HashMap<(String, String), String>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT delta FROM growth_step WHERE repo = ?1 AND base = ?2 AND head = ?3",
+        )?;
+        let mut found = HashMap::new();
+        for (base, head) in steps {
+            if let Some(delta) = stmt
+                .query_row(params![repo, base, head], |r| r.get::<_, String>(0))
+                .optional()?
+            {
+                found.insert((base.clone(), head.clone()), delta);
+            }
+        }
+        Ok(found)
+    }
+
+    pub fn save_growth_step(
+        &self,
+        repo: &str,
+        base: &str,
+        head: &str,
+        delta: &str,
+    ) -> rusqlite::Result<()> {
+        self.conn().execute(
+            "INSERT OR REPLACE INTO growth_step (repo, base, head, delta) VALUES (?1, ?2, ?3, ?4)",
+            params![repo, base, head, delta],
+        )?;
+        Ok(())
+    }
+
     pub fn delete_pref(&self, repo: &str, key: &str) -> rusqlite::Result<()> {
         self.conn().execute(
             "DELETE FROM repo_pref WHERE repo = ?1 AND key = ?2",
@@ -567,6 +654,33 @@ mod tests {
         store.delete_pref("a", "missing").unwrap();
         assert_eq!(store.prefs("notify").unwrap().len(), 1);
         assert_eq!(store.prefs("hidden").unwrap()["a"], "1");
+    }
+
+    #[test]
+    fn caches_blame_per_file_version_and_growth_per_step() {
+        let store = Store::in_memory();
+        store
+            .save_blame("r", "a.py", "b1", "[[\"Olga <o@x>\",\"2024-01\",3]]")
+            .unwrap();
+        let found = store
+            .blames("r", &[("a.py", "b1"), ("a.py", "b2"), ("c.py", "b1")])
+            .unwrap();
+        assert_eq!(
+            found.len(),
+            1,
+            "another version of the file is another entry"
+        );
+        assert!(found["a.py"].contains("Olga"));
+        assert!(store.blames("other", &[("a.py", "b1")]).unwrap().is_empty());
+
+        store.save_growth_step("r", "e", "c1", "{}").unwrap();
+        let steps = vec![
+            ("e".to_string(), "c1".to_string()),
+            ("c1".to_string(), "c2".to_string()),
+        ];
+        let found = store.growth_steps("r", &steps).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[&steps[0]], "{}");
     }
 
     #[test]

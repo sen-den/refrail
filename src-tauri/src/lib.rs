@@ -1,4 +1,5 @@
 pub mod claude;
+pub mod code;
 pub mod commit;
 pub mod console;
 pub mod diff;
@@ -32,6 +33,7 @@ use tauri_plugin_notification::NotificationExt;
 use crate::claude::ClaudeStatus;
 use crate::claude::digest::DigestState;
 use crate::claude::review::ReviewState;
+use crate::code::{Code, CodeInsights};
 use crate::commit::{CommitDetails, FileChange};
 use crate::console::{Console, ConsoleEntry, EntryKind};
 use crate::diff::{DiffSpec, FileDiff};
@@ -126,6 +128,7 @@ struct AppState {
     ops: Ops,
     store: Arc<Store>,
     github: Arc<Github>,
+    code: Code,
 }
 
 /// The schedule reports to the webview (events), the tray (tooltip) and the OS (notifications).
@@ -662,6 +665,20 @@ async fn stats_board(
     .await
 }
 
+/// Insights from the code at the trunk's tip of one repo or a project's: survival, ownership and
+/// growth from what has been read so far. Reading the rest (`git blame`, a file at a time) goes
+/// on in the background; the UI asks again until every repo says it is done.
+#[tauri::command]
+async fn code_insights(app: AppHandle, repos: Vec<StatsRepo>) -> Result<CodeInsights, String> {
+    blocking(move || {
+        app.state::<AppState>()
+            .code
+            .insights(&repos, now())
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
 /// Saves the projects (named groups of repos) and returns them as kept.
 #[tauri::command]
 async fn save_projects(app: AppHandle, projects: Vec<Project>) -> Result<Vec<Project>, String> {
@@ -978,6 +995,7 @@ pub fn run() {
             });
             let fetcher = schedule.clone();
             tray::install(&handle, move |_| fetcher.fetch_now(None))?;
+            let code = Code::new(Arc::clone(&store), Arc::clone(&console));
             app.manage(AppState {
                 settings,
                 roots,
@@ -986,6 +1004,7 @@ pub fn run() {
                 schedule,
                 console,
                 ops: Ops::default(),
+                code,
                 store,
                 github,
             });
@@ -1020,6 +1039,7 @@ pub fn run() {
             op_run,
             stats_summary,
             stats_board,
+            code_insights,
             github_status,
             github_save_token,
             github_forget_token,
