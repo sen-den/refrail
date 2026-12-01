@@ -261,7 +261,14 @@ export default function RepoRail({ repos, error, selectedId, statuses, onSelect,
                   ) : (
                     <span className="branch detached">bare</span>
                   )}
-                  {!open && linked.length > 0 && <span className="count">+{linked.length}</span>}
+                  {!open && linked.length > 0 && (
+                    <span
+                      className="count"
+                      title={`${linked.length} more worktree${linked.length === 1 ? "" : "s"} of this repo; ▸ shows them`}
+                    >
+                      +{linked.length}
+                    </span>
+                  )}
                 </div>
                 {open && linked.length > 0 && (
                   <ul className="worktree-list">

@@ -236,6 +236,8 @@ All three run the headless `claude -p` CLI in the repo with the user's own Claud
 - How phase 9 settled it:
   - **Where.** A public GitHub repository, `sen-den/refrail`, under the MIT license. The author chose to publish the history as it is, after seeing every mention of the team's private repositories in it (repo and branch names, sizes and timings, two lines about their code; no teammate is named).
   - **Builds.** A `v*` tag starts the Release workflow (`tauri-action`), which builds Windows (NSIS and MSI), macOS (Apple silicon and Intel) and Linux (AppImage, deb, rpm) into a draft release. Builds are not code-signed; docs/INSTALL.md says what to click on first launch.
+    - Windows signing was looked at again on 2026-12-01 and set aside by the author. The only free routes were SignPath Foundation (free for OSS, at their discretion, with SignPath Foundation shown as the publisher) and a Microsoft Store listing as MSIX (Microsoft re-signs it, but the self-updater would have to go). Azure Artifact Signing takes no individuals outside the US and Canada, and the rest are paid certificates.
+    - Only browser downloads carry the mark that makes SmartScreen ask: a teammate who downloads with `gh release download` or `curl.exe` gets no prompt, and updates installed by refrail itself never do. Smart App Control, where it is on, blocks an unsigned app however it arrives.
   - **Self-update.**
     - The Tauri updater reads `latest.json` from the latest published release, so a draft reaches nobody until it is published.
     - Updates are signed with a key the author generated; its password and private half stay with the author and in two repository secrets (docs/RELEASING.md). The public half is in tauri.conf.json.
