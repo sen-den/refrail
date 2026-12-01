@@ -113,6 +113,31 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
 - **Branch cleanup:** delete local and remote branches; bulk-delete branches merged into `origin/dev` after a confirmation list.
 - **Create a branch or tag at a commit**, optionally pushed.
 - Operations that use `git replay` need git 2.44 or newer. refrail checks the version at startup and disables them otherwise.
+- How phase 5 settled it:
+  - **Plan, then run.**
+    - Planning: every operation is planned first by a read-only preflight in Rust (`ops`). The plan either says why the operation is blocked or lists the facts and every step with its exact command line.
+    - Running: the dialog shows the plan, and Run executes that plan once, step by step. Each command and its output go to the Console. The run stops at the first step that fails and says which steps had already run.
+    - Checks: the steps between the writes are checks that run again at that moment: refs still at the planned commits, no worktree has the branch checked out, origin's trunk still an ancestor. A ref that moved after the plan was shown stops the operation instead of being overwritten.
+    - Afterwards: once an operation ran, the schedule takes origin's new tips as known, so your own push does not come back to you as a notification. When it succeeded, the repo's snapshot is taken again too, so what you just pushed does not show on the badge.
+  - **Trunk.** It is the first of `dev`, `main`, `master` that origin has, as for notifications. Trunk branches are never finalized, rebased or deleted from refrail.
+  - **Review finalize.**
+    - Blocked: when the branch is behind (with a copyable message for the author), and when the trunk already contains it.
+    - Steps: `git fetch --prune origin`; checks that `origin/<branch>` is still the reviewed commit (a commit pushed after the review stops it) and that the trunk is still its ancestor; then `git push origin <tip>:refs/heads/<trunk>`, naming the commit, not the branch.
+    - Afterwards it offers to delete the branch. The CI and Claude review gates wait for phases 7 and 8.
+  - **Rebase onto the trunk.**
+    - `git replay` prints its ref updates (`--ref-action=print` where git has the flag; from git 2.52 it otherwise updates the refs itself), and `git update-ref --stdin` applies them with their old values.
+    - The push is `git push --force-with-lease=refs/heads/<b>:<origin's tip> origin refs/heads/<b>:refs/heads/<b>`.
+    - Blocked: a checked-out branch or one with merge commits, both offering a copyable hand-off prompt for Claude (phase 8 adds launching it); a branch with nothing of its own; one already on top; one whose origin copy has commits the local one lacks.
+  - **Sync local branches.** It fast-forwards every local branch that is only behind its origin upstream, in one `git fetch origin refs/heads/<up>:refs/heads/<b> …`. Branches that are ahead, diverged or checked out are listed and skipped.
+  - **Delete and clean up.**
+    - Deletion runs in this order: origin first, with one `--force-with-lease` per branch so a branch someone pushed to since is refused; then `git branch -D`; then `git tag -d`.
+    - Tags are deleted only here, not on origin. A local branch with commits on no origin branch gets a warning before it goes.
+    - The cleanup lists every local and origin branch merged into the trunk, with checkboxes. Branches pointing at the trunk's own tip (just created) start unticked, and checked-out ones cannot be ticked.
+  - **Create a branch or tag.** It runs `git branch --no-track <name> <commit>` or `git tag <name> <commit>`. The optional push is `git push --set-upstream origin refs/heads/<name>:refs/heads/<name>` (for a tag, `git push origin refs/tags/<name>:refs/tags/<name>`). Names go through `git check-ref-format`.
+  - **Where they live.**
+    - Branch tree: each branch's context menu offers Finalize, Rebase, Delete and New branch here; the two buttons over the tree are Sync and Clean up.
+    - Log: a row's context menu offers a new branch or tag at that commit.
+    - Phase 6 moves finalize onto the branch board.
 
 ### GitHub
 
@@ -202,6 +227,15 @@ Total: about 26–34 agent hours. Phases 6, 7 and 8 do not depend on each other 
     - The notices included a real forced update of `ksu24.reports`'s `dev`, which git's own output confirms.
     - Memory: 94 MB with the window open; 11.2 MB in the tray with every repo watched.
   - Targets: under 40 MB in the tray, and a fetch of all the repos well under 30 s.
+
+- [x] Phase 5: the operations framework (plan → confirm → run with re-checked preconditions, every command in the Console) and the five operations: review finalize, rebase onto the trunk with `git replay`, sync local branches, delete and clean up merged branches, and create a branch or tag at a commit. Rust module `ops` (with `plans`), commands `op_plan` and `op_run`, event `op-step`. 94 tests in all; each operation runs against throwaway repos with a local bare origin, including the refusals: a branch pushed to after its finalize was planned, a remote branch pushed to before its deletion, a checked-out branch. **M2: refrail is the daily driver.** Checked in the release build on a sandbox (screenshots in `output/phase5/`):
+  - **Finalize.** Finalizing `feature-ready` ran fetch, the two checks and `git push origin <tip>:refs/heads/dev`, which moved origin's dev from `f087dad5` to `97aca919`; it then offered "Delete feature-ready", which deleted it on origin with a lease. `feature-stale` was blocked as "Behind dev by 5" with a copyable message for its author.
+  - **Rebase.** Rebasing `topic` replayed its 2 commits onto origin/dev (`update refs/heads/topic 87f1237… 24d66ab…` into `update-ref --stdin`) and force-pushed with a lease, with no checkout. `wip`, checked out in a second worktree, was blocked with a hand-off prompt for Claude.
+  - **Sync, cleanup, create.**
+    - Sync fast-forwarded `docs` and listed `wip` as diverged.
+    - The cleanup offered `origin/merged-a` and `origin/fresh-start` and deleted both with leases.
+    - From a log row's menu, a tag `v0.3.0` was created and pushed.
+    - The Console logged every step with git's output.
 
 ## Targets
 
