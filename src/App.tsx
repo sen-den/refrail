@@ -7,6 +7,7 @@ import BranchTree from "./BranchTree";
 import LogView from "./log/LogView";
 import Details from "./Details";
 import Console from "./Console";
+import OpDialog from "./ops/OpDialog";
 import DiffView, { type DiffTab } from "./diff/DiffView";
 import { fileName } from "./FileTree";
 import {
@@ -18,6 +19,7 @@ import {
   type GitInfo,
   type Identity,
   type LogFilter,
+  type OpRequest,
   type Refs,
   type Repo,
   type RepoStatus,
@@ -157,6 +159,9 @@ export default function App() {
   // Bumped when the open repo's "new" marks were recounted without its refs moving (it was
   // opened), so the log fetches its rows again.
   const [marks, setMarks] = useState(0);
+  // The operation being planned or run in the dialog.
+  const [op, setOp] = useState<OpRequest | null>(null);
+  const closeOp = useCallback(() => setOp(null), []);
 
   const putStatus = useCallback(
     (s: RepoStatus) =>
@@ -305,6 +310,7 @@ export default function App() {
     }
     localStorage.setItem(LAST_REPO, repo.id);
     setSelectedId(repo.id);
+    setOp(null);
     setFilter(NO_FILTER);
     setRefs(null);
     setSelection([]);
@@ -384,6 +390,7 @@ export default function App() {
           onFilterBranch={(full) => setFilter((f) => ({ ...f, branches: [full] }))}
           compareBase={compareBase?.name ?? null}
           onCompare={onCompare}
+          onOperation={setOp}
         />
       ) : (
         <section className="pane branches" />
@@ -420,6 +427,7 @@ export default function App() {
               marks={marks}
               jump={jump}
               onSelect={setSelection}
+              onOperation={setOp}
             />
           </div>
         ) : (
@@ -453,6 +461,10 @@ export default function App() {
         />
       ) : (
         <aside className="pane details" />
+      )}
+
+      {op && selected && !selected.error && (
+        <OpDialog repo={selected} request={op} onClose={closeOp} onRequest={setOp} />
       )}
 
       <footer className="statusbar">

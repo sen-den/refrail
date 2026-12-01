@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { RefIcon } from "./log/RefLabels";
-import type { BranchRef, Refs, Repo } from "./types";
+import type { BranchRef, OpRequest, Refs, Repo } from "./types";
 
 // The JetBrains branches panel: HEAD, Local, Remote (by remote), Tags, branches nested by the
 // folders in their names, favorites starred and listed first. A click shows the branch's
@@ -17,7 +17,34 @@ type Props = {
   /** The branch others are compared with ("origin/dev"), if the repo has one. */
   compareBase: string | null;
   onCompare: (head: BranchRef) => void;
+  /** Plan an operation (finalize, rebase, sync, cleanup, delete, create) in the dialog. */
+  onOperation: (request: OpRequest) => void;
 };
+
+/** Branches that are the trunk: never finalized, rebased or deleted from here. */
+const TRUNKS = ["dev", "main", "master"];
+
+/** The operations a branch's context menu offers, as [label, request, title]. */
+function operationsFor(ref: BranchRef, base: string): [string, OpRequest, string][] {
+  const out: [string, OpRequest, string][] = [];
+  const short = (name: string) => name.slice(name.indexOf("/") + 1);
+  if (ref.kind === "remote" && ref.name.startsWith("origin/")) {
+    const branch = short(ref.name);
+    if (branch === "HEAD" || TRUNKS.includes(branch)) return out;
+    out.push([`Finalize into ${base}…`, { kind: "finalize", branch }, `Fast-forward ${base} on origin to this branch (review finalize)`]);
+    out.push([`Delete ${ref.name}…`, { kind: "delete", refs: [ref.full] }, "Delete the branch on origin"]);
+  } else if (ref.kind === "local") {
+    if (TRUNKS.includes(ref.name)) return out;
+    out.push([`Rebase onto ${base}…`, { kind: "rebase", branch: ref.name }, "git replay its own commits onto the trunk, without a checkout, and push with a lease"]);
+    if (ref.upstream?.startsWith("origin/") && !TRUNKS.includes(short(ref.upstream))) {
+      out.push([`Finalize ${ref.upstream} into ${base}…`, { kind: "finalize", branch: short(ref.upstream) }, `Fast-forward ${base} on origin to ${ref.upstream}`]);
+    }
+    out.push([`Delete ${ref.name}…`, { kind: "delete", refs: [ref.full] }, "Delete the local branch"]);
+  } else if (ref.kind === "tag") {
+    out.push([`Delete tag ${ref.name}…`, { kind: "delete", refs: [ref.full] }, "Delete the tag here (not on origin)"]);
+  }
+  return out;
+}
 
 type Node = { key: string; name: string; dirs: Map<string, Node>; refs: BranchRef[] };
 
@@ -62,7 +89,7 @@ function leafName(ref: BranchRef) {
   return ref.name.slice(ref.name.lastIndexOf("/") + 1);
 }
 
-export default function BranchTree({ repo, refs, error, filtered, onJump, onFilterBranch, compareBase, onCompare }: Props) {
+export default function BranchTree({ repo, refs, error, filtered, onJump, onFilterBranch, compareBase, onCompare, onOperation }: Props) {
   const [menu, setMenu] = useState<{ x: number; y: number; ref: BranchRef } | null>(null);
   useEffect(() => {
     if (!menu) return;
@@ -195,6 +222,22 @@ export default function BranchTree({ repo, refs, error, filtered, onJump, onFilt
         <span className="search-icon">⌕</span>
         <input value={query} placeholder="Branch or tag" spellCheck={false} onChange={(e) => setQuery(e.target.value)} />
       </div>
+      <div className="bt-actions">
+        <button
+          className="icon-button"
+          title="Sync local branches: fast-forward each one that is only behind its origin branch (git fetch origin b:b), skipping checked-out ones…"
+          onClick={() => onOperation({ kind: "sync" })}
+        >
+          ⇅
+        </button>
+        <button
+          className="icon-button"
+          title={`Clean up branches merged into ${compareBase ?? "the trunk"}, here and on origin, from a list you confirm…`}
+          onClick={() => onOperation({ kind: "cleanup", selected: null })}
+        >
+          ✂
+        </button>
+      </div>
       {error && <p className="placeholder warn">{error}</p>}
       <ul className="bt">
         {head && (
@@ -251,6 +294,31 @@ export default function BranchTree({ repo, refs, error, filtered, onJump, onFilt
           >
             Compare with {compareBase ?? "origin/dev"}
           </button>
+          <button
+            className="menu-item"
+            title="Create a branch or a tag at this branch's commit"
+            onClick={() => {
+              onOperation({ kind: "create", tag: false, name: "", at: menu.ref.oid, push: false });
+              setMenu(null);
+            }}
+          >
+            New branch here…
+          </button>
+          {operationsFor(menu.ref, compareBase ?? "origin/dev").length > 0 && <div className="menu-separator" />}
+          {operationsFor(menu.ref, compareBase ?? "origin/dev").map(([label, request, title]) => (
+            <button
+              key={label}
+              className="menu-item"
+              title={title}
+              disabled={!compareBase && (request.kind === "finalize" || request.kind === "rebase")}
+              onClick={() => {
+                onOperation(request);
+                setMenu(null);
+              }}
+            >
+              {label}
+            </button>
+          ))}
         </div>
       )}
     </section>

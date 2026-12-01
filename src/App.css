@@ -1441,3 +1441,271 @@ textarea {
 .statusbar > span:first-child {
   flex: none;
 }
+
+/* Operation dialog */
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 8vh;
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.modal {
+  display: flex;
+  flex-direction: column;
+  max-height: 84vh;
+  background: #2b2d30;
+  border: 1px solid #43454a;
+  border-radius: 8px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+}
+
+.op-dialog {
+  width: min(760px, 92vw);
+}
+
+.op-title {
+  padding: 12px 16px 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.op-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 16px 8px;
+}
+
+.op-form {
+  display: flex;
+  gap: 16px;
+  align-items: flex-end;
+  margin-bottom: 10px;
+}
+
+.op-form label {
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.op-form input:not([type]) {
+  width: 300px;
+  background: var(--bg);
+  border: 1px solid #43454a;
+  border-radius: 4px;
+  color: var(--text);
+  padding: 4px 6px;
+  font-family: var(--mono);
+}
+
+.op-form .op-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  font-size: 13px;
+  padding-bottom: 4px;
+}
+
+.op-facts {
+  margin: 0 0 8px;
+  padding-left: 18px;
+  line-height: 1.5;
+}
+
+.op-choices {
+  max-height: 240px;
+  overflow: auto;
+  margin: 0 0 8px;
+  padding: 4px;
+  list-style: none;
+  border: 1px solid #43454a;
+  border-radius: 4px;
+}
+
+.op-choices label {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 1px 2px;
+}
+
+.op-choices li.disabled {
+  color: var(--faint);
+}
+
+.op-choice-name {
+  flex: none;
+}
+
+.op-choice-detail {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.op-warning {
+  margin: 0 0 6px;
+  color: var(--warn);
+}
+
+.op-error,
+.op-result.failed {
+  color: #f0776c;
+}
+
+.op-result {
+  margin: 8px 0 0;
+}
+
+.op-result.ok {
+  color: #6aab73;
+}
+
+.op-blocked {
+  margin: 4px 0 8px;
+  padding: 8px 10px;
+  border: 1px solid #6b4a1f;
+  border-radius: 4px;
+  background: #2f2719;
+}
+
+.op-blocked > p {
+  margin: 0 0 6px;
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.op-message {
+  margin: 0 0 8px;
+  white-space: pre-wrap;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.op-steps-head {
+  margin: 6px 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.op-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.op-step {
+  display: flex;
+  gap: 8px;
+  padding: 4px 0;
+  border-top: 1px solid #393b40;
+}
+
+.op-step-mark {
+  flex: none;
+  width: 14px;
+  color: var(--muted);
+  font-family: var(--mono);
+  text-align: center;
+}
+
+.op-step.ok .op-step-mark {
+  color: #6aab73;
+}
+
+.op-step.failed .op-step-mark,
+.op-step.failed .op-step-label {
+  color: #f0776c;
+}
+
+.op-step.running .op-step-mark {
+  color: var(--link);
+}
+
+.op-step-body {
+  min-width: 0;
+}
+
+.op-step-label {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.op-step-ms {
+  color: var(--faint);
+}
+
+.op-command {
+  display: block;
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.op-step.check .op-command {
+  color: var(--muted);
+}
+
+.op-output {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  white-space: pre-wrap;
+}
+
+.op-buttons {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 10px 16px 12px;
+  border-top: 1px solid #393b40;
+}
+
+.op-buttons .toolbar-gap {
+  flex: 1;
+}
+
+.op-buttons .apply {
+  margin-top: 0;
+  padding: 4px 14px;
+}
+
+.apply:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.apply.secondary {
+  background: #3c3f44;
+}
+
+.apply.danger {
+  background: #c94f4f;
+}
+
+.menu-separator {
+  height: 1px;
+  margin: 4px 2px;
+  background: #43454a;
+}
+
+.bt-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 2px;
+  padding: 0 6px 2px;
+}

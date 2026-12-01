@@ -219,3 +219,36 @@ export type ConsoleEntry = {
   ms: number | null;
   output: string;
 };
+
+/** An operation the user asked for (ops::Request). Branch names are short, refs full. */
+export type OpRequest =
+  | { kind: "finalize"; branch: string }
+  | { kind: "rebase"; branch: string }
+  | { kind: "sync" }
+  | { kind: "delete"; refs: string[] }
+  | { kind: "cleanup"; selected: string[] | null }
+  | { kind: "create"; tag: boolean; name: string; at: string; push: boolean };
+
+export type OpStep = { label: string; command: string; check: boolean };
+
+export type OpChoice = { full: string; label: string; detail: string; checked: boolean; disabled: string | null };
+
+export type OpFollowUp = { label: string; request: OpRequest };
+
+/** What an operation will do, or why it cannot (ops::Plan). */
+export type OpPlan = {
+  id: number;
+  title: string;
+  verb: string;
+  facts: string[];
+  warnings: string[];
+  blocked: { reason: string; message: string | null; handoff: boolean } | null;
+  steps: OpStep[];
+  destructive: boolean;
+  choices: OpChoice[];
+  followUp: OpFollowUp | null;
+};
+
+export type OpStepEvent = { plan: number; index: number; state: "running" | "ok" | "failed"; output: string; ms: number | null };
+
+export type OpResult = { ok: boolean; message: string; followUp: OpFollowUp | null };

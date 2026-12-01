@@ -4,7 +4,7 @@ import Toolbar from "./Toolbar";
 import RefLabels from "./RefLabels";
 import { ROW_H, arrowAt, graphWidth, laneX, paintGraph } from "./paint";
 import { logDate } from "../format";
-import { NO_FILTER, type GraphRow, type GraphSummary, type Identity, type LogFilter, type Refs, type Repo } from "../types";
+import { NO_FILTER, type GraphRow, type GraphSummary, type Identity, type LogFilter, type OpRequest, type Refs, type Repo } from "../types";
 
 // The log: a virtualized list of 20 px rows with the lanes painted on a canvas behind the
 // subjects. Rows come from Rust in chunks; only the chunks near the viewport are kept.
@@ -38,6 +38,8 @@ type Props = {
   /** A commit to select and scroll to (from the branch tree). */
   jump: { oid: string; name: string; seq: number } | null;
   onSelect: (oids: string[]) => void;
+  /** Plan an operation on a commit (a branch or a tag here). */
+  onOperation: (request: OpRequest) => void;
 };
 
 type Selection = { rows: Set<number>; lead: number; anchor: number };
@@ -49,7 +51,7 @@ function range(a: number, b: number): Set<number> {
   return rows;
 }
 
-export default function LogView({ repo, filter, onFilter, refs, me, version, marks, jump, onSelect }: Props) {
+export default function LogView({ repo, filter, onFilter, refs, me, version, marks, jump, onSelect, onOperation }: Props) {
   const [summary, setSummary] = useState<GraphSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -303,6 +305,32 @@ export default function LogView({ repo, filter, onFilter, refs, me, version, mar
     [rowAt, selectOnly, onFilter],
   );
 
+  // A row's context menu: operations on its commit.
+  const [menu, setMenu] = useState<{ x: number; y: number; oid: string } | null>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const escape = (e: KeyboardEvent) => e.key === "Escape" && close();
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", escape);
+    window.addEventListener("blur", close);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", escape);
+      window.removeEventListener("blur", close);
+    };
+  }, [menu]);
+  const onRowMenu = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>, i: number) => {
+      e.preventDefault();
+      const row = rowAt(i);
+      if (!row) return;
+      if (!selRef.current.rows.has(i)) setSel({ rows: new Set([i]), lead: i, anchor: i });
+      setMenu({ x: e.clientX, y: e.clientY, oid: row.oid });
+    },
+    [rowAt],
+  );
+
   const onRowMove = useCallback(
     (e: React.MouseEvent<HTMLDivElement>, i: number) => {
       const row = rowAt(i);
@@ -442,6 +470,7 @@ export default function LogView({ repo, filter, onFilter, refs, me, version, mar
                   mine={row ? isMine(row) : false}
                   onDown={onRowDown}
                   onMove={onRowMove}
+                  onMenu={onRowMenu}
                 />
               );
             })}
@@ -457,6 +486,38 @@ export default function LogView({ repo, filter, onFilter, refs, me, version, mar
             {notice}
           </div>
         )}
+        {menu && (
+          <div className="context-menu" style={{ left: menu.x, top: menu.y }} onMouseDown={(e) => e.stopPropagation()}>
+            <button
+              className="menu-item"
+              onClick={() => {
+                onOperation({ kind: "create", tag: false, name: "", at: menu.oid, push: false });
+                setMenu(null);
+              }}
+            >
+              New branch at {menu.oid.slice(0, 8)}…
+            </button>
+            <button
+              className="menu-item"
+              onClick={() => {
+                onOperation({ kind: "create", tag: true, name: "", at: menu.oid, push: false });
+                setMenu(null);
+              }}
+            >
+              New tag at {menu.oid.slice(0, 8)}…
+            </button>
+            <div className="menu-separator" />
+            <button
+              className="menu-item"
+              onClick={() => {
+                navigator.clipboard.writeText(menu.oid);
+                setMenu(null);
+              }}
+            >
+              Copy the commit hash
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -469,9 +530,10 @@ type RowProps = {
   mine: boolean;
   onDown: (e: React.MouseEvent<HTMLDivElement>, index: number) => void;
   onMove: (e: React.MouseEvent<HTMLDivElement>, index: number) => void;
+  onMenu: (e: React.MouseEvent<HTMLDivElement>, index: number) => void;
 };
 
-const LogRow = memo(function LogRow({ index, row, selected, mine, onDown, onMove }: RowProps) {
+const LogRow = memo(function LogRow({ index, row, selected, mine, onDown, onMove, onMenu }: RowProps) {
   const cls = selected ? "lrow selected" : row?.inHead ? "lrow current" : "lrow";
   return (
     <div
@@ -479,6 +541,7 @@ const LogRow = memo(function LogRow({ index, row, selected, mine, onDown, onMove
       style={{ top: index * ROW_H }}
       onMouseDown={(e) => onDown(e, index)}
       onMouseMove={(e) => onMove(e, index)}
+      onContextMenu={(e) => onMenu(e, index)}
     >
       {/* The same cells whether or not the row has arrived, so a recycled element keeps them. */}
       <div className="c-subject" style={{ paddingLeft: row ? graphWidth(row) : 0 }}>

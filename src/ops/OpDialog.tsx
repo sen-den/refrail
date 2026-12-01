@@ -1,0 +1,248 @@
+import { useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { OpPlan, OpRequest, OpResult, OpStepEvent, Repo } from "../types";
+
+// The operation dialog: what an operation will do and the exact git commands it runs, before
+// anything runs (invariant 4). The plan comes from Rust; Run executes exactly that plan, step
+// by step, and the result offers the follow-up (finalize offers to delete the branch).
+
+type Props = {
+  repo: Repo;
+  request: OpRequest;
+  onClose: () => void;
+  /** Plan another operation in this dialog (a follow-up, or a cleanup choice changed). */
+  onRequest: (request: OpRequest) => void;
+};
+
+type StepState = { state: OpStepEvent["state"]; output: string; ms: number | null };
+
+const MARK: Record<OpStepEvent["state"], string> = { running: "…", ok: "✓", failed: "✗" };
+
+function CreateForm({ request, onChange }: { request: Extract<OpRequest, { kind: "create" }>; onChange: (r: OpRequest) => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => input.current?.focus(), []);
+  return (
+    <div className="op-form">
+      <label>
+        {request.tag ? "Tag name" : "Branch name"}
+        <input
+          ref={input}
+          value={request.name}
+          spellCheck={false}
+          placeholder={request.tag ? "v1.4.0" : "feature/short-name"}
+          onChange={(e) => onChange({ ...request, name: e.target.value })}
+        />
+      </label>
+      <label className="op-check">
+        <input type="checkbox" checked={request.push} onChange={(e) => onChange({ ...request, push: e.target.checked })} />
+        Push it to origin
+      </label>
+    </div>
+  );
+}
+
+export default function OpDialog({ repo, request, onClose, onRequest }: Props) {
+  const [plan, setPlan] = useState<OpPlan | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [steps, setSteps] = useState<StepState[]>([]);
+  const [running, setRunning] = useState(false);
+  const [result, setResult] = useState<OpResult | null>(null);
+  const [copied, setCopied] = useState(false);
+  // A new plan is on its way: the one shown may not match the request any more.
+  const [planning, setPlanning] = useState(true);
+  const planRef = useRef<OpPlan | null>(null);
+  planRef.current = plan;
+
+  // Plan whenever the request changes; typing a name waits for a pause.
+  const requestJson = JSON.stringify(request);
+  const plannedKind = useRef<OpRequest["kind"] | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    // Another operation (a follow-up): the shown plan says nothing about it. Editing the same
+    // one (a name typed, a branch unticked) keeps it on screen until the new plan arrives.
+    if (plannedKind.current !== request.kind) setPlan(null);
+    plannedKind.current = request.kind;
+    setError(null);
+    setResult(null);
+    setSteps([]);
+    setCopied(false);
+    setPlanning(true);
+    const timer = setTimeout(
+      () => {
+        invoke<OpPlan>("op_plan", { name: repo.name, path: repo.path, request })
+          .then((p) => {
+            if (cancelled) return;
+            setPlan(p);
+            setPlanning(false);
+          })
+          .catch((e) => {
+            if (cancelled) return;
+            setError(String(e));
+            setPlan(null);
+            setPlanning(false);
+          });
+      },
+      request.kind === "create" ? 200 : 0,
+    );
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [repo.path, requestJson]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    const unlisten = listen<OpStepEvent>("op-step", (event) => {
+      const e = event.payload;
+      if (e.plan !== planRef.current?.id) return;
+      setSteps((prev) => {
+        const next = [...prev];
+        next[e.index] = { state: e.state, output: e.output, ms: e.ms };
+        return next;
+      });
+    });
+    return () => {
+      unlisten.then((stop) => stop());
+    };
+  }, []);
+
+  useEffect(() => {
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !running) onClose();
+    };
+    document.addEventListener("keydown", escape);
+    return () => document.removeEventListener("keydown", escape);
+  }, [running, onClose]);
+
+  const run = () => {
+    if (!plan) return;
+    setRunning(true);
+    setSteps([]);
+    invoke<OpResult>("op_run", { id: repo.id, path: repo.path, plan: plan.id })
+      .then(setResult)
+      .catch((e) => setResult({ ok: false, message: String(e), followUp: null }))
+      .finally(() => setRunning(false));
+  };
+
+  const toggleChoice = (full: string) => {
+    if (!plan) return;
+    const selected = plan.choices.filter((c) => (c.full === full ? !c.checked : c.checked)).map((c) => c.full);
+    onRequest({ kind: "cleanup", selected });
+  };
+
+  const copy = (text: string) => {
+    navigator.clipboard.writeText(text).then(() => setCopied(true));
+  };
+
+  const ran = result !== null;
+  const canRun = !!plan && !planning && !plan.blocked && plan.steps.length > 0 && !running && !ran;
+
+  return (
+    <div className="modal-backdrop" onMouseDown={() => !running && onClose()}>
+      <div
+        className="modal op-dialog"
+        onMouseDown={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-label={plan?.title}
+        aria-busy={planning || running}
+      >
+        <header className="op-title">{plan?.title ?? "Planning…"}</header>
+        <div className="op-body">
+          {request.kind === "create" && !ran && <CreateForm request={request} onChange={onRequest} />}
+          {error && <p className="op-error">{error}</p>}
+          {plan && (
+            <>
+              {plan.facts.length > 0 && (
+                <ul className="op-facts">
+                  {plan.facts.map((f, i) => (
+                    <li key={i}>{f}</li>
+                  ))}
+                </ul>
+              )}
+              {plan.choices.length > 0 && (
+                <ul className="op-choices">
+                  {plan.choices.map((c) => (
+                    <li key={c.full} className={c.disabled ? "disabled" : undefined} title={c.disabled ?? c.full}>
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={c.checked}
+                          disabled={!!c.disabled || running || ran}
+                          onChange={() => toggleChoice(c.full)}
+                        />
+                        <span className="op-choice-name">{c.label}</span>
+                        <span className="op-choice-detail">{c.disabled ?? c.detail}</span>
+                      </label>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {plan.warnings.map((w, i) => (
+                <p key={i} className="op-warning">
+                  {w}
+                </p>
+              ))}
+              {plan.blocked && (
+                <div className="op-blocked">
+                  <p>{plan.blocked.reason}</p>
+                  {plan.blocked.message && (
+                    <>
+                      <pre className="op-message">{plan.blocked.message}</pre>
+                      <button className="apply" onClick={() => copy(plan.blocked!.message!)}>
+                        {copied
+                          ? "Copied"
+                          : plan.blocked.handoff
+                            ? "Copy a hand-off prompt for Claude"
+                            : "Copy the message for the author"}
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+              {plan.steps.length > 0 && (
+                <>
+                  <div className="op-steps-head">{ran || running ? "Steps" : "It will run, in order:"}</div>
+                  <ol className="op-steps">
+                    {plan.steps.map((s, i) => {
+                      const st = steps[i];
+                      return (
+                        <li key={i} className={`op-step ${st?.state ?? "pending"}${s.check ? " check" : ""}`}>
+                          <span className="op-step-mark">{st ? MARK[st.state] : s.check ? "?" : "$"}</span>
+                          <div className="op-step-body">
+                            <div className="op-step-label">
+                              {s.label}
+                              {st?.ms != null && <span className="op-step-ms"> {st.ms} ms</span>}
+                            </div>
+                            <code className="op-command">{s.command}</code>
+                            {st?.output && <pre className="op-output">{st.output}</pre>}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                </>
+              )}
+            </>
+          )}
+          {result && <p className={result.ok ? "op-result ok" : "op-result failed"}>{result.message}</p>}
+        </div>
+        <footer className="op-buttons">
+          {result?.ok && result.followUp && (
+            <button className="apply secondary" onClick={() => onRequest(result.followUp!.request)}>
+              {result.followUp.label}…
+            </button>
+          )}
+          <span className="toolbar-gap" />
+          <button className="apply secondary" disabled={running} onClick={onClose}>
+            {ran ? "Close" : "Cancel"}
+          </button>
+          {!ran && (
+            <button className={plan?.destructive ? "apply danger" : "apply"} disabled={!canRun} onClick={run}>
+              {running ? "Running…" : (plan?.verb ?? "Run")}
+            </button>
+          )}
+        </footer>
+      </div>
+    </div>
+  );
+}
