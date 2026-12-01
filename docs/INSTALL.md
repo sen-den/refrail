@@ -13,6 +13,7 @@ From the [latest release](https://github.com/sen-den/refrail/releases/latest):
 | macOS, Intel | `refrail_<version>_x64.dmg` | yes |
 | Linux | `refrail_<version>_amd64.AppImage` | yes |
 | Linux, Debian or Ubuntu | `refrail_<version>_amd64.deb` | no: install each new `.deb` |
+| Linux, Fedora or RHEL | `refrail-<version>-1.x86_64.rpm` | no: install each new `.rpm` |
 
 ## First launch
 

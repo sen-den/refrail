@@ -377,6 +377,14 @@ Total: about 30–40 agent hours with phase 10. Phases 6, 7 and 8 do not depend 
     - Pin: pinning ksu24.back put it first in the rail.
   - **ksu24.back, read only.** Clicking `academic_planning_v1_backup`'s edge (the case from the author's screenshot) collapsed its 42 commits (21,017 → 20,975). A commit deep in the history read "In 172 branches: HEAD, dev, origin/dev, … and 164 more".
 
+- [x] Phase 9: the team release. **M4: team.**
+  - What it adds: the public repository `sen-den/refrail` (MIT), self-update from published releases (signed, checked at start and every six hours, installed passively on Windows), a Root folders dialog, the signed release workflow, and docs/INSTALL.md and docs/RELEASING.md.
+  - The first team build, `v0.1.0`: the four builds passed (Windows, macOS on Apple silicon and Intel, Linux) into a draft release.
+    - Files: `.exe`, `.msi`, two `.dmg`, `.AppImage`, `.deb` and `.rpm`, the signed update files, and `latest.json` with 11 platform entries.
+    - Every signature is by the key whose public half is in the app (key id `c13b24954dbaa1f7`), checked against `latest.json`.
+  - CI on the public `main`: the rebase test failed on the Linux and Windows runners, which have no git identity of their own (git replay writes commits). The test's clone got a name and email, and a replay without an identity now says so with the commands that fix it. Then all three systems passed.
+  - Not yet tried: an update from one published release to the next, which needs the next release.
+
 ## From daily use after M2 (2026-12-01)
 
 What the author noted after a day on refrail, and what came of each point. The author chose the three open questions (the recommended answer each time); phase 10 built the rest.
