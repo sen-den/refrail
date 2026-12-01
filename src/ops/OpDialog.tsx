@@ -227,6 +227,11 @@ export default function OpDialog({ repo, request, onClose, onRequest }: Props) {
           {result && <p className={result.ok ? "op-result ok" : "op-result failed"}>{result.message}</p>}
         </div>
         <footer className="op-buttons">
+          {!ran && !planning && plan?.blocked && plan.followUp && (
+            <button className="apply secondary" onClick={() => onRequest(plan.followUp!.request)}>
+              {plan.followUp.label}…
+            </button>
+          )}
           {result?.ok && result.followUp && (
             <button className="apply secondary" onClick={() => onRequest(result.followUp!.request)}>
               {result.followUp.label}…

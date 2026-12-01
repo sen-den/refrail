@@ -2,7 +2,20 @@ import { useEffect, useMemo, useState, type PointerEvent, type ReactNode } from 
 import { invoke } from "@tauri-apps/api/core";
 import { ago } from "../RepoRail";
 import { displayPath, isoDate } from "../format";
-import type { AuthorStats, Board, BoardBranch, Hotspot, OpRequest, Repo, StatsSummary } from "../types";
+import { CiMark, open } from "../github";
+import type {
+  AuthorStats,
+  Board,
+  BoardBranch,
+  Ci,
+  GithubBoard,
+  GithubRepo,
+  Hotspot,
+  OpRequest,
+  PullRequest,
+  Repo,
+  StatsSummary,
+} from "../types";
 
 const SECTIONS = ["Branches", "Activity", "Time", "Hotspots"] as const;
 type Section = (typeof SECTIONS)[number];
@@ -49,9 +62,11 @@ type Props = {
   onShowPath: (path: string) => void;
   /** Filters the log to an author and shows it. */
   onShowAuthor: (name: string) => void;
+  /** The repo on GitHub when connected: the board's PR and CI columns. */
+  github: GithubRepo | null;
 };
 
-export default function StatsView({ repo, version, onJump, onOperation, onShowPath, onShowAuthor }: Props) {
+export default function StatsView({ repo, version, onJump, onOperation, onShowPath, onShowAuthor, github }: Props) {
   const [section, setSection] = useState<Section>(() => {
     const saved = localStorage.getItem(SECTION_KEY);
     return (SECTIONS as readonly string[]).includes(saved ?? "") ? (saved as Section) : "Branches";
@@ -117,7 +132,7 @@ export default function StatsView({ repo, version, onJump, onOperation, onShowPa
   } else if ((needBoard && !shownBoard?.data) || (needSummary && !shownSummary?.data)) {
     body = <div className="placeholder">Reading the history…</div>;
   } else if (section === "Branches") {
-    body = <BranchBoard board={shownBoard!.data!} onJump={onJump} onOperation={onOperation} />;
+    body = <BranchBoard repo={repo} board={shownBoard!.data!} github={github} onJump={onJump} onOperation={onOperation} />;
   } else if (section === "Activity") {
     body = <Activity s={shownSummary!.data!} showTip={showTip} onShowAuthor={onShowAuthor} />;
   } else if (section === "Time") {
@@ -173,15 +188,39 @@ export default function StatsView({ repo, version, onJump, onOperation, onShowPa
 // Branches
 
 function BranchBoard({
+  repo,
   board,
+  github,
   onJump,
   onOperation,
 }: {
+  repo: Repo;
   board: Board;
+  github: GithubRepo | null;
   onJump: (oid: string, name: string) => void;
   onOperation: (request: OpRequest) => void;
 }) {
   const [showIn, setShowIn] = useState(false);
+  // GitHub's side, after the board itself: open pull requests and the CI of each tip.
+  const [gh, setGh] = useState<{ board: Board; data: GithubBoard | null; error: string | null } | null>(null);
+  useEffect(() => {
+    if (!github) return;
+    let cancelled = false;
+    const tips = board.branches.map((b) => b.tip);
+    if (board.trunkTip) tips.push(board.trunkTip);
+    invoke<GithubBoard>("github_board", { path: repo.path, tips, fresh: false })
+      .then((data) => !cancelled && setGh({ board, data, error: null }))
+      .catch((e) => !cancelled && setGh({ board, data: null, error: String(e) }));
+    return () => {
+      cancelled = true;
+    };
+  }, [board, github, repo.path]);
+  const ghData = github && gh?.board === board ? gh.data : null;
+  const prs = new Map<string, PullRequest>();
+  for (const pr of ghData?.prs ?? []) if (!prs.has(pr.head)) prs.set(pr.head, pr);
+  const ciOf = (oid: string) => ghData?.ci[oid] ?? null;
+  const columns = github ? 8 : 6;
+  const rowProps = { trunk: board.trunk, github, onJump, onOperation, prs, ciOf };
   const open = board.branches.filter((b) => b.ahead > 0);
   const contained = board.branches.filter((b) => b.ahead === 0);
   const trunk = board.trunk;
@@ -192,6 +231,12 @@ function BranchBoard({
         {trunk && board.trunkTip ? (
           <>
             origin/{trunk} is at <code>{board.trunkTip.slice(0, 8)}</code>
+            {github && ciOf(board.trunkTip) && (
+              <>
+                {" "}
+                <CiMark ci={ciOf(board.trunkTip)!} repo={github} oid={board.trunkTip} />
+              </>
+            )}
             {board.trunkDate !== null && <>, committed {ago(board.trunkDate)}</>}.{" "}
           </>
         ) : (
@@ -200,6 +245,7 @@ function BranchBoard({
         {plural(open.length, "branch has", "branches have")} commits {trunk ? `origin/${trunk} does not` : "of their own"}
         {trunk && open.length > 0 && <>, {ready === 0 ? "none is" : plural(ready, "is", "are")} ready to finalize</>}. Branches with no commit in the last{" "}
         {board.days} days ({count(board.quiet)}) are left out.
+        {github && gh?.board === board && gh.error && <span className="warn"> GitHub: {gh.error}.</span>}
       </p>
       {board.branches.length === 0 ? (
         <div className="placeholder">No origin branch has a commit in the last {board.days} days.</div>
@@ -218,18 +264,24 @@ function BranchBoard({
               <th className="num" title="The time: lines of the branch's own commits">
                 Time
               </th>
+              {github && <th title="The branch's open pull request on GitHub">PR</th>}
+              {github && (
+                <th className="ci-col" title="CI of the branch's tip">
+                  CI
+                </th>
+              )}
               <th />
             </tr>
           </thead>
           <tbody>
             {open.map((b) => (
-              <BoardRow key={b.name} b={b} trunk={trunk} onJump={onJump} onOperation={onOperation} />
+              <BoardRow key={b.name} b={b} {...rowProps} />
             ))}
           </tbody>
           {contained.length > 0 && (
             <tbody>
               <tr className="group-row">
-                <td colSpan={6}>
+                <td colSpan={columns}>
                   <button className="link" aria-expanded={showIn} onClick={() => setShowIn((s) => !s)}>
                     {showIn ? "▾" : "▸"} Already in {trunk ? `origin/${trunk}` : "the trunk"} ({contained.length})
                   </button>
@@ -237,7 +289,7 @@ function BranchBoard({
                 </td>
               </tr>
               {showIn &&
-                contained.map((b) => <BoardRow key={b.name} b={b} trunk={trunk} onJump={onJump} onOperation={onOperation} />)}
+                contained.map((b) => <BoardRow key={b.name} b={b} {...rowProps} />)}
             </tbody>
           )}
         </table>
@@ -246,17 +298,31 @@ function BranchBoard({
   );
 }
 
+const REVIEW: Record<string, string> = {
+  APPROVED: "approved",
+  CHANGES_REQUESTED: "changes requested",
+  REVIEW_REQUIRED: "review required",
+};
+
 function BoardRow({
   b,
   trunk,
+  github,
+  prs,
+  ciOf,
   onJump,
   onOperation,
 }: {
   b: BoardBranch;
   trunk: string | null;
+  github: GithubRepo | null;
+  prs: Map<string, PullRequest>;
+  ciOf: (oid: string) => Ci | null;
   onJump: (oid: string, name: string) => void;
   onOperation: (request: OpRequest) => void;
 }) {
+  const pr = prs.get(b.name);
+  const ci = ciOf(b.tip);
   const finalize = (e: React.MouseEvent) => {
     e.stopPropagation();
     onOperation({ kind: "finalize", branch: b.name });
@@ -293,6 +359,26 @@ function BoardRow({
       <td className="num" title={b.own > 0 ? `${b.timed} of ${plural(b.own, "own commit has", "own commits have")} a time: line` : undefined}>
         {b.timed > 0 ? hours(b.hours) : "—"}
       </td>
+      {github && (
+        <td className="pr">
+          {pr && (
+            <button
+              className="link"
+              title={`${pr.title}\n${pr.draft ? "Draft, " : ""}into ${pr.base}${pr.review ? `, ${REVIEW[pr.review] ?? pr.review}` : ""}\nOpen it on GitHub`}
+              onClick={(e) => {
+                e.stopPropagation();
+                open(pr.url);
+              }}
+            >
+              #{pr.number}
+              {pr.draft && <span className="muted"> draft</span>}
+              {pr.review === "APPROVED" && <span className="muted"> ✓ approved</span>}
+              {pr.review === "CHANGES_REQUESTED" && <span className="muted"> changes</span>}
+            </button>
+          )}
+        </td>
+      )}
+      {github && <td className="ci-col">{ci && <CiMark ci={ci} repo={github} oid={b.tip} />}</td>}
       <td className="act">{action}</td>
     </tr>
   );

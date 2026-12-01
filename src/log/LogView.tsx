@@ -4,7 +4,19 @@ import Toolbar from "./Toolbar";
 import RefLabels from "./RefLabels";
 import { ROW_H, arrowAt, graphWidth, laneX, paintGraph } from "./paint";
 import { logDate } from "../format";
-import { NO_FILTER, type GraphRow, type GraphSummary, type Identity, type LogFilter, type OpRequest, type Refs, type Repo } from "../types";
+import { CiMark } from "../github";
+import {
+  NO_FILTER,
+  type Ci,
+  type GithubRepo,
+  type GraphRow,
+  type GraphSummary,
+  type Identity,
+  type LogFilter,
+  type OpRequest,
+  type Refs,
+  type Repo,
+} from "../types";
 
 // The log: a virtualized list of 20 px rows with the lanes painted on a canvas behind the
 // subjects. Rows come from Rust in chunks; only the chunks near the viewport are kept.
@@ -21,6 +33,8 @@ const GC_DELAY = 1500;
 const MAX_CHUNKS = 30;
 /** Commits whose details and files the details pane is given at most. */
 const MAX_DETAILS = 100;
+/** The check column asks GitHub about the rows in view once scrolling rests this long. */
+const CI_DELAY = 400;
 
 const BG = "#191a1c";
 const CURRENT_BG = "#1d2335";
@@ -41,6 +55,8 @@ type Props = {
   onSelect: (oids: string[]) => void;
   /** Plan an operation on a commit (a branch or a tag here). */
   onOperation: (request: OpRequest) => void;
+  /** The repo on GitHub, when origin is there and GitHub is connected: the check column. */
+  github: GithubRepo | null;
 };
 
 type Selection = { rows: Set<number>; lead: number; anchor: number };
@@ -52,7 +68,7 @@ function range(a: number, b: number): Set<number> {
   return rows;
 }
 
-export default function LogView({ repo, filter, onFilter, refs, me, version, marks, jump, onSelect, onOperation }: Props) {
+export default function LogView({ repo, filter, onFilter, refs, me, version, marks, jump, onSelect, onOperation, github }: Props) {
   const [summary, setSummary] = useState<GraphSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -80,6 +96,10 @@ export default function LogView({ repo, filter, onFilter, refs, me, version, mar
   showLongEdgesRef.current = showLongEdges;
   /** The rows rendered now (set further down, once the viewport is known). */
   const windowRef = useRef({ from: 0, to: 0 });
+  /** The check column: each commit's CI as GitHub told it (null: none). */
+  const ci = useRef(new Map<string, Ci | null>());
+  const ciAsked = useRef(new Set<string>());
+  const [, setCiTick] = useState(0);
 
   const rowAt = useCallback((i: number): GraphRow | undefined => chunks.current.get(Math.floor(i / CHUNK))?.[i % CHUNK], []);
 
@@ -235,6 +255,41 @@ export default function LogView({ repo, filter, onFilter, refs, me, version, mar
   const from = Math.max(0, Math.min(viewport.first - OVERSCAN, total - span));
   const to = Math.min(total, from + span);
   windowRef.current = { from, to };
+
+  // The check column: GitHub's CI for the rows in view, asked once scrolling rests.
+  const ciFor = github ? `${github.owner}/${github.name}` : null;
+  useEffect(() => {
+    ci.current.clear();
+    ciAsked.current.clear();
+    setCiTick((t) => t + 1);
+  }, [ciFor, repo.path]);
+  useEffect(() => {
+    // Refs moved: what was still running or missing may have changed.
+    for (const [oid, c] of ci.current) if (!c || c.state === "pending") ci.current.delete(oid);
+    ciAsked.current.clear();
+  }, [version]);
+  useEffect(() => {
+    if (!ciFor || !summary) return;
+    const timer = setTimeout(() => {
+      const oids: string[] = [];
+      for (let i = from; i < to; i++) {
+        const oid = rowAt(i)?.oid;
+        if (oid && !ci.current.has(oid) && !ciAsked.current.has(oid)) oids.push(oid);
+      }
+      if (!oids.length) return;
+      oids.forEach((o) => ciAsked.current.add(o));
+      const asked = ciFor;
+      invoke<Record<string, Ci | null>>("github_checks", { path: repo.path, oids })
+        .then((found) => {
+          if (asked !== ciFor) return;
+          for (const [oid, c] of Object.entries(found)) ci.current.set(oid, c);
+          setCiTick((t) => t + 1);
+        })
+        // Not connected or unreachable: the status bar says so; leave the column empty.
+        .catch(() => {});
+    }, CI_DELAY);
+    return () => clearTimeout(timer);
+  });
 
   // Fetch the chunks the window needs.
   useEffect(() => {
@@ -486,6 +541,8 @@ export default function LogView({ repo, filter, onFilter, refs, me, version, mar
                   row={row}
                   selected={sel.rows.has(i)}
                   mine={row ? isMine(row) : false}
+                  ci={row ? ci.current.get(row.oid) : undefined}
+                  github={github}
                   onDown={onRowDown}
                   onMove={onRowMove}
                   onMenu={onRowMenu}
@@ -546,12 +603,14 @@ type RowProps = {
   row: GraphRow | undefined;
   selected: boolean;
   mine: boolean;
+  ci: Ci | null | undefined;
+  github: GithubRepo | null;
   onDown: (e: React.MouseEvent<HTMLDivElement>, index: number) => void;
   onMove: (e: React.MouseEvent<HTMLDivElement>, index: number) => void;
   onMenu: (e: React.MouseEvent<HTMLDivElement>, index: number) => void;
 };
 
-const LogRow = memo(function LogRow({ index, row, selected, mine, onDown, onMove, onMenu }: RowProps) {
+const LogRow = memo(function LogRow({ index, row, selected, mine, ci, github, onDown, onMove, onMenu }: RowProps) {
   const cls = selected ? "lrow selected" : row?.inHead ? "lrow current" : "lrow";
   return (
     <div
@@ -569,7 +628,7 @@ const LogRow = memo(function LogRow({ index, row, selected, mine, onDown, onMove
       </div>
       <div className={mine ? "c-author mine" : "c-author"}>{row?.author}</div>
       <div className="c-date">{row && logDate(row.time)}</div>
-      <div className="c-ci" />
+      <div className="c-ci">{row && ci && github && <CiMark ci={ci} repo={github} oid={row.oid} />}</div>
     </div>
   );
 });

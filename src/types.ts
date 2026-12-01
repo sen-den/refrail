@@ -222,7 +222,7 @@ export type ConsoleEntry = {
 
 /** An operation the user asked for (ops::Request). Branch names are short, refs full. */
 export type OpRequest =
-  | { kind: "finalize"; branch: string }
+  | { kind: "finalize"; branch: string; ignoreCi?: boolean }
   | { kind: "rebase"; branch: string }
   | { kind: "sync" }
   | { kind: "delete"; refs: string[] }
@@ -327,3 +327,35 @@ export type BoardBranch = {
   timed: number;
   own: number;
 };
+
+/** A commit's CI, rolled up as GitHub rolls it up (github::Ci). */
+export type CiState = "success" | "failure" | "pending";
+export type CiCheck = { name: string; state: CiState; url: string | null };
+export type Ci = { state: CiState; checks: CiCheck[]; total: number };
+
+export type PullRequest = {
+  number: number;
+  title: string;
+  url: string;
+  draft: boolean;
+  /** APPROVED, CHANGES_REQUESTED or REVIEW_REQUIRED. */
+  review: string | null;
+  head: string;
+  headOid: string;
+  base: string;
+  author: string | null;
+};
+
+export type GithubStatus = {
+  connected: boolean;
+  /** "gh", "refrail", "GH_TOKEN" or "GITHUB_TOKEN". */
+  source: string | null;
+  login: string | null;
+  error: string | null;
+  /** A token is saved in refrail's keychain entry. */
+  saved: boolean;
+};
+
+export type GithubRepo = { owner: string; name: string };
+
+export type GithubBoard = { prs: PullRequest[]; ci: Record<string, Ci | null> };

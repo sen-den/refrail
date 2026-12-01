@@ -10,6 +10,7 @@ import Console from "./Console";
 import OpDialog from "./ops/OpDialog";
 import DiffView, { type DiffTab } from "./diff/DiffView";
 import StatsView from "./stats/StatsView";
+import GithubDialog from "./GithubDialog";
 import { fileName } from "./FileTree";
 import {
   NO_FILTER,
@@ -18,6 +19,8 @@ import {
   type Discovery,
   type FileChange,
   type GitInfo,
+  type GithubRepo,
+  type GithubStatus,
   type Identity,
   type LogFilter,
   type OpRequest,
@@ -59,6 +62,21 @@ function GitStatus() {
       git {info.version}
       {!info.replay_supported && <span className="warn"> · rebase operations need git 2.44+</span>}
     </span>
+  );
+}
+
+/** GitHub in the status bar: who refrail reads it as, or that it is not connected. */
+function GithubItem({ status, repo, onOpen }: { status: GithubStatus | null; repo: GithubRepo | null; onOpen: () => void }) {
+  if (!status) return null;
+  const where = repo ? ` · ${repo.owner}/${repo.name}` : "";
+  return (
+    <button
+      className={status.connected ? "status-item status-button" : "status-item status-button warn"}
+      onClick={onOpen}
+      title={status.connected ? `GitHub as ${status.login}, token from ${status.source}. Click for details.` : (status.error ?? "Click to connect GitHub.")}
+    >
+      {status.connected ? `GitHub: ${status.login}${where}` : "GitHub: not connected"}
+    </button>
   );
 }
 
@@ -162,6 +180,9 @@ export default function App() {
   const [marks, setMarks] = useState(0);
   // The operation being planned or run in the dialog.
   const [op, setOp] = useState<OpRequest | null>(null);
+  const [ghStatus, setGhStatus] = useState<GithubStatus | null>(null);
+  const [ghRepo, setGhRepo] = useState<GithubRepo | null>(null);
+  const [ghDialog, setGhDialog] = useState(false);
   const closeOp = useCallback(() => setOp(null), []);
 
   const putStatus = useCallback(
@@ -236,6 +257,25 @@ export default function App() {
 
   const selected = repos?.find((r) => r.id === selectedId) ?? null;
   const selectedPath = selected && !selected.error ? selected.path : null;
+
+  // GitHub: whether it is connected (once; the dialog changes it), and the open repo there.
+  useEffect(() => {
+    invoke<GithubStatus>("github_status")
+      .then(setGhStatus)
+      .catch(() => {});
+  }, []);
+  useEffect(() => {
+    setGhRepo(null);
+    if (!selectedPath) return;
+    let cancelled = false;
+    invoke<GithubRepo | null>("github_repo", { path: selectedPath })
+      .then((r) => !cancelled && setGhRepo(r))
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedPath]);
+  const github = ghStatus?.connected ? ghRepo : null;
 
   // Branch tree refs: on opening a repo and whenever its refs move.
   useEffect(() => {
@@ -441,6 +481,7 @@ export default function App() {
               jump={jump}
               onSelect={setSelection}
               onOperation={setOp}
+              github={github}
             />
           </div>
         ) : (
@@ -456,6 +497,7 @@ export default function App() {
                 onOperation={setOp}
                 onShowPath={showPath}
                 onShowAuthor={showAuthor}
+                github={github}
               />
             </div>
           ) : (
@@ -492,8 +534,11 @@ export default function App() {
         <OpDialog repo={selected} request={op} onClose={closeOp} onRequest={setOp} />
       )}
 
+      {ghDialog && <GithubDialog status={ghStatus} onStatus={setGhStatus} onClose={() => setGhDialog(false)} />}
+
       <footer className="statusbar">
         <GitStatus />
+        <GithubItem status={ghStatus} repo={ghRepo} onOpen={() => setGhDialog(true)} />
         <FetchStatus info={schedule} statuses={statuses} />
         {discovery && (
           <span className="status-item" title={discovery.roots.join("\n")}>

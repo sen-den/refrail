@@ -2130,3 +2130,95 @@ textarea {
 .stats-tip span {
   color: var(--muted);
 }
+
+/* GitHub. A CI mark is an icon in the status colors (good, critical, warning), with the words in
+   its tooltip; it is a button that opens the failing check or the commit on GitHub. */
+.c-ci {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ci-mark {
+  background: none;
+  border: none;
+  padding: 0 3px;
+  font-size: 12px;
+  line-height: 16px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.ci-mark:hover {
+  background: var(--hover);
+}
+
+.ci-mark.success {
+  color: #0ca30c;
+}
+
+.ci-mark.failure {
+  color: #e05252;
+  font-weight: 700;
+}
+
+.ci-mark.pending {
+  color: #fab219;
+  font-size: 11px;
+}
+
+.status-button {
+  background: none;
+  border: none;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.status-button:hover {
+  color: var(--text);
+}
+
+.stats-table td.pr,
+.stats-table td.ci-col,
+.stats-table th.ci-col {
+  white-space: nowrap;
+  text-align: center;
+}
+
+.stats-table td.pr {
+  text-align: left;
+}
+
+.github-dialog p {
+  margin: 0 0 10px;
+  line-height: 1.5;
+}
+
+.github-dialog .muted {
+  color: var(--muted);
+}
+
+.github-dialog code {
+  font-family: var(--mono);
+}
+
+.github-token {
+  display: grid;
+  gap: 4px;
+  margin: 4px 0 8px;
+}
+
+.github-token input {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 4px 8px;
+  font-family: var(--mono);
+}
+
+.github-token input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
