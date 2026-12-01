@@ -17,6 +17,7 @@ const STEP = 8;
 /// A scroll over more rows than this is followed by a garbage collection once it rests.
 const GC_AFTER_ROWS = 200;
 const GC_DELAY = 1500;
+/** Chunks kept; more only while the window and the selection need them all. */
 const MAX_CHUNKS = 30;
 /** Commits whose details and files the details pane is given at most. */
 const MAX_DETAILS = 100;
@@ -77,8 +78,29 @@ export default function LogView({ repo, filter, onFilter, refs, me, version, mar
   filterRef.current = filter;
   const showLongEdgesRef = useRef(showLongEdges);
   showLongEdgesRef.current = showLongEdges;
+  /** The rows rendered now (set further down, once the viewport is known). */
+  const windowRef = useRef({ from: 0, to: 0 });
 
   const rowAt = useCallback((i: number): GraphRow | undefined => chunks.current.get(Math.floor(i / CHUNK))?.[i % CHUNK], []);
+
+  // Drops the chunks farthest from the viewport until MAX_CHUNKS are left, never one the window
+  // or the selection needs. Dropping by distance from the chunk that just arrived instead made
+  // a selection at the top and a view deep in the history evict each other's chunk in a loop:
+  // the rows under a chunk boundary flickered until a click moved the selection into view.
+  const evict = useCallback(() => {
+    const { from, to } = windowRef.current;
+    const needed = new Set<number>();
+    for (let c = Math.floor(from / CHUNK); c <= Math.floor(Math.max(from, to - 1) / CHUNK); c++) needed.add(c);
+    for (const r of [...selRef.current.rows].sort((a, b) => a - b).slice(0, MAX_DETAILS)) needed.add(Math.floor(r / CHUNK));
+    const centre = (from + to) / 2 / CHUNK;
+    const spare = [...chunks.current.keys()]
+      .filter((c) => !needed.has(c))
+      .sort((a, b) => Math.abs(b - centre) - Math.abs(a - centre));
+    for (const c of spare) {
+      if (chunks.current.size <= MAX_CHUNKS) break;
+      chunks.current.delete(c);
+    }
+  }, []);
 
   const fetchChunk = useCallback((chunk: number) => {
     const s = summaryRef.current;
@@ -91,19 +113,14 @@ export default function LogView({ repo, filter, onFilter, refs, me, version, mar
         if (cacheId.current !== id) return;
         pending.current.delete(chunk);
         chunks.current.set(chunk, rows);
-        if (chunks.current.size > MAX_CHUNKS) {
-          // Drop the chunk farthest from this one.
-          let far = chunk;
-          for (const c of chunks.current.keys()) if (Math.abs(c - chunk) > Math.abs(far - chunk)) far = c;
-          chunks.current.delete(far);
-        }
+        if (chunks.current.size > MAX_CHUNKS) evict();
         setTick((t) => t + 1);
       })
       .catch((e) => {
         pending.current.delete(chunk);
         if (cacheId.current === id) setError(String(e));
       });
-  }, []);
+  }, [evict]);
 
   const resetCache = useCallback((key: string, long: boolean) => {
     cacheId.current = `${key}|${long ? "long" : "cut"}`;
@@ -217,6 +234,7 @@ export default function LogView({ repo, filter, onFilter, refs, me, version, mar
   const span = Math.ceil(viewport.height / ROW_H) + STEP + 2 * OVERSCAN;
   const from = Math.max(0, Math.min(viewport.first - OVERSCAN, total - span));
   const to = Math.min(total, from + span);
+  windowRef.current = { from, to };
 
   // Fetch the chunks the window needs.
   useEffect(() => {

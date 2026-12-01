@@ -226,7 +226,7 @@ Estimates are agent hours: the code is written by an agent from a prompt.
 | 7 | GitHub: token discovery, PRs, check column, CI gate on finalize | 2–3 | |
 | 8 | Claude hooks: digest, hand-off, pre-finalize review | 2 | **M3: dashboard** |
 | 9 | Team release: updater keys, release workflow, install notes, first team build | 2 | **M4: team** |
-| 10 | From daily use: the log flicker fix, pinned repos, branch order and colors, the branch panel's place, highlight/collapse/hide a branch from the graph, per-repo notification levels, a shorter "In N branches" | 4–6 | |
+| 10 | From daily use: pinned repos, branch order and colors, the branch panel's place, highlight/collapse/hide a branch from the graph, per-repo notification levels, a shorter "In N branches" | 4–6 | |
 
 Total: about 30–40 agent hours with phase 10. Phases 6, 7 and 8 do not depend on each other once phase 5 lands, so they can run as parallel sessions.
 
@@ -294,11 +294,13 @@ What the author noted after a day on refrail, and where each point goes. Phase 1
    - Hovering an edge highlights that branch's segment up and down the graph, as JetBrains does.
    - Clicking the highlighted segment collapses its commits, keeping the last one.
    - A ref label's menu gets "Hide branch"; hidden branches leave the log until unhidden from a chip in the toolbar ("3 hidden").
-7. **Rows below a commit flicker deep in a long history, until a commit is clicked.** A bug, to fix first.
-   - Cause: once the log's row cache is full (30 chunks of 200 rows), `LogView` drops the chunk farthest from the chunk that just arrived. It should drop the one farthest from the viewport.
-   - So with the selection near the top and the view deep in the history, loading the view's chunk evicts the selection's chunk, and re-fetching that evicts the view's bottom chunk, over and over.
-   - Clicking a commit in view moves the selection there and ends the loop.
-   - The fix: evict only chunks neither the viewport nor the selection needs.
+7. **Rows below a commit flicker deep in a long history, until a commit is clicked.** Fixed the same day.
+   - Cause: once the log's row cache was full (30 chunks of 200 rows), `LogView` dropped the chunk farthest from the chunk that just arrived, not the one farthest from the viewport.
+   - So with the selection near the top and the view deep in the history, loading the view's chunk evicted the selection's chunk, and re-fetching that evicted the view's bottom chunk, over and over. Clicking a commit in view moved the selection there and ended the loop.
+   - The fix: the chunks farthest from the viewport go first, and never one the viewport or the selection needs.
+   - Checked on ksu24.back (21,017 rows) with row 0 selected, scrolling 100 rows at a time:
+     - Before, idle at row 12,000, 13 of 30 samples taken 100 ms apart had blank rows.
+     - After, none of 30 at row 12,000, none of 30 at row 20,000, and none of 20 back at the top.
 8. **"In 307 branches: …" lists every one.** Planned (phase 10). The details pane will list branches in the same order as item 4 and show the first 8, with "and 299 more" to expand.
 
 ## Targets
