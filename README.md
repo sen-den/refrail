@@ -2,12 +2,15 @@
 
 A lightweight git viewer for Windows, macOS and Linux, in the spirit of the JetBrains Git log, for people whose code is written by AI agents.
 
-- Point it at one or more folders; it finds every repository and worktree in them.
-- Shows how many commits landed on origin since you last opened each repository.
-- A JetBrains-style commit graph, activity stats, and unified diffs.
-- A few team operations (review finalize, rebase onto dev, branch cleanup) that only ever move refs and never touch your working trees.
+- Point it at one or more folders; it finds every repository and worktree in them, and watches them live.
+- A badge per repository counts the commits that landed on origin since you last opened it; the new ones are marked in the log.
+- A JetBrains-style commit graph with filters, colored branches, highlight, collapse and hide, plus unified diffs of a commit, a selection or a branch.
+- Team operations that only ever move refs and never touch your working trees: review finalize (fast-forwarding dev to a reviewed branch), rebase onto dev without a checkout, syncing local branches, branch cleanup. Each shows its exact git commands before it runs.
+- A stats tab: a branch board, author activity, `time:` totals and hotspots.
+- With GitHub: open pull requests, the CI column, a CI gate on finalize. With Claude Code: a digest of what you missed and a review before you finalize.
+- Lives in the tray, fetches in the background, and notifies you about what matters to you.
 
-Status: phase 1 of 9, the git core: repository discovery, a live ref watcher and the graph layout, with a repo list in the app. See [docs/PLAN.md](docs/PLAN.md) for the requirements and phases.
+**Install:** see [docs/INSTALL.md](docs/INSTALL.md). Requirements, decisions and phases are in [docs/PLAN.md](docs/PLAN.md).
 
 ## Development
 
@@ -17,3 +20,9 @@ Prerequisites: Node.js 20+, Rust (stable, via rustup), git 2.44+, and the [Tauri
 npm install
 npm run tauri dev
 ```
+
+Tests, lint and the read-only checks against real repositories are listed in [CLAUDE.md](CLAUDE.md); releases in [docs/RELEASING.md](docs/RELEASING.md).
+
+## License
+
+[MIT](LICENSE).

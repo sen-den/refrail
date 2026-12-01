@@ -1,6 +1,8 @@
 name: Release
 
-# Push a tag like v0.1.0 to build installers for all three OSes into a draft GitHub release.
+# Push a tag like v0.1.0 to build installers for all three OSes into a draft GitHub release,
+# with signed update files and latest.json for the self-updater. Check the draft, then publish
+# it: the updater only sees published releases. See docs/RELEASING.md.
 on:
   push:
     tags: ["v*"]
@@ -49,9 +51,16 @@ jobs:
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # The updater key (npx tauri signer generate); the public half is in tauri.conf.json.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "refrail ${{ github.ref_name }}"
+          releaseBody: "How to install, and what to click past on first launch: https://github.com/sen-den/refrail/blob/main/docs/INSTALL.md"
           releaseDraft: true
           prerelease: false
+          includeUpdaterJson: true
+          # Windows updates with the NSIS installer, which the updater runs passively.
+          updaterJsonPreferNsis: true
           args: ${{ matrix.args }}
