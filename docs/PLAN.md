@@ -245,11 +245,12 @@ All three run the headless `claude -p` CLI in the repo with the user's own Claud
   - **Root folders.** A team build cannot assume `C:\dev`: the rail's ⚙ sets the folders, kept in the store. `REFRAIL_ROOTS` still wins when set; the default stays `C:\dev` or `~/dev`.
   - **CI on pull requests from forks** stays on: GitHub gives them no secrets and asks before running a first-time contributor's workflows. Releases run only on tags.
 - Changed after `v0.1.1` (2026-12-01), the author's call: **no installer on Windows and no self-updater anywhere.**
-  - An installer does nothing refrail needs. The exe is one 12 MB file with the UI and the C runtime inside it. It uses only what Windows 10 and 11 have (the Universal C runtime and WebView2), and keeps its data in the app data folder wherever it sits.
+  - An installer does nothing refrail needs. The exe is one 11 MB file with the UI and the C runtime inside it. It uses only what Windows 10 and 11 have (the Universal C runtime and WebView2), and keeps its data in the app data folder wherever it sits.
   - The installer's own parts (NSIS with its `nsis_tauri_utils.dll`, which antivirus tools flag in unsigned installers) were the price of the self-updater, which needs an installer to run.
   - So Windows ships the bare `refrail_windows_x64.exe` (`--no-bundle`, uploaded by `tauri-action`'s `uploadPlainBinary`). The bundle targets leave out NSIS and MSI, so no build makes them, and the Release workflow fails if NSIS parts turn up in the exe. macOS (`.dmg`) and Linux (AppImage, `.deb`, `.rpm`) stay as they were, without update files.
   - Gone: `tauri-plugin-updater`, `tauri-plugin-process`, the status bar's update item, the update key in tauri.conf.json, the signing step and `latest.json`. A new version is a new download (docs/INSTALL.md).
   - What the bare exe gives up: a Start menu entry and an uninstall entry, and on Windows the notifications show under PowerShell's name and icon, since only an installed app has its own identity.
+- `v0.1.2` (2026-12-01) is the first published release, and the latest. The `v0.1.0` and `v0.1.1` drafts, which held the installers and the update files, were deleted unpublished; their tags stay.
 
 ## Stack
 
@@ -397,9 +398,9 @@ Total: about 32–43 agent hours through phase 11, and 21–27 more for phases 1
     - Files: `.exe`, `.msi`, two `.dmg`, `.AppImage`, `.deb` and `.rpm`, the signed update files, and `latest.json` with 11 platform entries.
     - Every signature is by the key whose public half is in the app (key id `c13b24954dbaa1f7`), checked against `latest.json`.
   - CI on the public `main`: the rebase test failed on the Linux and Windows runners, which have no git identity of their own (git replay writes commits). The test's clone got a name and email, and a replay without an identity now says so with the commands that fix it. Then all three systems passed.
-  - Not yet tried: an update from one published release to the next, which needs the next release.
+  - Never tried: an update from one published release to the next. The self-updater was dropped before any release was published (see Releases).
 
-- [x] Phase 11: what phase 2 left of the JetBrains log, released after `v0.1.1` (the release that tries the self-update).
+- [x] Phase 11: what phase 2 left of the JetBrains log, first released in `v0.1.2`.
   - **The view menu** (the eye at the right of the log toolbar), as the JetBrains log's:
     - Sort: IntelliSort (the default, `git log --topo-order`: a branch's commits stay together below the merge that brought them in) or By date (`--date-order`). The order is part of the filter, since git reads it, and is kept for every repo.
     - Show long edges (the toolbar button it replaces), Show tag names, Compact references (only the first label named), References on the left.
