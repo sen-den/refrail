@@ -856,6 +856,10 @@ mod tests {
             git_ok(&team, &["push", "-q", "origin", "main", "dev"]);
             git_ok(sb.path(), &["clone", "-q", &url, "mine"]);
             let mine = sb.path().join("mine");
+            // A real checkout has a name and email; git replay needs them to write commits, and
+            // a CI runner has none of its own.
+            git_ok(&mine, &["config", "user.name", "Test"]);
+            git_ok(&mine, &["config", "user.email", "test@example.com"]);
             Setup {
                 sb,
                 origin,

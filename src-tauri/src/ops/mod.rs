@@ -451,9 +451,24 @@ fn execute(repo: &Path, action: &Action) -> Result<String, String> {
                 }
                 Ok(out) => {
                     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                    return Err(format!(
-                        "git replay stopped (a conflict, or a commit it cannot replay); no ref was changed.\n{stderr}"
-                    ));
+                    // Replay writes commits, so git needs to know who is writing them.
+                    let identity = [
+                        "tell me who you are",
+                        "auto-detect email",
+                        "empty ident name",
+                    ]
+                    .iter()
+                    .any(|s| stderr.to_lowercase().contains(s));
+                    return Err(if identity {
+                        format!(
+                            "git replay needs your name and email to write the rebased commits; no ref was changed. \
+                             Set them with git config --global user.name and git config --global user.email.\n{stderr}"
+                        )
+                    } else {
+                        format!(
+                            "git replay stopped (a conflict, or a commit it cannot replay); no ref was changed.\n{stderr}"
+                        )
+                    });
                 }
                 Err(e) => return Err(e.to_string()),
             };
