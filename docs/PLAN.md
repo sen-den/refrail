@@ -298,8 +298,13 @@ Estimates are agent hours: the code is written by an agent from a prompt.
 | 9 | Team release: updater keys, release workflow, install notes, first team build | 2 | **M4: team** |
 | 10 | From daily use: pinned repos, branch order and colors, the branch panel's place, highlight/collapse/hide a branch from the graph, per-repo notification levels, a shorter "In N branches" | 4–6 | |
 | 11 | What phase 2 left of the JetBrains log: the view menu (sort, long edges, labels, highlights, columns), one collapsed fragment opened per click, file-type icons | 2–3 | |
+| 12 | Hidden repos (out of the rail and the background fetch) and longer Stats periods: 6 months, 1 year, all time | 3 | |
+| 13 | Projects: named groups of repos picked by hand, with Stats across them | 4–5 | |
+| 14 | Insights from the code that exists (blame of the trunk, cached): code survival, ownership and bus factor, growth | 5–6 | |
+| 15 | Insights from the history: churn, change coupling, reverts and quick fixes, tests alongside code, commit types and scopes, rhythm | 5–7 | |
+| 16 | The code map: a draggable, zoomable graph of folders, files and people, built on phases 14 and 15 | 4–6 | |
 
-Total: about 32–43 agent hours with phase 11. Phases 6, 7 and 8 do not depend on each other once phase 5 lands, so they can run as parallel sessions.
+Total: about 32–43 agent hours through phase 11, and 21–27 more for phases 12–16. Phases 6, 7 and 8 do not depend on each other once phase 5 lands, so they can run as parallel sessions. Likewise phases 14 and 15 do not depend on each other (their project-wide views follow phase 13), and phase 16 builds on both.
 
 ### Progress
 
@@ -437,6 +442,38 @@ What the author noted after a day on refrail, and what came of each point. The a
      - Before, idle at row 12,000, 13 of 30 samples taken 100 ms apart had blank rows.
      - After, none of 30 at row 12,000, none of 30 at row 20,000, and none of 20 back at the top.
 8. **"In 307 branches" listed every one.** Done. The details pane lists them in the order of item 4, with a color dot each, and shows the first 8 with "and N more" to expand.
+
+## From use after M4 (2026-12-01)
+
+The author, after Stats proved useful, asked for three things; the decisions are theirs, from the options offered.
+
+1. **Hide a repo** (phase 12). "Hide" in a repo's menu in the rail. A hidden repo also leaves the background fetch, the notifications, the unread totals and the tray count, until it is unhidden. "Hidden (N)" at the bottom of the rail unfolds the list, each with "Unhide". Kept in the store (`repo_pref`), since the schedule has to know.
+2. **Longer Stats periods** (phase 12): 6 months, 1 year and all time next to 7, 30 and 90 days. The day grid and the commits chart turn into weeks for 6 months and a year, months for all time. The first read of a long history fills the per-commit cache once; it is measured on `django` and `ksu24.back` before the period is offered.
+3. **Projects** (phase 13): a project is a name and repos **picked by hand**.
+   - "Add to project" in a repo's menu (an existing project or a new one). Repos sharing a name prefix (`ksu24.*`) are offered as a group; the author confirms.
+   - The rail folds a project's repos under its name. The project's row opens Stats across its repos:
+     - activity per person (one person across repos, by the mailmapped name);
+     - `time:` totals with a per-repo split;
+     - hotspots named with their repo;
+     - one branch board with a repo column.
+   - A ticket id or branch name found in several of the repos is shown once with its repos. The Log stays per repo.
+4. **Code insights.** The author picked these, one by one, from twelve offered:
+   - From the code that exists (phase 14), read by `git blame` of the trunk tip in the background. The cache is per file version, so a new trunk tip re-reads only the files that changed.
+     - **Code survival.** The lines each author wrote that are still in the trunk, and a cohort chart of the lines alive today by the quarter they were written. Also the share of each quarter's lines still alive.
+     - **Ownership and bus factor.** Per folder, who wrote its surviving lines, and the folders where one person holds most of them and has not committed for a while.
+     - **Growth.** Lines by language and by top folder, month by month.
+   - From the history (phase 15):
+     - **Churn.** Lines removed or rewritten within three weeks of being added, per author and folder. It needs per-commit hunks (`git log -p --unified=0`), cached like the line counts.
+     - **Change coupling.** Pairs of files that change in the same commits, as a share of each file's commits. In a project, it includes files in different repos changed by the same person on the same day.
+     - **Reverts and quick fixes.** Reverted commits, and fix commits that change, within a week, files a feature commit had just changed.
+     - **Tests alongside code.** The share of changes to code that also change tests, per scope and per person.
+     - **Commit types and scopes.** Shares of `feat`, `fix`, `chore`, `docs` and `test` by month, the fix ratio per scope, and hours per scope from `time:`.
+     - **Rhythm.** A weekday by hour grid of commit times, for the team and per person.
+   - **The code map** (phase 16), the author's "interactive draggable and surfable graph", left open to design.
+     - First version: a force-directed map of the repo's folders, unfolding to files on a double-click. A node is sized by its surviving lines and colored by its main owner. Change coupling draws the links, and people are nodes joined to what they own.
+     - Drag, zoom and pan. Hovering shows the numbers, and a click filters the Log to that path or person. A period slider replays how the map changed.
+     - Judged by use before it grows.
+   - Not now: AI share (agent-co-authored code), tickets, and lead time with PR review times.
 
 ## Targets
 
