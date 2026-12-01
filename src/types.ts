@@ -252,3 +252,78 @@ export type OpPlan = {
 export type OpStepEvent = { plan: number; index: number; state: "running" | "ok" | "failed"; output: string; ms: number | null };
 
 export type OpResult = { ok: boolean; message: string; followUp: OpFollowUp | null };
+
+/** Commits per author per day, `time:` totals and hotspots of a period (stats::Summary). */
+export type StatsSummary = {
+  days: number;
+  /** The period's first day, local midnight in milliseconds. */
+  firstDay: number;
+  /** Monday of each week the period touches, local midnight in milliseconds. */
+  weeks: number[];
+  /** "origin's branches" or "local branches". */
+  source: string;
+  commits: number;
+  /** Rebased or cherry-picked copies counted once. */
+  copies: number;
+  /** Commits read from git now; the rest came from the cache. */
+  scanned: number;
+  authors: AuthorStats[];
+  /** Lines added and removed per day. */
+  added: number[];
+  removed: number[];
+  files: Hotspot[];
+  folders: Hotspot[];
+  hours: number;
+  timed: number;
+  unreadTimes: number;
+  timeExamples: { oid: string; author: string; value: string }[];
+  cacheError: string | null;
+  elapsedMs: number;
+};
+
+export type AuthorStats = {
+  name: string;
+  email: string;
+  me: boolean;
+  commits: number;
+  perDay: number[];
+  hours: number;
+  /** One per entry of StatsSummary.weeks. */
+  perWeek: number[];
+  timed: number;
+  added: number;
+  removed: number;
+};
+
+export type Hotspot = { path: string; commits: number; added: number; removed: number; authors: number };
+
+/** origin's branches with a commit in the period (stats::board::Board). */
+export type Board = {
+  days: number;
+  trunk: string | null;
+  trunkTip: string | null;
+  trunkDate: number | null;
+  branches: BoardBranch[];
+  /** Branches with no commit in the period, not listed. */
+  quiet: number;
+  cacheError: string | null;
+  elapsedMs: number;
+};
+
+export type BoardBranch = {
+  /** Without `origin/`. */
+  name: string;
+  tip: string;
+  author: string;
+  email: string;
+  me: boolean;
+  /** Milliseconds. */
+  date: number;
+  subject: string;
+  ahead: number;
+  behind: number;
+  /** `time:` hours of its own commits, how many of them have one, and how many were read. */
+  hours: number;
+  timed: number;
+  own: number;
+};

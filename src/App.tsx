@@ -9,6 +9,7 @@ import Details from "./Details";
 import Console from "./Console";
 import OpDialog from "./ops/OpDialog";
 import DiffView, { type DiffTab } from "./diff/DiffView";
+import StatsView from "./stats/StatsView";
 import { fileName } from "./FileTree";
 import {
   NO_FILTER,
@@ -344,6 +345,9 @@ export default function App() {
   }, []);
 
   const diffActive = tab.startsWith("diff:");
+  // A Diff tab and the Stats tab take the details column too: the details describe the log's
+  // selection.
+  const wide = diffActive || tab === "Stats";
   const compareBase = COMPARE_BASES.map((b) => refs?.refs.find((r) => r.full === b)).find((r) => r !== undefined) ?? null;
   const onCompare = useCallback(
     (head: BranchRef) => {
@@ -352,6 +356,16 @@ export default function App() {
     },
     [compareBase, openDiff],
   );
+
+  const showPath = useCallback((path: string) => {
+    setFilter((f) => ({ ...f, paths: [path] }));
+    setTab("Log");
+  }, []);
+
+  const showAuthor = useCallback((name: string) => {
+    setFilter((f) => ({ ...f, users: [name] }));
+    setTab("Log");
+  }, []);
 
   const onJump = useCallback((oid: string, name: string) => {
     setTab("Log");
@@ -362,8 +376,7 @@ export default function App() {
     <div
       className="app"
       style={{
-        // A Diff tab takes the details column too: the details describe the log's selection.
-        gridTemplateColumns: diffActive
+        gridTemplateColumns: wide
           ? `${railWidth}px 4px ${treeWidth}px 4px 1fr`
           : `${railWidth}px 4px ${treeWidth}px 4px 1fr 4px ${detailsWidth}px`,
       }}
@@ -433,9 +446,21 @@ export default function App() {
         ) : (
           tab === "Log" && <div className="placeholder">{selected?.error ?? "Select a repository."}</div>
         )}
-        {tab === "Stats" && (
-          <div className="placeholder">Branch board, activity, time totals and hotspots arrive in phase 6.</div>
-        )}
+        {tab === "Stats" &&
+          (selected && !selected.error ? (
+            <div className="tab-body">
+              <StatsView
+                repo={selected}
+                version={version}
+                onJump={onJump}
+                onOperation={setOp}
+                onShowPath={showPath}
+                onShowAuthor={showAuthor}
+              />
+            </div>
+          ) : (
+            <div className="placeholder">{selected?.error ?? "Select a repository."}</div>
+          ))}
         {tab === "Console" && (
           <div className="tab-body">
             <Console />
@@ -451,9 +476,9 @@ export default function App() {
               </div>
             ))}
       </main>
-      {!diffActive && <Splitter width={detailsWidth} onWidth={setDetailsWidth} invert />}
+      {!wide && <Splitter width={detailsWidth} onWidth={setDetailsWidth} invert />}
 
-      {diffActive ? null : selected && !selected.error ? (
+      {wide ? null : selected && !selected.error ? (
         <Details
           repo={selected}
           oids={selection}

@@ -1709,3 +1709,424 @@ textarea {
   gap: 2px;
   padding: 0 6px 2px;
 }
+
+/* Stats tab. Chart colors are the dataviz reference palette's dark steps: blue for one series
+   and for magnitude (a one-hue ramp), blue and red for the diverging added/removed pair. */
+.stats {
+  --viz-series: #3987e5;
+  --viz-added: #3987e5;
+  --viz-removed: #e66767;
+  --viz-empty: #24262a;
+  --viz-baseline: #383835;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.stats-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.stats-meta {
+  margin-left: auto;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.segmented {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  overflow: hidden;
+}
+
+.segmented button {
+  background: none;
+  border: none;
+  padding: 2px 10px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.segmented button + button {
+  border-left: 1px solid var(--border);
+}
+
+.segmented button:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.segmented button.on {
+  background: var(--selected);
+  color: var(--text);
+}
+
+.segmented.small button {
+  padding: 0 8px;
+}
+
+.stats-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  transition: opacity 0.15s;
+}
+
+/* A refetch keeps the previous render, dimmed, instead of a blank or a skeleton. */
+.stats-body.stale {
+  opacity: 0.55;
+}
+
+.stats-section {
+  padding: 8px 12px 24px;
+}
+
+.stats-lead {
+  margin: 4px 0 10px;
+  color: var(--muted);
+  max-width: 900px;
+  line-height: 1.5;
+}
+
+.stats-lead code {
+  font-family: var(--mono);
+  color: var(--text);
+}
+
+.stats-h {
+  font-size: 13px;
+  font-weight: 600;
+  margin: 20px 0 4px;
+}
+
+.stats-subbar {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 20px 0 6px;
+}
+
+.stats-subbar .stats-h {
+  margin: 0;
+}
+
+.stats .muted {
+  color: var(--muted);
+}
+
+.stats .me {
+  font-weight: 700;
+}
+
+.stats button.link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.stats button.link:hover {
+  color: var(--link);
+  text-decoration: underline;
+}
+
+.stats-table {
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.stats-table th {
+  text-align: left;
+  font-weight: 400;
+  color: var(--muted);
+  padding: 3px 10px 3px 0;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+  position: sticky;
+  top: 0;
+  background: var(--bg);
+}
+
+.stats-table td {
+  padding: 3px 10px 3px 0;
+  border-bottom: 1px solid #222428;
+  vertical-align: top;
+}
+
+.stats-table .num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.stats-table .strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.stats-table tfoot td {
+  border-top: 1px solid var(--border);
+  border-bottom: none;
+  color: var(--muted);
+}
+
+.stats-table tr.clickable {
+  cursor: pointer;
+}
+
+.stats-table tr.clickable:hover td {
+  background: var(--hover);
+}
+
+.stats-table .branch-name,
+.stats-table .path {
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.stats-table.board {
+  width: 100%;
+  max-width: 1100px;
+}
+
+.stats-table.board td.last {
+  width: 100%;
+  min-width: 200px;
+}
+
+.stats-table.board .subject {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 520px;
+}
+
+.stats-table.board td.act {
+  vertical-align: middle;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.stats-table.board td.act .apply {
+  margin: 0;
+}
+
+.stats-table .group-row td {
+  padding-top: 10px;
+}
+
+/* Activity: a column chart of commits per day over a heatmap of authors by day, one grid so
+   the columns line up. Cells are separated by a 2px surface gap, never a border. */
+.heatmap {
+  display: grid;
+  column-gap: 2px;
+  row-gap: 2px;
+  align-items: stretch;
+  max-width: 100%;
+}
+
+.hm-name {
+  padding-right: 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 16px;
+  font-size: 12px;
+}
+
+.hm-total {
+  text-align: right;
+  line-height: 16px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.hm-cell {
+  height: 16px;
+  border-radius: 2px;
+  background: var(--viz-empty);
+}
+
+.hm-cell:hover {
+  outline: 1px solid var(--text);
+}
+
+.hm-col {
+  height: 48px;
+  display: flex;
+  align-items: flex-end;
+}
+
+.hm-col .bar {
+  width: 100%;
+  max-width: 24px;
+  background: var(--viz-series);
+  border-radius: 4px 4px 0 0;
+}
+
+.hm-col:hover .bar {
+  filter: brightness(1.25);
+}
+
+.hm-day {
+  position: relative;
+  height: 16px;
+  border-top: 1px solid var(--viz-baseline);
+}
+
+.hm-day span {
+  position: absolute;
+  left: 0;
+  top: 1px;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.legend {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 10px 0 6px;
+  font-size: 12px;
+}
+
+.legend .swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+}
+
+.legend .swatch.empty {
+  background: var(--viz-empty);
+}
+
+/* Hotspots: lines added (up) and removed (down) per day on one scale. */
+.lines-chart {
+  display: flex;
+  gap: 2px;
+  height: 140px;
+  max-width: 1100px;
+}
+
+.lc-col {
+  flex: 1;
+  min-width: 2px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.lc-up,
+.lc-down {
+  flex: 1;
+  width: 100%;
+  max-width: 24px;
+  display: flex;
+}
+
+.lc-up {
+  align-items: flex-end;
+  border-bottom: 1px solid var(--viz-baseline);
+}
+
+.lc-down {
+  align-items: flex-start;
+}
+
+.lc-col .bar {
+  width: 100%;
+}
+
+.lc-col .bar.added {
+  background: var(--viz-added);
+  border-radius: 4px 4px 0 0;
+}
+
+.lc-col .bar.removed {
+  background: var(--viz-removed);
+  border-radius: 0 0 4px 4px;
+}
+
+/* A day cut off at the scale's top: a surface-colored break across the bar near its end. */
+.lc-col .bar.clipped {
+  position: relative;
+}
+
+.lc-col .bar.clipped::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 6px;
+  height: 2px;
+  background: var(--bg);
+}
+
+.lc-col .bar.removed.clipped::after {
+  top: auto;
+  bottom: 6px;
+}
+
+.lc-col:hover .bar {
+  filter: brightness(1.25);
+}
+
+.lines-axis {
+  display: flex;
+  justify-content: space-between;
+  max-width: 1100px;
+  font-size: 11px;
+  margin-top: 2px;
+}
+
+.stats-table.hot .bar-cell {
+  position: relative;
+  min-width: 120px;
+}
+
+.stats-table.hot .inline-bar {
+  position: absolute;
+  left: 0;
+  top: 5px;
+  bottom: 5px;
+  max-width: calc(100% - 44px);
+  background: var(--viz-series);
+  opacity: 0.35;
+  border-radius: 0 3px 3px 0;
+}
+
+.stats-table.hot .bar-cell span:last-child {
+  position: relative;
+}
+
+.stats-tip {
+  position: fixed;
+  z-index: 50;
+  pointer-events: none;
+  display: grid;
+  gap: 1px;
+  padding: 5px 8px;
+  background: #2b2d30;
+  border: 1px solid #43454a;
+  border-radius: 4px;
+  font-size: 12px;
+  white-space: nowrap;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+}
+
+.stats-tip span {
+  color: var(--muted);
+}
