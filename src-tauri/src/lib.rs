@@ -3,6 +3,7 @@ pub mod console;
 pub mod diff;
 pub mod discovery;
 pub mod git;
+pub mod github;
 pub mod graph;
 pub mod ops;
 pub mod refs;
@@ -17,6 +18,7 @@ pub mod watch;
 #[cfg(test)]
 mod testutil;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
@@ -29,6 +31,7 @@ use crate::commit::{CommitDetails, FileChange};
 use crate::console::{Console, ConsoleEntry, EntryKind};
 use crate::diff::{DiffSpec, FileDiff};
 use crate::discovery::Repo;
+use crate::github::{Ci, CiSource, Github, GithubStatus, PullRequest, RepoId};
 use crate::graph::{Author, Graph, GraphSummary, LogFilter, Row};
 use crate::ops::{Ops, Plan, Request, RunResult};
 use crate::refs::{Identity, Refs};
@@ -62,6 +65,7 @@ struct AppState {
     console: Arc<Console>,
     ops: Ops,
     store: Arc<Store>,
+    github: Arc<Github>,
 }
 
 /// The schedule reports to the webview (events), the tray (tooltip) and the OS (notifications).
@@ -461,7 +465,12 @@ async fn op_plan(
     blocking(move || {
         app.state::<AppState>()
             .ops
-            .plan(Path::new(&path), &name, &request)
+            .plan(
+                Path::new(&path),
+                &name,
+                &request,
+                &*app.state::<AppState>().github,
+            )
             .map_err(|e| e.to_string())
     })
     .await
@@ -524,6 +533,88 @@ async fn stats_board(app: AppHandle, id: String, path: String, days: u32) -> Res
     .await
 }
 
+/// Whether GitHub is connected, with which token and as whom.
+#[tauri::command]
+async fn github_status(app: AppHandle) -> Result<GithubStatus, String> {
+    blocking(move || Ok(app.state::<AppState>().github.status())).await
+}
+
+/// Checks a personal access token with GitHub and saves it in the OS keychain.
+#[tauri::command]
+async fn github_save_token(app: AppHandle, token: String) -> Result<GithubStatus, String> {
+    blocking(move || app.state::<AppState>().github.save_token(&token)).await
+}
+
+/// Removes the token saved in refrail.
+#[tauri::command]
+async fn github_forget_token(app: AppHandle) -> Result<GithubStatus, String> {
+    blocking(move || Ok(app.state::<AppState>().github.forget_token())).await
+}
+
+/// Looks for a token again (after `gh auth login`, say).
+#[tauri::command]
+async fn github_rediscover(app: AppHandle) -> Result<GithubStatus, String> {
+    blocking(move || Ok(app.state::<AppState>().github.rediscover())).await
+}
+
+/// The GitHub repo behind a checkout, or None when origin is not on github.com.
+#[tauri::command]
+async fn github_repo(app: AppHandle, path: String) -> Result<Option<RepoId>, String> {
+    blocking(move || Ok(app.state::<AppState>().github.repo(Path::new(&path)))).await
+}
+
+/// The CI of these commits (the log's check column), from the cache where it cannot change.
+#[tauri::command]
+async fn github_checks(
+    app: AppHandle,
+    path: String,
+    oids: Vec<String>,
+) -> Result<HashMap<String, Option<Ci>>, String> {
+    blocking(move || {
+        let github = &app.state::<AppState>().github;
+        let repo = github
+            .repo(Path::new(&path))
+            .ok_or("origin is not on GitHub")?;
+        github
+            .checks(&repo, &oids, false)
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// What the branch board shows from GitHub: the open pull requests and the CI of the tips.
+#[derive(Serialize)]
+struct GithubBoard {
+    prs: Vec<PullRequest>,
+    ci: HashMap<String, Option<Ci>>,
+}
+
+#[tauri::command]
+async fn github_board(
+    app: AppHandle,
+    path: String,
+    tips: Vec<String>,
+    fresh: bool,
+) -> Result<GithubBoard, String> {
+    blocking(move || {
+        let github = &app.state::<AppState>().github;
+        let repo = github
+            .repo(Path::new(&path))
+            .ok_or("origin is not on GitHub")?;
+        let prs = github
+            .pull_requests(&repo, fresh)
+            .map_err(|e| e.to_string())?;
+        let ci = github
+            .checks(&repo, &tips, fresh)
+            .map_err(|e| e.to_string())?;
+        Ok(GithubBoard {
+            prs: prs.as_ref().clone(),
+            ci,
+        })
+    })
+    .await
+}
+
 /// Opens the store, falling back to one in memory (snapshots then last until quit).
 fn open_store(app: &AppHandle, settings: &Settings, console: &Console) -> Store {
     let dir = settings
@@ -566,6 +657,7 @@ pub fn run() {
                 let _ = emitter.emit(CONSOLE_ENTRY, entry);
             })));
             let store = Arc::new(open_store(&handle, &settings, &console));
+            let github = Arc::new(Github::new(Arc::clone(&store)));
             let schedule = Schedule::start(
                 Box::new(AppSink {
                     app: handle.clone(),
@@ -575,6 +667,7 @@ pub fn run() {
                 schedule::Options {
                     every: settings.fetch_every,
                     first_after: settings::FIRST_FETCH_AFTER,
+                    ci: Some(Arc::clone(&github) as Arc<dyn CiSource>),
                 },
             );
             // The schedule tells the webview after it has marked the open repo's new commits.
@@ -592,6 +685,7 @@ pub fn run() {
                 console,
                 ops: Ops::default(),
                 store,
+                github,
             });
             Ok(())
         })
@@ -619,7 +713,14 @@ pub fn run() {
             op_plan,
             op_run,
             stats_summary,
-            stats_board
+            stats_board,
+            github_status,
+            github_save_token,
+            github_forget_token,
+            github_rediscover,
+            github_repo,
+            github_checks,
+            github_board
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

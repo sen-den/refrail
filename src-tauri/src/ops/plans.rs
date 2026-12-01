@@ -6,11 +6,12 @@ use std::sync::OnceLock;
 
 use super::{Check, Choice, Draft, FollowUp, Request, Step, checked_out};
 use crate::git::{self, GitError, git};
+use crate::github::{CiSource, CiState};
 use crate::schedule::rules::TRUNKS;
 
-pub(super) fn draft(repo: &Path, request: &Request) -> Result<Draft, GitError> {
+pub(super) fn draft(repo: &Path, request: &Request, ci: &dyn CiSource) -> Result<Draft, GitError> {
     match request {
-        Request::Finalize { branch } => finalize(repo, branch),
+        Request::Finalize { branch, ignore_ci } => finalize(repo, branch, *ignore_ci, ci),
         Request::Rebase { branch } => rebase(repo, branch),
         Request::Sync => sync(repo),
         Request::Delete { refs } => delete(repo, refs),
@@ -182,7 +183,12 @@ fn handoff(place: &str, branch: &str, trunk: &str, why: &str) -> String {
 // ---------------------------------------------------------------------------------------------
 // The operations
 
-fn finalize(repo: &Path, branch: &str) -> Result<Draft, GitError> {
+fn finalize(
+    repo: &Path,
+    branch: &str,
+    ignore_ci: bool,
+    ci: &dyn CiSource,
+) -> Result<Draft, GitError> {
     let mut d = Draft::new(format!("Finalize {branch}"), "Finalize");
     let Some((trunk, dev)) = trunk(repo)? else {
         return Ok(d.block("origin has no dev, main or master to finalize into."));
@@ -239,6 +245,59 @@ fn finalize(repo: &Path, branch: &str) -> Result<Draft, GitError> {
             plural(behind, "commit", "commits")
         );
         return Ok(d.block_with(format!("Behind {trunk} by {behind}"), message, false));
+    }
+    // The CI gate: the tip's checks, asked again now (a failed one may have been re-run).
+    match ci.ci(repo, std::slice::from_ref(&tip), true) {
+        None => {}
+        Some(Err(why)) => d.warnings.push(format!("CI was not checked: {why}.")),
+        Some(Ok(found)) => match found.get(&tip).cloned().flatten() {
+            None => d
+                .facts
+                .push(format!("No CI checks ran on {}.", short(&tip))),
+            Some(c) if c.state == CiState::Success => d.facts.push(format!(
+                "CI passed on {}: {}.",
+                short(&tip),
+                plural(c.total, "check", "checks")
+            )),
+            Some(c) => {
+                let failed = c.state == CiState::Failure;
+                let names = c.named(if failed {
+                    CiState::Failure
+                } else {
+                    CiState::Pending
+                });
+                let names = if names.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", names.join(", "))
+                };
+                let what = if failed { "failed" } else { "is still running" };
+                if ignore_ci {
+                    d.warnings.push(format!(
+                        "CI {what} on {}{names}. You chose to finalize anyway.",
+                        short(&tip)
+                    ));
+                } else {
+                    d.follow_up = Some(FollowUp {
+                        label: "Finalize anyway".into(),
+                        request: Request::Finalize {
+                            branch: branch.to_string(),
+                            ignore_ci: true,
+                        },
+                    });
+                    let message = format!(
+                        "{branch} cannot be finalized yet: CI {what} on {}{names}. Please look at the checks, push a fix if they failed, and ask again.",
+                        short(&tip)
+                    );
+                    let reason = if failed {
+                        format!("CI failed{names}")
+                    } else {
+                        format!("CI is still running{names}")
+                    };
+                    return Ok(d.block_with(reason, message, false));
+                }
+            }
+        },
     }
     d.facts.push(format!(
         "GitHub marks the branch's pull request as merged once {trunk} contains its head."
@@ -768,8 +827,10 @@ fn create(repo: &Path, tag: bool, name: &str, at: &str, push: bool) -> Result<Dr
 mod tests {
     use super::*;
     use crate::console::Console;
+    use crate::github::{Check, Ci, NoCi};
     use crate::ops::{Ops, Plan, RunResult};
     use crate::testutil::{Person, Sandbox, git_ok};
+    use std::collections::HashMap;
     use std::path::PathBuf;
 
     const OLGA: Person = ("Olga", "olga@example.com");
@@ -833,7 +894,11 @@ mod tests {
         }
 
         fn plan(&self, request: Request) -> Plan {
-            self.ops.plan(&self.mine, "mine", &request).unwrap()
+            self.ops.plan(&self.mine, "mine", &request, &NoCi).unwrap()
+        }
+
+        fn plan_with(&self, request: Request, ci: &dyn CiSource) -> Plan {
+            self.ops.plan(&self.mine, "mine", &request, ci).unwrap()
         }
 
         fn run(&self, plan: &Plan) -> RunResult {
@@ -860,6 +925,7 @@ mod tests {
 
         let stale = s.plan(Request::Finalize {
             branch: "stale".into(),
+            ignore_ci: false,
         });
         let blocked = stale.blocked.unwrap();
         assert_eq!(blocked.reason, "Behind dev by 1");
@@ -872,6 +938,7 @@ mod tests {
 
         let plan = s.plan(Request::Finalize {
             branch: "feature".into(),
+            ignore_ci: false,
         });
         assert!(plan.blocked.is_none(), "{:?}", plan.blocked);
         assert_eq!(
@@ -887,6 +954,107 @@ mod tests {
         ));
     }
 
+    /// Every commit gets the same CI.
+    struct FakeCi(Option<Ci>);
+
+    impl CiSource for FakeCi {
+        fn ci(
+            &self,
+            _: &Path,
+            oids: &[String],
+            _: bool,
+        ) -> Option<Result<HashMap<String, Option<Ci>>, String>> {
+            Some(Ok(oids
+                .iter()
+                .map(|o| (o.clone(), self.0.clone()))
+                .collect()))
+        }
+    }
+
+    /// A GitHub repo while GitHub cannot be asked.
+    struct Offline;
+
+    impl CiSource for Offline {
+        fn ci(
+            &self,
+            _: &Path,
+            _: &[String],
+            _: bool,
+        ) -> Option<Result<HashMap<String, Option<Ci>>, String>> {
+            Some(Err("GitHub is not connected".into()))
+        }
+    }
+
+    fn ci(state: CiState, names: &[&str]) -> Option<Ci> {
+        Some(Ci {
+            state,
+            checks: names
+                .iter()
+                .map(|n| Check {
+                    name: n.to_string(),
+                    state,
+                    url: None,
+                })
+                .collect(),
+            total: names.len() as u32,
+        })
+    }
+
+    #[test]
+    fn finalize_waits_for_green_ci_unless_told_otherwise() {
+        let s = Setup::new();
+        s.team_push("feature", "dev", &["a.txt"]);
+        s.fetch();
+        let request = Request::Finalize {
+            branch: "feature".into(),
+            ignore_ci: false,
+        };
+
+        let red = s.plan_with(request.clone(), &FakeCi(ci(CiState::Failure, &["tests"])));
+        let blocked = red.blocked.unwrap();
+        assert_eq!(blocked.reason, "CI failed: tests");
+        assert!(blocked.message.unwrap().contains("CI failed on"));
+        assert!(red.steps.is_empty());
+        let anyway = red.follow_up.unwrap();
+        assert_eq!(anyway.label, "Finalize anyway");
+
+        let running = s.plan_with(request.clone(), &FakeCi(ci(CiState::Pending, &["lint"])));
+        assert_eq!(running.blocked.unwrap().reason, "CI is still running: lint");
+
+        let forced = s.plan_with(anyway.request, &FakeCi(ci(CiState::Failure, &["tests"])));
+        assert!(forced.blocked.is_none());
+        assert!(
+            forced
+                .warnings
+                .iter()
+                .any(|w| w.contains("You chose to finalize anyway"))
+        );
+        assert!(!forced.steps.is_empty());
+
+        let green = s.plan_with(
+            request.clone(),
+            &FakeCi(ci(CiState::Success, &["tests", "lint"])),
+        );
+        assert!(green.blocked.is_none());
+        assert!(
+            green
+                .facts
+                .iter()
+                .any(|f| f.starts_with("CI passed on") && f.ends_with("2 checks."))
+        );
+
+        let none = s.plan_with(request.clone(), &FakeCi(None));
+        assert!(none.facts.iter().any(|f| f.starts_with("No CI checks ran")));
+
+        let offline = s.plan_with(request, &Offline);
+        assert!(offline.blocked.is_none());
+        assert!(
+            offline
+                .warnings
+                .contains(&"CI was not checked: GitHub is not connected.".to_string())
+        );
+    }
+
     #[test]
     fn finalize_stops_when_the_branch_moved_after_the_plan() {
         let s = Setup::new();
@@ -894,6 +1062,7 @@ mod tests {
         s.fetch();
         let plan = s.plan(Request::Finalize {
             branch: "feature".into(),
+            ignore_ci: false,
         });
         let dev = s.at(&s.origin, "refs/heads/dev");
         // A commit nobody reviewed lands on the branch before the button is pressed.

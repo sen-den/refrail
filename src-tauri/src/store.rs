@@ -1,6 +1,6 @@
 //! The SQLite store in the app data directory: the unread snapshots and the background-fetch
-//! state (phase 4), and the per-commit stats cache (phase 6). The CI and digest caches come
-//! later.
+//! state (phase 4), the per-commit stats cache (phase 6) and the CI cache (phase 7). The digest
+//! cache comes later.
 //!
 //! A failure to write is reported and otherwise ignored: losing a snapshot only makes a badge
 //! count from an older one.
@@ -36,7 +36,7 @@ pub struct FetchRecord {
     pub auth_failed: bool,
 }
 
-const SCHEMA_VERSION: i32 = 2;
+const SCHEMA_VERSION: i32 = 3;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS snapshot (
@@ -73,7 +73,26 @@ CREATE TABLE IF NOT EXISTS stat_file (
     removed INTEGER,
     PRIMARY KEY (repo, oid, path)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS ci_check (
+    repo    TEXT NOT NULL,
+    oid     TEXT NOT NULL,
+    ci      TEXT,
+    settled INTEGER NOT NULL,
+    fetched INTEGER NOT NULL,
+    PRIMARY KEY (repo, oid)
+) WITHOUT ROWID;
 ";
+
+/// A commit's CI as GitHub last told it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CachedCi {
+    /// The checks as JSON (`github::Ci`); None when the commit has none.
+    pub ci: Option<String>,
+    /// Nothing about it will change, so it is not asked again.
+    pub settled: bool,
+    /// When GitHub was asked, milliseconds since the epoch.
+    pub fetched: i64,
+}
 
 /// One commit as the stats read it. A commit never changes, so once scanned it is cached by
 /// its id.
@@ -266,6 +285,54 @@ impl Store {
         tx.commit()
     }
 
+    /// The cached CI of the commits among `oids` (`repo` is GitHub's `owner/name`).
+    pub fn ci_checks(
+        &self,
+        repo: &str,
+        oids: &[String],
+    ) -> rusqlite::Result<HashMap<String, CachedCi>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT ci, settled, fetched FROM ci_check WHERE repo = ?1 AND oid = ?2",
+        )?;
+        let mut found = HashMap::new();
+        for oid in oids {
+            let row = stmt
+                .query_row(params![repo, oid], |r| {
+                    Ok(CachedCi {
+                        ci: r.get(0)?,
+                        settled: r.get::<_, i64>(1)? != 0,
+                        fetched: r.get(2)?,
+                    })
+                })
+                .optional()?;
+            if let Some(row) = row {
+                found.insert(oid.clone(), row);
+            }
+        }
+        Ok(found)
+    }
+
+    pub fn save_ci_checks(
+        &self,
+        repo: &str,
+        checks: &[(String, CachedCi)],
+    ) -> rusqlite::Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        {
+            let mut insert = tx.prepare(
+                "INSERT INTO ci_check (repo, oid, ci, settled, fetched) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (repo, oid) DO UPDATE SET ci = excluded.ci,
+                     settled = excluded.settled, fetched = excluded.fetched",
+            )?;
+            for (oid, c) in checks {
+                insert.execute(params![repo, oid, c.ci, c.settled as i64, c.fetched])?;
+            }
+        }
+        tx.commit()
+    }
+
     pub fn save_fetch(&self, repo: &str, record: &FetchRecord) -> rusqlite::Result<()> {
         self.conn().execute(
             "INSERT INTO fetch_state (repo, last_ok, last_try, error, auth_failed)
@@ -360,6 +427,37 @@ mod tests {
         assert_eq!(found.len(), 1, "only the scanned commit is cached");
         assert_eq!(found[&commit.oid], commit);
         assert!(store.stat_commits("other", &ids).unwrap().is_empty());
+    }
+
+    #[test]
+    fn caches_ci_and_replaces_it() {
+        let store = Store::in_memory();
+        let oid = "a".repeat(40);
+        let pending = CachedCi {
+            ci: Some("{\"state\":\"pending\"}".into()),
+            settled: false,
+            fetched: 1,
+        };
+        store
+            .save_ci_checks("o/r", &[(oid.clone(), pending.clone())])
+            .unwrap();
+        assert_eq!(
+            store.ci_checks("o/r", std::slice::from_ref(&oid)).unwrap()[&oid],
+            pending
+        );
+        let done = CachedCi {
+            ci: None,
+            settled: true,
+            fetched: 2,
+        };
+        store
+            .save_ci_checks("o/r", &[(oid.clone(), done.clone())])
+            .unwrap();
+        assert_eq!(
+            store.ci_checks("o/r", std::slice::from_ref(&oid)).unwrap()[&oid],
+            done
+        );
+        assert!(store.ci_checks("o/other", &[oid]).unwrap().is_empty());
     }
 
     #[test]

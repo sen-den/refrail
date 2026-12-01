@@ -25,13 +25,19 @@ use serde::{Deserialize, Serialize};
 use crate::console::{Console, ConsoleEntry, EntryKind};
 use crate::discovery::parse_worktree_list;
 use crate::git::{GitError, git};
+use crate::github::CiSource;
 
 /// What the user asked for. Branch names are short (`feature-x`), refs full.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Request {
-    /// Fast-forward origin's trunk to `origin/<branch>` (review finalize).
-    Finalize { branch: String },
+    /// Fast-forward origin's trunk to `origin/<branch>` (review finalize). `ignore_ci`: the
+    /// user chose to finalize although the tip's CI failed or is still running.
+    Finalize {
+        branch: String,
+        #[serde(default, rename = "ignoreCi")]
+        ignore_ci: bool,
+    },
     /// Replay the local branch's own commits onto origin's trunk and push with a lease.
     Rebase { branch: String },
     /// Fast-forward local branches to their origin upstreams.
@@ -276,8 +282,15 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Ops {
     /// Reads the repo and plans `request`. Only read-only git runs here.
-    pub fn plan(&self, repo: &Path, name: &str, request: &Request) -> Result<Plan, GitError> {
-        let draft = plans::draft(repo, request)?;
+    /// `ci` tells the finalize gate the tip's CI (GitHub, or nothing).
+    pub fn plan(
+        &self,
+        repo: &Path,
+        name: &str,
+        request: &Request,
+        ci: &dyn CiSource,
+    ) -> Result<Plan, GitError> {
+        let draft = plans::draft(repo, request, ci)?;
         let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
         let plan = Plan {
             id,

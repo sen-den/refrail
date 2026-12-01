@@ -26,6 +26,8 @@ notify = "9"
 tauri-plugin-notification = "2"
 tauri-plugin-single-instance = "2"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+ureq = "3.5.2"
+keyring = "4.2.0"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

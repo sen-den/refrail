@@ -24,6 +24,7 @@ use serde::Serialize;
 
 use crate::console::{Console, ConsoleEntry, EntryKind};
 use crate::git::{self, GitError, git};
+use crate::github::{CiSource, CiState};
 use crate::refs::{self, Identity};
 use crate::store::{FetchRecord, Snapshot, Store, Tips};
 use crate::unread::{self, Ancestry, Unread};
@@ -115,11 +116,19 @@ pub trait Sink: Send + Sync + 'static {
     fn schedule(&self, info: &ScheduleInfo);
 }
 
+/// A repo's branches as the CI rule last saw them: branch → (tip, its CI state).
+type CiSeen = HashMap<String, (String, Option<CiState>)>;
+
+/// Your branches whose CI is read per repo, at most.
+const MAX_CI_BRANCHES: usize = 30;
+
 pub struct Options {
     /// None: no background fetch.
     pub every: Option<Duration>,
     /// The first round waits this long after the repos are known, so the app starts quietly.
     pub first_after: Duration,
+    /// Where the CI of your branches' tips is read after each fetch (GitHub), if anywhere.
+    pub ci: Option<Arc<dyn CiSource>>,
 }
 
 /// The open repo's commits that were not there when it was last opened.
@@ -215,6 +224,8 @@ struct Shared {
     identities: Mutex<HashMap<String, Identity>>,
     ancestry: Ancestry,
     fetching: Mutex<HashSet<String>>,
+    /// Per repo, your branches' tips and their CI as last read: the CI rule compares with it.
+    ci_seen: Mutex<HashMap<String, CiSeen>>,
     info: Mutex<ScheduleInfo>,
     jobs: Sender<Job>,
     wake: Sender<Wake>,
@@ -360,6 +371,7 @@ impl Shared {
             identities: Mutex::new(HashMap::new()),
             ancestry: Ancestry::default(),
             fetching: Mutex::new(HashSet::new()),
+            ci_seen: Mutex::new(HashMap::new()),
             info: Mutex::new(info),
             jobs,
             wake,
@@ -650,6 +662,87 @@ impl Shared {
         }
     }
 
+    /// Origin branches that are yours: a local branch has their name or tracks them, or you
+    /// wrote their tip. Trunks are left out.
+    fn my_branches(&self, t: &Target) -> Result<Vec<(String, String)>, GitError> {
+        let me = self.identity(t)?;
+        let local = rules::local_branches(&t.path)?;
+        let text = git([
+            "for-each-ref",
+            "--format=%(refname:lstrip=3)%00%(objectname)%00%(authorname)%00%(authoremail:trim)",
+            "refs/remotes/origin/",
+        ])
+        .cwd(&t.path)
+        .text()?;
+        let mut mine = Vec::new();
+        for line in text.lines() {
+            let mut f = line.split('\0');
+            let (Some(name), Some(oid), Some(author), Some(email)) =
+                (f.next(), f.next(), f.next(), f.next())
+            else {
+                continue;
+            };
+            if name == "HEAD" || rules::TRUNKS.contains(&name) {
+                continue;
+            }
+            if local.contains(name) || rules::is_me(&me, author, email) {
+                mine.push((name.to_string(), oid.to_string()));
+            }
+        }
+        mine.truncate(MAX_CI_BRANCHES);
+        Ok(mine)
+    }
+
+    /// Reads the CI of your branches' tips and notifies about a tip whose CI failed since the
+    /// last read. What failed before refrail first looked does not notify.
+    fn watch_ci(&self, t: &Target) {
+        let Some(source) = &self.options.ci else {
+            return;
+        };
+        let mine = match self.my_branches(t) {
+            Ok(mine) => mine,
+            Err(e) => {
+                self.report(Some(&t.name), "Could not list your branches for CI", &e);
+                return;
+            }
+        };
+        let oids: Vec<String> = mine.iter().map(|(_, oid)| oid.clone()).collect();
+        // Not on GitHub, or GitHub cannot be asked: the rail and the status bar say so.
+        let Some(Ok(found)) = source.ci(&t.path, &oids, false) else {
+            return;
+        };
+        let mut lines = Vec::new();
+        {
+            let mut seen = lock(&self.ci_seen);
+            let first = !seen.contains_key(&t.id);
+            let repo = seen.entry(t.id.clone()).or_default();
+            for (branch, oid) in &mine {
+                let ci = found.get(oid).cloned().flatten();
+                let state = ci.as_ref().map(|c| c.state);
+                let before = repo.insert(branch.clone(), (oid.clone(), state));
+                let known = before == Some((oid.clone(), Some(CiState::Failure)));
+                if first || known || state != Some(CiState::Failure) {
+                    continue;
+                }
+                let failed = ci
+                    .as_ref()
+                    .map(|c| c.named(CiState::Failure))
+                    .unwrap_or_default();
+                lines.push(if failed.is_empty() {
+                    format!("CI failed on {branch}")
+                } else {
+                    format!("CI failed on {branch}: {}", failed.join(", "))
+                });
+            }
+        }
+        if !lines.is_empty() {
+            let body = notice_body(&lines);
+            self.sink.notify(&t.name, &body);
+            self.console
+                .push(ConsoleEntry::new(EntryKind::Notice, Some(&t.name), body));
+        }
+    }
+
     /// Fetches every repo; a background round skips those whose last fetch failed to sign in.
     fn round(&self, manual: bool) {
         let targets = lock(&self.targets).clone();
@@ -783,6 +876,9 @@ impl Shared {
             entry.text.push_str("  (background)");
         }
         self.console.push(entry);
+        if ok {
+            self.watch_ci(t);
+        }
         // The watcher reports the moved refs too; this covers a repo it could not watch.
         let _ = self.jobs.send(Job::Check(vec![t.id.clone()]));
         if ok {
@@ -808,6 +904,37 @@ mod tests {
     }
 
     struct Recorder(Arc<Mutex<Recorded>>);
+
+    /// CI that a test sets commit by commit.
+    #[derive(Default)]
+    struct Board(Mutex<HashMap<String, crate::github::Ci>>);
+
+    impl CiSource for Board {
+        fn ci(
+            &self,
+            _: &Path,
+            oids: &[String],
+            _: bool,
+        ) -> Option<Result<HashMap<String, Option<crate::github::Ci>>, String>> {
+            let board = lock(&self.0);
+            Some(Ok(oids
+                .iter()
+                .map(|o| (o.clone(), board.get(o).cloned()))
+                .collect()))
+        }
+    }
+
+    fn ci(state: CiState, name: &str) -> crate::github::Ci {
+        crate::github::Ci {
+            state,
+            checks: vec![crate::github::Check {
+                name: name.into(),
+                state,
+                url: None,
+            }],
+            total: 1,
+        }
+    }
 
     impl Sink for Recorder {
         fn status(&self, status: &RepoStatus, _: Totals) {
@@ -835,6 +962,10 @@ mod tests {
 
     impl Setup {
         fn new() -> Setup {
+            Setup::with_ci(None)
+        }
+
+        fn with_ci(ci: Option<Arc<dyn CiSource>>) -> Setup {
             let sb = Sandbox::new();
             let origin = sb.bare("origin.git");
             let url = origin.to_string_lossy().into_owned();
@@ -858,6 +989,7 @@ mod tests {
                 Options {
                     every: None,
                     first_after: Duration::ZERO,
+                    ci,
                 },
             );
             *lock(&shared.targets) = vec![target.clone()];
@@ -994,6 +1126,51 @@ mod tests {
         assert_eq!(
             notice_body(&lines),
             "line 1\nline 2\nline 3\nline 4\nand 2 more"
+        );
+    }
+
+    #[test]
+    fn notifies_when_ci_fails_on_your_branch_after_refrail_first_looked() {
+        let board = Arc::new(Board::default());
+        let s = Setup::with_ci(Some(Arc::clone(&board) as Arc<dyn CiSource>));
+        let push = |branch: &str, file: &str| {
+            git_ok(&s.team, &["checkout", "-q", "-B", branch, "dev"]);
+            let tip =
+                s.sb.commit_by(&s.team, file, &format!("feat: {file}"), OLGA);
+            git_ok(&s.team, &["push", "-q", "-f", "origin", branch]);
+            git_ok(&s.target.path, &["fetch", "-q", "origin"]);
+            tip
+        };
+        // "feature" is yours (you have it locally); "other" is Olga's alone.
+        let first = push("feature", "a.txt");
+        git_ok(
+            &s.target.path,
+            &["branch", "-q", "--track", "feature", "origin/feature"],
+        );
+        let other = push("other", "o.txt");
+        lock(&board.0).insert(first.clone(), ci(CiState::Failure, "tests"));
+        lock(&board.0).insert(other.clone(), ci(CiState::Failure, "tests"));
+        s.shared.watch_ci(&s.target);
+        assert!(
+            lock(&s.seen).notices.is_empty(),
+            "what failed before refrail looked"
+        );
+
+        let second = push("feature", "b.txt");
+        lock(&board.0).insert(second.clone(), ci(CiState::Pending, "tests"));
+        s.shared.watch_ci(&s.target);
+        assert!(lock(&s.seen).notices.is_empty(), "still running");
+
+        lock(&board.0).insert(second, ci(CiState::Failure, "tests"));
+        s.shared.watch_ci(&s.target);
+        s.shared.watch_ci(&s.target);
+        assert_eq!(
+            lock(&s.seen).notices,
+            vec![(
+                "mine".to_string(),
+                "CI failed on feature: tests".to_string()
+            )],
+            "once, and only for your branch"
         );
     }
 }

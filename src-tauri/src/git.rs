@@ -1,4 +1,4 @@
-//! The only place refrail spawns git.
+//! The only place refrail spawns git (and GitHub's `gh`, asked once for its token).
 //!
 //! Every call runs:
 //! - without prompts (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, stdin empty or fed
@@ -201,6 +201,8 @@ where
 
 /// A git invocation being built: `git(["log", "--all"]).cwd(repo).timeout(SLOW).stream()`.
 pub struct Git {
+    /// `git`, or `gh` for [`gh`].
+    program: &'static str,
     cwd: Option<PathBuf>,
     args: Vec<OsString>,
     envs: Vec<(OsString, OsString)>,
@@ -218,6 +220,7 @@ where
     S: AsRef<OsStr>,
 {
     Git {
+        program: "git",
         cwd: None,
         args: args
             .into_iter()
@@ -228,6 +231,22 @@ where
         input: None,
         network: false,
     }
+}
+
+/// Starts building `gh <args>` (GitHub's CLI) under the same rules as git: no window, no
+/// prompt (`GH_PROMPT_DISABLED`), stdin empty, a timeout and the local limiter. refrail asks it
+/// only for the token it already holds (`gh auth token`).
+pub fn gh<I, S>(args: I) -> Git
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut g = git(args)
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .env("NO_COLOR", "1");
+    g.program = "gh";
+    g
 }
 
 impl Git {
@@ -274,7 +293,7 @@ impl Git {
 
     /// The command line as the Console tab shows it.
     pub fn describe(&self) -> String {
-        let mut text = String::from("git");
+        let mut text = String::from(self.program);
         for arg in &self.args {
             text.push(' ');
             let arg = arg.to_string_lossy();
@@ -290,7 +309,7 @@ impl Git {
     }
 
     fn command(&self) -> Command {
-        let mut cmd = Command::new("git");
+        let mut cmd = Command::new(self.program);
         if let Some(dir) = &self.cwd {
             cmd.current_dir(dir);
         }

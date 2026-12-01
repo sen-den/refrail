@@ -4,8 +4,8 @@
 //! - someone else force-pushed such a branch.
 //!
 //! "Someone else" goes by the commits' authors and, for a force-push, by the new tip's
-//! committer, `.mailmap` applied, against [`Identity`]. CI failing on your branch comes with
-//! the GitHub integration.
+//! committer, `.mailmap` applied, against [`Identity`]. CI failing on your branch is watched
+//! by the schedule itself (`Shared::watch_ci`), with the same notion of "your branch".
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -29,7 +29,7 @@ struct Commit {
     committer_email: String,
 }
 
-fn is_me(me: &Identity, name: &str, email: &str) -> bool {
+pub(crate) fn is_me(me: &Identity, name: &str, email: &str) -> bool {
     me.names.iter().any(|n| n == name) || me.emails.iter().any(|e| e.eq_ignore_ascii_case(email))
 }
 
@@ -60,7 +60,7 @@ fn commits(repo: &Path, tip: &str, not: &[&str]) -> Result<Vec<Commit>, GitError
 }
 
 /// Local branches by name, and the origin branches local ones track.
-fn local_branches(repo: &Path) -> Result<HashSet<String>, GitError> {
+pub(crate) fn local_branches(repo: &Path) -> Result<HashSet<String>, GitError> {
     let text = git([
         "for-each-ref",
         "--format=%(refname:short)%00%(upstream)",
