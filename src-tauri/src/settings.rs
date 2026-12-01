@@ -1,4 +1,5 @@
-//! Settings. Hard-coded until a settings screen; a few environment variables override them.
+//! Settings. Mostly hard-coded; a few environment variables override them, and the root folders
+//! can be set in the app (kept in the store).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -14,9 +15,11 @@ pub const FETCH_EVERY: Duration = Duration::from_secs(10 * 60);
 pub const FIRST_FETCH_AFTER: Duration = Duration::from_secs(10);
 
 pub struct Settings {
-    /// Folders scanned for repos. `REFRAIL_ROOTS` (a PATH-style list) overrides the default:
-    /// `C:\dev` on Windows, `~/dev` elsewhere.
+    /// Folders scanned for repos: `REFRAIL_ROOTS` (a PATH-style list), else the default
+    /// (`C:\dev` on Windows, `~/dev` elsewhere). Folders saved in the app replace the default.
     pub roots: Vec<PathBuf>,
+    /// `REFRAIL_ROOTS` set the roots: the app cannot change them.
+    pub roots_from_env: bool,
     pub scan: ScanOptions,
     pub layout: LayoutOptions,
     /// How often every repo is fetched in the background; None turns it off.
@@ -28,8 +31,10 @@ pub struct Settings {
 
 impl Settings {
     pub fn load() -> Settings {
+        let env = roots_from_env();
         Settings {
-            roots: roots(),
+            roots_from_env: env.is_some(),
+            roots: env.unwrap_or_else(default_roots),
             scan: ScanOptions::default(),
             layout: LayoutOptions::default(),
             fetch_every: fetch_every(std::env::var("REFRAIL_FETCH_MINUTES").ok().as_deref()),
@@ -48,15 +53,16 @@ fn fetch_every(minutes: Option<&str>) -> Option<Duration> {
     }
 }
 
-fn roots() -> Vec<PathBuf> {
-    if let Some(list) = std::env::var_os("REFRAIL_ROOTS") {
-        let roots: Vec<PathBuf> = std::env::split_paths(&list)
-            .filter(|p| !p.as_os_str().is_empty())
-            .collect();
-        if !roots.is_empty() {
-            return roots;
-        }
-    }
+fn roots_from_env() -> Option<Vec<PathBuf>> {
+    let list = std::env::var_os("REFRAIL_ROOTS")?;
+    let roots: Vec<PathBuf> = std::env::split_paths(&list)
+        .filter(|p| !p.as_os_str().is_empty())
+        .collect();
+    (!roots.is_empty()).then_some(roots)
+}
+
+/// `C:\dev` on Windows, `~/dev` elsewhere.
+pub fn default_roots() -> Vec<PathBuf> {
     if cfg!(windows) {
         vec![PathBuf::from(r"C:\dev")]
     } else {

@@ -21,7 +21,7 @@ mod testutil;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use serde::Serialize;
@@ -46,6 +46,58 @@ use crate::stats::board::Board;
 use crate::store::Store;
 use crate::watch::RefWatcher;
 
+/// The folders scanned for repos and where they come from.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Roots {
+    roots: Vec<String>,
+    /// "env" (REFRAIL_ROOTS, which the app cannot change), "saved", or "default".
+    source: &'static str,
+    default: Vec<String>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The store keeps app-wide preferences under this repo key.
+const APP_PREFS: &str = "*";
+
+fn paths(list: &[PathBuf]) -> Vec<String> {
+    list.iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
+}
+
+fn initial_roots(settings: &Settings, store: &Store) -> Roots {
+    let default = paths(&settings::default_roots());
+    if settings.roots_from_env {
+        return Roots {
+            roots: paths(&settings.roots),
+            source: "env",
+            default,
+        };
+    }
+    let saved: Option<Vec<String>> = store
+        .prefs("roots")
+        .ok()
+        .and_then(|p| p.get(APP_PREFS).cloned())
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .filter(|r: &Vec<String>| !r.is_empty());
+    match saved {
+        Some(roots) => Roots {
+            roots,
+            source: "saved",
+            default,
+        },
+        None => Roots {
+            roots: default.clone(),
+            source: "default",
+            default,
+        },
+    }
+}
+
 /// Event sent to the UI with the ids of repos whose refs moved.
 const REPO_CHANGED: &str = "repo-changed";
 /// Event with one repo's unread count and fetch state.
@@ -63,6 +115,8 @@ const KEPT_GRAPHS: usize = 4;
 
 struct AppState {
     settings: Settings,
+    /// The folders scanned for repos (see `roots_info`).
+    roots: Mutex<Roots>,
     graphs: Mutex<GraphStore>,
     watcher: RefWatcher,
     schedule: Schedule,
@@ -192,7 +246,8 @@ async fn discover(app: AppHandle) -> Result<Discovery, String> {
     blocking(move || {
         let state = app.state::<AppState>();
         let started = Instant::now();
-        let repos = discovery::discover_quick(&state.settings.roots, &state.settings.scan);
+        let roots: Vec<PathBuf> = lock(&state.roots).roots.iter().map(PathBuf::from).collect();
+        let repos = discovery::discover_quick(&roots, &state.settings.scan);
         let watched: Vec<(String, PathBuf)> = repos
             .iter()
             .filter(|r| r.error.is_none())
@@ -211,12 +266,7 @@ async fn discover(app: AppHandle) -> Result<Discovery, String> {
                 .collect(),
         );
         Ok(Discovery {
-            roots: state
-                .settings
-                .roots
-                .iter()
-                .map(|r| r.to_string_lossy().into_owned())
-                .collect(),
+            roots: paths(&roots),
             repos,
             elapsed_ms: started.elapsed().as_millis() as u64,
             watch_errors,
@@ -230,7 +280,8 @@ async fn discover(app: AppHandle) -> Result<Discovery, String> {
 async fn refresh_repo(app: AppHandle, path: String) -> Result<Repo, String> {
     blocking(move || {
         let state = app.state::<AppState>();
-        discovery::discover_one(Path::new(&path), &state.settings.roots).map_err(|e| e.to_string())
+        let roots: Vec<PathBuf> = lock(&state.roots).roots.iter().map(PathBuf::from).collect();
+        discovery::discover_one(Path::new(&path), &roots).map_err(|e| e.to_string())
     })
     .await
 }
@@ -747,6 +798,49 @@ async fn claude_review(
     .await
 }
 
+/// The folders scanned for repos, and whether the app may change them.
+#[tauri::command]
+async fn roots_info(app: AppHandle) -> Roots {
+    lock(&app.state::<AppState>().roots).clone()
+}
+
+/// Sets the folders scanned for repos (each must be a folder) and keeps them in the store; an
+/// empty list goes back to the default. The UI scans again afterwards.
+#[tauri::command]
+async fn set_roots(app: AppHandle, roots: Vec<String>) -> Result<Roots, String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        if state.settings.roots_from_env {
+            return Err(
+                "REFRAIL_ROOTS sets the root folders; unset it to choose them here.".into(),
+            );
+        }
+        let roots: Vec<String> = roots
+            .into_iter()
+            .map(|r| r.trim().to_string())
+            .filter(|r| !r.is_empty())
+            .collect();
+        if let Some(missing) = roots.iter().find(|r| !Path::new(r).is_dir()) {
+            return Err(format!("{missing} is not a folder."));
+        }
+        let json = serde_json::to_string(&roots).map_err(|e| e.to_string())?;
+        state
+            .store
+            .save_pref(APP_PREFS, "roots", &json)
+            .map_err(|e| e.to_string())?;
+        let mut current = lock(&state.roots);
+        if roots.is_empty() {
+            current.roots = current.default.clone();
+            current.source = "default";
+        } else {
+            current.roots = roots;
+            current.source = "saved";
+        }
+        Ok(current.clone())
+    })
+    .await
+}
+
 /// Opens the store, falling back to one in memory (snapshots then last until quit).
 fn open_store(app: &AppHandle, settings: &Settings, console: &Console) -> Store {
     let dir = settings
@@ -780,6 +874,8 @@ pub fn run() {
             tray::show_window(app)
         }))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let handle = app.handle().clone();
@@ -790,6 +886,7 @@ pub fn run() {
             })));
             let store = Arc::new(open_store(&handle, &settings, &console));
             let github = Arc::new(Github::new(Arc::clone(&store)));
+            let roots = Mutex::new(initial_roots(&settings, &store));
             let schedule = Schedule::start(
                 Box::new(AppSink {
                     app: handle.clone(),
@@ -811,6 +908,7 @@ pub fn run() {
             tray::install(&handle, move |_| fetcher.fetch_now(None))?;
             app.manage(AppState {
                 settings,
+                roots,
                 graphs: Mutex::new(GraphStore::default()),
                 watcher,
                 schedule,
@@ -858,7 +956,9 @@ pub fn run() {
             claude_sign_in,
             claude_hand_off,
             claude_digest,
-            claude_review
+            claude_review,
+            roots_info,
+            set_roots
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

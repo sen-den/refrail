@@ -13,6 +13,8 @@ import StatsView from "./stats/StatsView";
 import GithubDialog from "./GithubDialog";
 import CatchUp from "./claude/CatchUp";
 import ClaudeDialog from "./claude/ClaudeDialog";
+import UpdateItem from "./Updater";
+import RootsDialog from "./RootsDialog";
 import { colorId, type BranchActions } from "./branches";
 import { fileName } from "./FileTree";
 import {
@@ -226,6 +228,7 @@ export default function App() {
   const [ghDialog, setGhDialog] = useState(false);
   const [claudeStatus, setClaudeStatus] = useState<ClaudeStatus | null>(null);
   const [claudeDialog, setClaudeDialog] = useState(false);
+  const [rootsDialog, setRootsDialog] = useState(false);
   const closeOp = useCallback(() => setOp(null), []);
 
   const putStatus = useCallback(
@@ -506,6 +509,7 @@ export default function App() {
         onRescan={scan}
         onFetch={fetchRepos}
         onMarkRead={markRead}
+        onRoots={() => setRootsDialog(true)}
       />
       <Splitter width={railWidth} onWidth={setRailWidth} />
 
@@ -623,11 +627,13 @@ export default function App() {
 
       {ghDialog && <GithubDialog status={ghStatus} onStatus={setGhStatus} onClose={() => setGhDialog(false)} />}
       {claudeDialog && <ClaudeDialog status={claudeStatus} onStatus={setClaudeStatus} onClose={() => setClaudeDialog(false)} />}
+      {rootsDialog && <RootsDialog onClose={() => setRootsDialog(false)} onSaved={scan} />}
 
       <footer className="statusbar">
         <GitStatus />
         <GithubItem status={ghStatus} repo={ghRepo} onOpen={() => setGhDialog(true)} />
         <ClaudeItem status={claudeStatus} onOpen={() => setClaudeDialog(true)} />
+        <UpdateItem />
         <FetchStatus info={schedule} statuses={statuses} />
         {discovery && (
           <span className="status-item" title={discovery.roots.join("\n")}>

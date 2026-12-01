@@ -2473,3 +2473,32 @@ textarea {
   color: var(--link);
   cursor: pointer;
 }
+
+/* Phase 9: the root folders and the update item. */
+.roots-text {
+  width: 100%;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 6px 8px;
+  font-family: var(--mono);
+  font-size: 12px;
+  resize: vertical;
+}
+
+.roots-text:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.rail .link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--link);
+  cursor: pointer;
+}
+
+.status-button.update-ready {
+  color: var(--link);
+}

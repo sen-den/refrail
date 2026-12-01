@@ -31,6 +31,8 @@ type Props = {
   /** Fetch these repos now, or all of them with null. */
   onFetch: (ids: string[] | null) => void;
   onMarkRead: (repo: Repo) => void;
+  /** Choose the folders scanned for repos. */
+  onRoots: () => void;
 };
 
 /** The command a fetch runs, shown before it runs. */
@@ -128,7 +130,7 @@ function fetchLine(status: RepoStatus | undefined): string | null {
   return null;
 }
 
-export default function RepoRail({ repos, error, selectedId, statuses, onSelect, onRescan, onFetch, onMarkRead }: Props) {
+export default function RepoRail({ repos, error, selectedId, statuses, onSelect, onRescan, onFetch, onMarkRead, onRoots }: Props) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [pins, setPins] = useState<string[]>(loadPins);
   const pin = (id: string, on: boolean) => {
@@ -191,11 +193,21 @@ export default function RepoRail({ repos, error, selectedId, statuses, onSelect,
           <button className="icon-button" title="Scan the root folders again" onClick={onRescan}>
             ⟳
           </button>
+          <button className="icon-button" title="Choose the root folders refrail scans for repositories" onClick={onRoots}>
+            ⚙
+          </button>
         </span>
       </header>
       {error && <p className="placeholder warn">{error}</p>}
       {!repos && !error && <p className="placeholder">Scanning…</p>}
-      {repos && repos.length === 0 && <p className="placeholder">No repositories under the root folders.</p>}
+      {repos && repos.length === 0 && (
+        <p className="placeholder">
+          No repositories under the root folders.{" "}
+          <button className="link" onClick={onRoots}>
+            Choose folders…
+          </button>
+        </p>
+      )}
       {repos && (
         <ul className="repo-list">
           {ordered!.map((repo, index) => {
