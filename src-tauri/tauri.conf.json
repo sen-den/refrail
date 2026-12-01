@@ -39,7 +39,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "REPLACED_BY_THE_PUBLIC_KEY",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEY3QTFCQTREOTUyNDNCQzEKUldUQk95U1ZUYnFoOStvOHVyMXpIOWlHMDNVUzdzMWJCc29Ud3Q3eGcrR2NKR2pNa2xCQ3BVT3kK",
       "endpoints": [
         "https://github.com/sen-den/refrail/releases/latest/download/latest.json"
       ],
