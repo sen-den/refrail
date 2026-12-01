@@ -13,6 +13,7 @@ import StatsView from "./stats/StatsView";
 import GithubDialog from "./GithubDialog";
 import CatchUp from "./claude/CatchUp";
 import ClaudeDialog from "./claude/ClaudeDialog";
+import { colorId, type BranchActions } from "./branches";
 import { fileName } from "./FileTree";
 import {
   NO_FILTER,
@@ -34,6 +35,18 @@ import {
 } from "./types";
 
 const TABS = ["Log", "Stats", "Console"] as const;
+const TREE_FOLDED = "refrail.branches.folded";
+/** Branches hidden from a repo's log ("Hide branch"), per repo. */
+const hiddenKey = (repoId: string) => `refrail.hidden.${repoId}`;
+
+function loadHidden(repoId: string): string[] {
+  try {
+    const saved = JSON.parse(localStorage.getItem(hiddenKey(repoId)) ?? "[]");
+    return Array.isArray(saved) ? saved.filter((h) => typeof h === "string") : [];
+  } catch {
+    return [];
+  }
+}
 /** "Log", "Stats", "Console", or a Diff tab as `diff:<id>`. */
 type Tab = (typeof TABS)[number] | `diff:${number}`;
 /** Diff tabs kept open at most; opening another closes the oldest. */
@@ -181,7 +194,10 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(() => localStorage.getItem(LAST_REPO));
   // Bumped when the selected repo's refs move, so the log and the branch tree reload.
   const [version, setVersion] = useState(0);
-  const [filter, setFilter] = useState<LogFilter>(NO_FILTER);
+  const [filter, setFilter] = useState<LogFilter>(() => {
+    const last = localStorage.getItem(LAST_REPO);
+    return last ? { ...NO_FILTER, hidden: loadHidden(last) } : NO_FILTER;
+  });
   const [refs, setRefs] = useState<Refs | null>(null);
   const [refsError, setRefsError] = useState<string | null>(null);
   const [me, setMe] = useState<Identity | null>(null);
@@ -189,6 +205,14 @@ export default function App() {
   const [selection, setSelection] = useState<string[]>([]);
   const [railWidth, setRailWidth] = useWidth("rail", 210);
   const [treeWidth, setTreeWidth] = useWidth("branches", 160);
+  // The branch panel starts folded into a strip: commits come first, branches on request.
+  const [treeFolded, setTreeFolded] = useState(() => localStorage.getItem(TREE_FOLDED) !== "0");
+  const foldTree = (folded: boolean) => {
+    localStorage.setItem(TREE_FOLDED, folded ? "1" : "0");
+    setTreeFolded(folded);
+  };
+  /** A branch highlighted in the graph: from the tree or a ref label's menu. */
+  const [highlight, setHighlight] = useState<{ full: string; name: string; color: number } | null>(null);
   const [detailsWidth, setDetailsWidth] = useWidth("details", 360);
   const [statuses, setStatuses] = useState<Map<string, RepoStatus>>(new Map());
   const [schedule, setSchedule] = useState<ScheduleInfo | null>(null);
@@ -378,7 +402,8 @@ export default function App() {
     localStorage.setItem(LAST_REPO, repo.id);
     setSelectedId(repo.id);
     setOp(null);
-    setFilter(NO_FILTER);
+    setFilter({ ...NO_FILTER, hidden: loadHidden(repo.id) });
+    setHighlight(null);
     setRefs(null);
     setSelection([]);
     setJump(null);
@@ -438,13 +463,38 @@ export default function App() {
     setJump((j) => ({ oid, name, seq: (j?.seq ?? 0) + 1 }));
   }, []);
 
+  // Hidden branches are kept per repo.
+  const hiddenJson = JSON.stringify(filter.hidden);
+  useEffect(() => {
+    if (selectedId) localStorage.setItem(hiddenKey(selectedId), hiddenJson);
+  }, [selectedId, hiddenJson]);
+
+  const branchActions: BranchActions = {
+    compareBase: compareBase?.name ?? null,
+    onJump,
+    onFilterBranch: (full) => setFilter((f) => ({ ...f, branches: [full] })),
+    onCompare,
+    onOperation: setOp,
+    // Clicking the highlighted branch again clears it; another shows its tip too.
+    onHighlight: (ref) => {
+      if (highlight?.full === ref.full) {
+        setHighlight(null);
+        return;
+      }
+      setHighlight({ full: ref.full, name: ref.name, color: colorId(ref.name, ref.kind) });
+      onJump(ref.oid, ref.name);
+    },
+    onHide: (fulls) => setFilter((f) => ({ ...f, hidden: [...new Set([...f.hidden, ...fulls])] })),
+  };
+  const treeColumn = treeFolded ? 22 : treeWidth;
+
   return (
     <div
       className="app"
       style={{
         gridTemplateColumns: wide
-          ? `${railWidth}px 4px ${treeWidth}px 4px 1fr`
-          : `${railWidth}px 4px ${treeWidth}px 4px 1fr 4px ${detailsWidth}px`,
+          ? `${railWidth}px 4px ${treeColumn}px 4px 1fr`
+          : `${railWidth}px 4px ${treeColumn}px 4px 1fr 4px ${detailsWidth}px`,
       }}
     >
       <RepoRail
@@ -459,22 +509,27 @@ export default function App() {
       />
       <Splitter width={railWidth} onWidth={setRailWidth} />
 
-      {selected && !selected.error ? (
+      {treeFolded ? (
+        <aside className="pane branches-strip">
+          <button className="strip-button" title="Show the branches (right-clicking a ref label in the log gives the same menu)" onClick={() => foldTree(false)}>
+            Branches
+          </button>
+        </aside>
+      ) : selected && !selected.error ? (
         <BranchTree
+          {...branchActions}
           repo={selected}
           refs={refs}
+          me={me}
           error={refsError}
           filtered={filter.branches}
-          onJump={onJump}
-          onFilterBranch={(full) => setFilter((f) => ({ ...f, branches: [full] }))}
-          compareBase={compareBase?.name ?? null}
-          onCompare={onCompare}
-          onOperation={setOp}
+          highlighted={highlight?.full ?? null}
+          onFold={() => foldTree(true)}
         />
       ) : (
         <section className="pane branches" />
       )}
-      <Splitter width={treeWidth} onWidth={setTreeWidth} />
+      {treeFolded ? <div className="splitter" /> : <Splitter width={treeWidth} onWidth={setTreeWidth} />}
 
       <main className="pane center">
         <nav className="tabs">
@@ -509,6 +564,9 @@ export default function App() {
               onSelect={setSelection}
               onOperation={setOp}
               github={github}
+              highlight={highlight && { color: highlight.color, name: highlight.name }}
+              onClearHighlight={() => setHighlight(null)}
+              actions={branchActions}
             />
           </div>
         ) : (
@@ -550,6 +608,8 @@ export default function App() {
       {wide ? null : selected && !selected.error ? (
         <Details
           repo={selected}
+          refs={refs}
+          me={me}
           oids={selection}
           onOpenDiff={(file, label) => openDiff({ kind: "commits", oids: selection }, file, label)}
         />

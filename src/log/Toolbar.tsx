@@ -2,7 +2,8 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import Dropdown from "./Dropdown";
 import { isoDate } from "../format";
-import type { Author, GraphSummary, Identity, LogFilter, Refs, Repo } from "../types";
+import type { Author, GraphSummary, Identity, LogFilter, OpRequest, Refs, Repo } from "../types";
+import { laneColor } from "../branches";
 
 // The JetBrains log toolbar: a text-or-hash search with regex (.*) and case (Cc) toggles, then
 // Branch, User, Date and Paths filters, and the view toggles on the right.
@@ -18,9 +19,21 @@ type Props = {
   showLongEdges: boolean;
   onShowLongEdges: (show: boolean) => void;
   onRefresh: () => void;
+  /** Sync and Clean up (moved here from the branch panel). */
+  onOperation: (request: OpRequest) => void;
+  compareBase: string | null;
+  /** The branch highlighted in the graph, if any. */
+  highlight: { color: number; name: string } | null;
+  onClearHighlight: () => void;
 };
 
 const SEARCH_DELAY = 400;
+
+/** Branches among hidden refs: a local branch and its origin copy count once. */
+function hiddenBranches(hidden: string[]): string {
+  const names = new Set(hidden.map((h) => h.replace(/^refs\/(heads|tags)\//, "").replace(/^refs\/remotes\/[^/]+\//, "")));
+  return names.size === 1 ? "1 branch" : `${names.size} branches`;
+}
 
 // Memoized: the log re-renders while it scrolls, the toolbar has no reason to.
 export default memo(function Toolbar(props: Props) {
@@ -32,7 +45,41 @@ export default memo(function Toolbar(props: Props) {
       <UserFilter {...props} />
       <DateFilter filter={filter} onFilter={onFilter} />
       <PathFilter filter={filter} onFilter={onFilter} />
+      {props.highlight && (
+        <button className="chip" title="Highlighted in the graph: click or press Esc to clear" onClick={props.onClearHighlight}>
+          <span className="chip-dot" style={{ background: laneColor(props.highlight.color) }} />
+          {props.highlight.name} ×
+        </button>
+      )}
+      {filter.hidden.length > 0 && (
+        <button
+          className="chip"
+          title={`Hidden from the log:\n${filter.hidden.map((h) => h.replace(/^refs\/(heads|remotes|tags)\//, "")).join("\n")}\n\nClick to show them again`}
+          onClick={() => onFilter({ ...filter, hidden: [] })}
+        >
+          {hiddenBranches(filter.hidden)} hidden ×
+        </button>
+      )}
+      {filter.collapseRuns.length > 0 && (
+        <button className="chip" title="Branches collapsed into dotted edges: click to expand them all" onClick={() => onFilter({ ...filter, collapseRuns: [] })}>
+          {filter.collapseRuns.length} collapsed ×
+        </button>
+      )}
       <span className="toolbar-gap" />
+      <button
+        className="tool-icon"
+        title="Sync local branches: fast-forward each one that is only behind its origin branch (git fetch origin b:b), skipping checked-out ones…"
+        onClick={() => props.onOperation({ kind: "sync" })}
+      >
+        ⇅
+      </button>
+      <button
+        className="tool-icon"
+        title={`Clean up branches merged into ${props.compareBase ?? "the trunk"}, here and on origin, from a list you confirm…`}
+        onClick={() => props.onOperation({ kind: "cleanup", selected: null })}
+      >
+        ✂
+      </button>
       <span className="log-count">
         {props.loading ? "loading…" : summary ? `${summary.rows.toLocaleString()} ${summary.rows === 1 ? "commit" : "commits"}` : ""}
       </span>

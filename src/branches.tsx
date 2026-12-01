@@ -1,0 +1,204 @@
+import { useEffect } from "react";
+import type { BranchRef, Identity, OpRequest, RefKind } from "./types";
+
+// What every branch list shares: the colors (the graph's lanes, the tree's dots, the ref
+// labels), one order, the favorites, and the branch menu (the tree's and the ref labels').
+
+/** Branches that are the trunk: never finalized, rebased or deleted from refrail. */
+export const TRUNKS = ["dev", "main", "master"];
+
+// ---------------------------------------------------------------------------------------------
+// Colors
+
+/** Java's `String.hashCode`, as the JetBrains log hashes branch names. */
+export function javaHash(text: string): number {
+  let h = 0;
+  for (let i = 0; i < text.length; i++) h = (Math.imul(h, 31) + text.charCodeAt(i)) | 0;
+  return h;
+}
+
+/**
+ * The color id Rust gives a branch's lane (graph::layout::branch_color): 13 × the Java hash of
+ * its name, a remote branch named without its remote so it shares its local branch's color.
+ */
+export function colorId(name: string, kind: RefKind): number {
+  const short = kind === "remote" ? name.slice(name.indexOf("/") + 1) : name;
+  return Math.imul(javaHash(short), 13) | 0;
+}
+
+/** The trunks keep fixed colors: dev on the olive of the JetBrains reference. */
+const FIXED = new Map<number, string>([
+  [colorId("dev", "local"), "#a3a84a"],
+  [colorId("main", "local"), "#5b8ad6"],
+  [colorId("master", "local"), "#5b8ad6"],
+]);
+
+/**
+ * A lane's color: a hue from a hash of its color id, as django-model2puml colors its apps, at
+ * one lightness and chroma that read on the dark theme. Any id (a branch's, or a side
+ * fragment's small layout index) lands on a well-spread hue.
+ */
+export function laneColor(id: number): string {
+  const fixed = FIXED.get(id);
+  if (fixed) return fixed;
+  const hue = ((Math.imul(id, 0x9e3779b1) >>> 0) / 0x1_0000_0000) * 360;
+  return `oklch(0.72 0.12 ${hue.toFixed(1)})`;
+}
+
+export function refColor(name: string, kind: RefKind): string {
+  return laneColor(colorId(name, kind));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Favorites (per repo, in the webview's storage)
+
+export type Favorites = { add: string[]; remove: string[] };
+
+/** Branches starred until the user says otherwise, as JetBrains stars the trunk. */
+const DEFAULT_FAVORITES = ["refs/heads/master", "refs/heads/main", "refs/heads/dev"].flatMap((r) => [
+  r,
+  r.replace("refs/heads/", "refs/remotes/origin/"),
+]);
+
+const favoritesKey = (repoId: string) => `refrail.favorites.${repoId}`;
+
+export function loadFavorites(repoId: string): Favorites {
+  try {
+    const saved = JSON.parse(localStorage.getItem(favoritesKey(repoId)) ?? "");
+    return { add: saved.add ?? [], remove: saved.remove ?? [] };
+  } catch {
+    return { add: [], remove: [] };
+  }
+}
+
+export function isFavorite(f: Favorites, full: string): boolean {
+  return f.add.includes(full) || (DEFAULT_FAVORITES.includes(full) && !f.remove.includes(full));
+}
+
+/** The favorites with `full` starred or not, saved. */
+export function setFavorite(repoId: string, f: Favorites, full: string, on: boolean): Favorites {
+  const next = { add: f.add.filter((x) => x !== full), remove: f.remove.filter((x) => x !== full) };
+  if (on && !DEFAULT_FAVORITES.includes(full)) next.add.push(full);
+  if (!on && DEFAULT_FAVORITES.includes(full)) next.remove.push(full);
+  localStorage.setItem(favoritesKey(repoId), JSON.stringify(next));
+  return next;
+}
+
+// ---------------------------------------------------------------------------------------------
+// One order for every branch list
+
+const TRUNK_ORDER = ["master", "main", "dev"];
+
+/**
+ * master, main, dev (each local before its origin copy), then favorites, then your own
+ * branches (you wrote the tip), then the rest, newest first; ties by name.
+ */
+export function compareBranches(a: BranchRef, b: BranchRef, favorites: Favorites, me: Identity | null): number {
+  const trunk = (r: BranchRef) => {
+    const short = r.kind === "remote" ? r.name.slice(r.name.indexOf("/") + 1) : r.name;
+    const i = TRUNK_ORDER.indexOf(short);
+    return i < 0 || r.kind === "tag" ? 99 : i * 2 + (r.kind === "remote" ? 1 : 0);
+  };
+  const mine = (r: BranchRef) => !!me && !!r.authorEmail && me.emails.includes(r.authorEmail);
+  return (
+    trunk(a) - trunk(b) ||
+    Number(isFavorite(favorites, b.full)) - Number(isFavorite(favorites, a.full)) ||
+    Number(mine(b)) - Number(mine(a)) ||
+    b.date - a.date ||
+    a.name.localeCompare(b.name)
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// The branch menu
+
+/** The operations a branch offers, as [label, request, title]. */
+export function operationsFor(ref: BranchRef, base: string): [string, OpRequest, string][] {
+  const out: [string, OpRequest, string][] = [];
+  const short = (name: string) => name.slice(name.indexOf("/") + 1);
+  if (ref.kind === "remote" && ref.name.startsWith("origin/")) {
+    const branch = short(ref.name);
+    if (branch === "HEAD" || TRUNKS.includes(branch)) return out;
+    out.push([`Finalize ${ref.name} into ${base}…`, { kind: "finalize", branch }, `Fast-forward ${base} on origin to this branch (review finalize)`]);
+    out.push([`Delete ${ref.name}…`, { kind: "delete", refs: [ref.full] }, "Delete the branch on origin"]);
+  } else if (ref.kind === "local") {
+    if (TRUNKS.includes(ref.name)) return out;
+    out.push([`Rebase ${ref.name} onto ${base}…`, { kind: "rebase", branch: ref.name }, "git replay its own commits onto the trunk, without a checkout, and push with a lease"]);
+    if (ref.upstream?.startsWith("origin/") && !TRUNKS.includes(short(ref.upstream))) {
+      out.push([`Finalize ${ref.upstream} into ${base}…`, { kind: "finalize", branch: short(ref.upstream) }, `Fast-forward ${base} on origin to ${ref.upstream}`]);
+    }
+    out.push([`Delete ${ref.name}…`, { kind: "delete", refs: [ref.full] }, "Delete the local branch"]);
+  } else if (ref.kind === "tag") {
+    out.push([`Delete tag ${ref.name}…`, { kind: "delete", refs: [ref.full] }, "Delete the tag here (not on origin)"]);
+  }
+  return out;
+}
+
+export type BranchActions = {
+  /** The branch others are compared with ("origin/dev"), if the repo has one. */
+  compareBase: string | null;
+  onJump: (oid: string, name: string) => void;
+  onFilterBranch: (full: string) => void;
+  onCompare: (ref: BranchRef) => void;
+  onOperation: (request: OpRequest) => void;
+  /** Highlight a branch's commits in the graph. */
+  onHighlight: (ref: BranchRef) => void;
+  /** Leave these refs out of the log. */
+  onHide: (fulls: string[]) => void;
+};
+
+/**
+ * The branch menu, for one branch or for a ref label's group ("origin & dev"): the first ref
+ * is the one shown, compared and highlighted; every ref's operations are listed.
+ */
+export function BranchMenu({ x, y, refs, onClose, ...a }: BranchActions & { x: number; y: number; refs: BranchRef[]; onClose: () => void }) {
+  useEffect(() => {
+    const escape = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    document.addEventListener("mousedown", onClose);
+    document.addEventListener("keydown", escape);
+    window.addEventListener("blur", onClose);
+    return () => {
+      document.removeEventListener("mousedown", onClose);
+      document.removeEventListener("keydown", escape);
+      window.removeEventListener("blur", onClose);
+    };
+  }, [onClose]);
+  const ref = refs[0];
+  if (!ref) return null;
+  const base = a.compareBase ?? "origin/dev";
+  const ops = refs.flatMap((r) => operationsFor(r, base));
+  const names = refs.map((r) => r.name).join(" and ");
+  const item = (label: string, run: () => void, title?: string, disabled = false) => (
+    <button
+      key={label}
+      className="menu-item"
+      title={title}
+      disabled={disabled}
+      onClick={() => {
+        run();
+        onClose();
+      }}
+    >
+      {label}
+    </button>
+  );
+  return (
+    <div className="context-menu" style={{ left: x, top: y }} onMouseDown={(e) => e.stopPropagation()}>
+      {item(`Highlight ${ref.name}`, () => a.onHighlight(ref), "Brighten its commits in the graph and dim the rest; Esc clears it")}
+      {item("Show in the log", () => a.onJump(ref.oid, ref.name))}
+      {item(`Show only ${ref.name}`, () => a.onFilterBranch(ref.full), "Filter the log to this branch")}
+      {item(`Hide ${names}`, () => a.onHide(refs.map((r) => r.full)), "Leave it out of the log until you show it again from the toolbar")}
+      {item(
+        `Compare with ${base}`,
+        () => a.onCompare(ref),
+        a.compareBase ? `The changes on ${ref.name} since it left ${base} (git diff ${base}...${ref.name})` : "The repo has no origin/dev, origin/main or origin/master",
+        !a.compareBase || a.compareBase === ref.name,
+      )}
+      {item("New branch here…", () => a.onOperation({ kind: "create", tag: false, name: "", at: ref.oid, push: false }), "Create a branch or a tag at this commit")}
+      {ops.length > 0 && <div className="menu-separator" />}
+      {ops.map(([label, request, title]) =>
+        item(label, () => a.onOperation(request), title, !a.compareBase && (request.kind === "finalize" || request.kind === "rebase")),
+      )}
+    </div>
+  );
+}

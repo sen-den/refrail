@@ -2,6 +2,7 @@
 // (PaintParameters / SimpleGraphCellPainter / HeadNodePainter, scaled from 22 px rows to ours).
 
 import type { Arrow, GraphRow } from "../types";
+import { laneColor } from "../branches";
 
 export const ROW_H = 20;
 /** JetBrains: 16 px per lane at 22 px rows. */
@@ -19,28 +20,14 @@ const ARROW_ARM = 0.3 * ROW_H;
 const ARROW_COS = Math.sqrt(0.7);
 const ARROW_SIN = Math.sqrt(0.3);
 
-// Lane colors for the dark theme. Branch colors are ids (13 * the name's Java hashCode, as in
-// JetBrains), mapped to this list; the order puts dev on the olive and the next ones on hues
-// that stay apart.
-export const PALETTE = [
-  "#5b8ad6", // blue
-  "#a3a84a", // olive (dev)
-  "#c98257", // amber
-  "#4ea79a", // teal
-  "#a77fd6", // violet
-  "#d0708c", // rose
-  "#68ab6c", // green
-  "#c9a53f", // gold
-  "#7189cf", // indigo
-  "#bd6b5f", // brick
-  "#4aa2c4", // cyan
-  "#5f86c7", // steel blue
-];
-
+/** A lane's color from its id: see branches.ts (a hue per branch, fixed colors for the trunks). */
 export function paint(color: number): string {
-  const n = PALETTE.length;
-  return PALETTE[((color % n) + n) % n];
+  return laneColor(color);
 }
+
+/** How dim the lanes of other branches get while one is highlighted. */
+const DIMMED = 0.22;
+const HIGHLIGHT_W = 2.6;
 
 export const laneX = (lane: number) => GRAPH_PAD + lane * LANE + LANE / 2;
 
@@ -49,6 +36,36 @@ export function graphWidth(row: GraphRow): number {
   let lanes = row.width;
   for (const l of row.lines) lanes = Math.max(lanes, Math.ceil((l.from + l.to) / 2) + 1);
   return GRAPH_PAD + lanes * LANE + GRAPH_GAP;
+}
+
+/** Distance from a point to the segment (x1, y1)–(x2, y2). */
+function toSegment(x: number, y: number, x1: number, y1: number, x2: number, y2: number): number {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const t = dx || dy ? Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy))) : 0;
+  return Math.hypot(x - (x1 + t * dx), y - (y1 + t * dy));
+}
+
+/**
+ * The branch under a point of the row's graph (x from the row's left edge, y from its top): the
+ * color id of the nearest dot, edge or arrow within a few pixels, and whether it is an edge
+ * (a click on an edge collapses its branch; a click on a dot selects the commit).
+ */
+export function colorAt(row: GraphRow, x: number, y: number): { color: number; edge: boolean } | null {
+  let best: { color: number; edge: boolean; d: number } | null = null;
+  const consider = (color: number, edge: boolean, d: number) => {
+    if (d <= 4.5 && (!best || d < best.d)) best = { color, edge, d };
+  };
+  const mid = ROW_H / 2;
+  consider(row.color, false, Math.hypot(x - laneX(row.lane), y - mid) - RADIUS + 1.5);
+  for (const l of row.lines) {
+    consider(l.color, true, toSegment(x, y, laneX(l.from), mid, (laneX(l.from) + laneX(l.to)) / 2, l.up ? 0 : ROW_H));
+  }
+  for (const a of row.arrows) {
+    consider(a.color, true, toSegment(x, y, laneX(a.lane), mid, laneX(a.lane), a.up ? 0 : ROW_H));
+  }
+  const found = best as { color: number; edge: boolean; d: number } | null;
+  return found && { color: found.color, edge: found.edge };
 }
 
 /** The arrow under a point of the row (x from the row's left edge, y from its top). */
@@ -70,15 +87,23 @@ export function paintGraph(
   rows: (GraphRow | undefined)[],
   top: number,
   background: RowBackground,
+  /** A branch's color id to brighten while the others dim, or null. */
+  highlight: number | null = null,
 ) {
   g.lineCap = "round";
   g.lineJoin = "round";
   g.lineWidth = LINE_W;
+  // Each mark: dimmed when another branch is highlighted, thicker when its own is.
+  const mark = (color: number) => {
+    g.globalAlpha = highlight === null || color === highlight ? 1 : DIMMED;
+    g.lineWidth = highlight !== null && color === highlight ? HIGHLIGHT_W : LINE_W;
+  };
   rows.forEach((row, i) => {
     if (!row) return;
     const y0 = top + i * ROW_H;
     const mid = y0 + ROW_H / 2;
     for (const l of row.lines) {
+      mark(l.color);
       g.strokeStyle = paint(l.color);
       g.setLineDash(l.dotted ? [2, 4] : []);
       g.beginPath();
@@ -92,6 +117,7 @@ export function paintGraph(
       const dir = a.up ? -1 : 1;
       const end = a.up ? y0 + 1 : y0 + ROW_H - 1;
       const tip = mid + dir * (ROW_H / 2 - 3);
+      mark(a.color);
       g.strokeStyle = paint(a.color);
       g.beginPath();
       g.moveTo(x, mid);
@@ -104,6 +130,7 @@ export function paintGraph(
       g.stroke();
     }
     const x = laneX(row.lane);
+    mark(row.color);
     const color = paint(row.color);
     if (row.isHead) {
       // The current commit: a filled circle, a ring of the row's background, a dot.
@@ -114,6 +141,8 @@ export function paintGraph(
       circle(g, x, mid, RADIUS, color);
     }
   });
+  g.globalAlpha = 1;
+  g.lineWidth = LINE_W;
 }
 
 function circle(g: CanvasRenderingContext2D, x: number, y: number, r: number, fill: string) {

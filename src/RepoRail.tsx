@@ -1,6 +1,25 @@
 import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { clock, logDate } from "./format";
-import type { Repo, RepoStatus, Unread, Worktree } from "./types";
+import type { Notify, Repo, RepoStatus, Unread, Worktree } from "./types";
+
+/** Pinned repos, in the order they were pinned (the webview's storage). */
+const PINS = "refrail.pinned";
+
+function loadPins(): string[] {
+  try {
+    const saved = JSON.parse(localStorage.getItem(PINS) ?? "[]");
+    return Array.isArray(saved) ? saved : [];
+  } catch {
+    return [];
+  }
+}
+
+const NOTIFY: { level: Notify; label: string; title: string }[] = [
+  { level: "rules", label: "Notify: by the rules", title: "The trunk moved by someone else, pushes to your branches, force-pushes, CI failing on your branch" },
+  { level: "everything", label: "Notify: about everything", title: "The rules, and a line for every fetch that brought anything new" },
+  { level: "off", label: "Notify: off", title: "No notifications from this repo; the badge still counts" },
+];
 
 type Props = {
   repos: Repo[] | null;
@@ -111,6 +130,17 @@ function fetchLine(status: RepoStatus | undefined): string | null {
 
 export default function RepoRail({ repos, error, selectedId, statuses, onSelect, onRescan, onFetch, onMarkRead }: Props) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const [pins, setPins] = useState<string[]>(loadPins);
+  const pin = (id: string, on: boolean) => {
+    const next = on ? [...pins.filter((p) => p !== id), id] : pins.filter((p) => p !== id);
+    localStorage.setItem(PINS, JSON.stringify(next));
+    setPins(next);
+  };
+  // Pinned repos first, in pin order; then the rest as scanned.
+  const ordered = repos && [
+    ...pins.map((id) => repos.find((r) => r.id === id)).filter((r): r is Repo => !!r),
+    ...repos.filter((r) => !pins.includes(r.id)),
+  ];
   const [menu, setMenu] = useState<{ x: number; y: number; repo: Repo } | null>(null);
   // Re-render once a minute so "5 min ago" stays true.
   const [, setMinute] = useState(0);
@@ -168,13 +198,18 @@ export default function RepoRail({ repos, error, selectedId, statuses, onSelect,
       {repos && repos.length === 0 && <p className="placeholder">No repositories under the root folders.</p>}
       {repos && (
         <ul className="repo-list">
-          {repos.map((repo) => {
+          {ordered!.map((repo, index) => {
+            const pinned = pins.includes(repo.id);
+            const lastPinned = pinned && !pins.slice(pins.indexOf(repo.id) + 1).some((id) => ordered!.some((r) => r.id === id));
             const main = repo.worktrees.find((w) => w.main);
             const linked = repo.worktrees.filter((w) => !w.main);
             const open = !collapsed.has(repo.id);
             const status = statuses.get(repo.id);
             return (
-              <li key={repo.id} className={repo.submoduleOf ? "submodule" : undefined}>
+              <li
+                key={repo.id}
+                className={[repo.submoduleOf && "submodule", pinned && "pinned", lastPinned && index < ordered!.length - 1 && "last-pinned"].filter(Boolean).join(" ") || undefined}
+              >
                 <div
                   className={repo.id === selectedId ? "repo-row selected" : "repo-row"}
                   title={repo.error ?? [repo.path, fetchLine(status)].filter(Boolean).join("\n")}
@@ -197,6 +232,11 @@ export default function RepoRail({ repos, error, selectedId, statuses, onSelect,
                     {repo.submoduleOf && <span className="marker">sub</span>}
                     {repo.name}
                   </span>
+                  {status?.notify === "off" && (
+                    <span className="notify-mark" title="Notifications are off for this repo">
+                      🔕
+                    </span>
+                  )}
                   <UnreadBadge status={status} />
                   <FetchMark status={status} />
                   {repo.error ? (
@@ -255,6 +295,31 @@ export default function RepoRail({ repos, error, selectedId, statuses, onSelect,
           >
             Mark as read
           </button>
+          <div className="menu-separator" />
+          <button
+            className="menu-item"
+            onClick={() => {
+              pin(menu.repo.id, !pins.includes(menu.repo.id));
+              setMenu(null);
+            }}
+          >
+            {pins.includes(menu.repo.id) ? "Unpin" : "Pin to top"}
+          </button>
+          <div className="menu-separator" />
+          {NOTIFY.map((n) => (
+            <button
+              key={n.level}
+              className="menu-item"
+              title={n.title}
+              onClick={() => {
+                invoke("set_notify", { id: menu.repo.id, level: n.level }).catch(() => {});
+                setMenu(null);
+              }}
+            >
+              <span className="menu-check">{(menuStatus?.notify ?? "rules") === n.level ? "✓" : ""}</span>
+              {n.label}
+            </button>
+          ))}
         </div>
       )}
     </aside>

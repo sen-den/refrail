@@ -1,9 +1,12 @@
+import type React from "react";
+import { refColor } from "../branches";
 import type { RefKind, RefLabel } from "../types";
 
 // Ref labels at the right end of a row's subject, grouped as JetBrains groups them: a local
 // branch and its remote copies on the same commit read "origin & dev".
 
-type Group = { text: string; icons: RefKind[]; title: string; current: boolean };
+/** A label: one ref, or a local branch with its remote copies. `refs`: the first is the branch. */
+type Group = { text: string; icons: RefKind[]; title: string; current: boolean; refs: RefLabel[] };
 
 const MAX_GROUPS = 3;
 
@@ -15,7 +18,7 @@ export function groupRefs(refs: RefLabel[]): Group[] {
   const remoteOf = (remote: RefLabel) => remote.name.slice(0, remote.name.indexOf("/"));
 
   for (const r of refs.filter((r) => r.kind === "head")) {
-    groups.push({ text: r.name, icons: ["head"], title: "HEAD (detached)", current: true });
+    groups.push({ text: r.name, icons: ["head"], title: "HEAD (detached)", current: true, refs: [r] });
   }
   for (const local of refs.filter((r) => r.kind === "local")) {
     const mates = remotes.filter((r) => !used.has(r) && branchOf(r) === local.name);
@@ -23,15 +26,15 @@ export function groupRefs(refs: RefLabel[]): Group[] {
     const title = [local.name, ...mates.map((m) => m.name)].join(", ") + (local.current ? " (current branch)" : "");
     groups.push(
       mates.length
-        ? { text: `${mates.map(remoteOf).join(", ")} & ${local.name}`, icons: ["remote", "local"], title, current: local.current }
-        : { text: local.name, icons: ["local"], title, current: local.current },
+        ? { text: `${mates.map(remoteOf).join(", ")} & ${local.name}`, icons: ["remote", "local"], title, current: local.current, refs: [local, ...mates] }
+        : { text: local.name, icons: ["local"], title, current: local.current, refs: [local] },
     );
   }
   for (const r of remotes.filter((r) => !used.has(r))) {
-    groups.push({ text: r.name, icons: ["remote"], title: r.name, current: false });
+    groups.push({ text: r.name, icons: ["remote"], title: r.name, current: false, refs: [r] });
   }
   for (const r of refs.filter((r) => r.kind === "tag" || r.kind === "other")) {
-    groups.push({ text: r.name, icons: [r.kind], title: r.kind === "tag" ? `tag ${r.name}` : r.name, current: false });
+    groups.push({ text: r.name, icons: [r.kind], title: r.kind === "tag" ? `tag ${r.name}` : r.name, current: false, refs: [r] });
   }
   // The current branch first, as JetBrains puts it.
   return groups.sort((a, b) => Number(b.current) - Number(a.current));
@@ -46,7 +49,14 @@ export function RefIcon({ kind }: { kind: RefKind }) {
   );
 }
 
-export default function RefLabels({ refs }: { refs: RefLabel[] }) {
+export default function RefLabels({
+  refs,
+  onMenu,
+}: {
+  refs: RefLabel[];
+  /** A right-click on a label: its refs, the branch first. */
+  onMenu?: (e: React.MouseEvent, refs: RefLabel[]) => void;
+}) {
   if (refs.length === 0) return null;
   const groups = groupRefs(refs);
   const shown = groups.length > MAX_GROUPS ? groups.slice(0, MAX_GROUPS - 1) : groups;
@@ -54,8 +64,20 @@ export default function RefLabels({ refs }: { refs: RefLabel[] }) {
   return (
     <span className="refs">
       {shown.map((g) => (
-        <span key={g.title} className={g.current ? "ref current" : "ref"} title={g.title}>
-          <span className="ref-icons">
+        <span
+          key={g.title}
+          className={g.current ? "ref current" : "ref"}
+          title={`${g.title}\nRight-click: the branch menu (highlight, hide, finalize…)`}
+          onContextMenu={
+            onMenu &&
+            ((e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onMenu(e, g.refs);
+            })
+          }
+        >
+          <span className="ref-icons" style={{ color: refColor(g.refs[0].name, g.refs[0].kind) }}>
             {g.icons.map((k, i) => (
               <RefIcon key={i} kind={k} />
             ))}

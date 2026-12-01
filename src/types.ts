@@ -53,6 +53,10 @@ export type LogFilter = {
   regex: boolean;
   matchCase: boolean;
   collapseLinear: boolean;
+  /** Full ref names left out of the log ("Hide branch"). */
+  hidden: string[];
+  /** Commits whose linear runs are collapsed (a click on a branch's edge). */
+  collapseRuns: string[];
 };
 
 export const NO_FILTER: LogFilter = {
@@ -65,6 +69,8 @@ export const NO_FILTER: LogFilter = {
   regex: false,
   matchCase: false,
   collapseLinear: false,
+  hidden: [],
+  collapseRuns: [],
 };
 
 export type GraphSummary = {
@@ -120,6 +126,10 @@ export type BranchRef = {
   current: boolean;
   upstream: string | null;
   worktree: string | null;
+  /** When its commit (or tag) was made, seconds since the epoch. */
+  date: number;
+  /** Who wrote its commit, lower case. */
+  authorEmail: string;
 };
 
 export type Refs = {
@@ -193,8 +203,12 @@ export type FetchState = {
   noOrigin: boolean;
 };
 
+/** Which moves on origin a repo notifies about. */
+export type Notify = "rules" | "everything" | "off";
+
 export type RepoStatus = {
   id: string;
+  notify: Notify;
   unread: Unread | null;
   unreadError: string | null;
   fetch: FetchState;

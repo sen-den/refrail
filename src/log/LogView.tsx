@@ -2,7 +2,8 @@ import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 
 import { invoke } from "@tauri-apps/api/core";
 import Toolbar from "./Toolbar";
 import RefLabels from "./RefLabels";
-import { ROW_H, arrowAt, graphWidth, laneX, paintGraph } from "./paint";
+import { ROW_H, arrowAt, colorAt, graphWidth, laneX, paintGraph } from "./paint";
+import { BranchMenu, type BranchActions } from "../branches";
 import { logDate } from "../format";
 import { CiMark } from "../github";
 import {
@@ -14,6 +15,7 @@ import {
   type Identity,
   type LogFilter,
   type OpRequest,
+  type RefLabel,
   type Refs,
   type Repo,
 } from "../types";
@@ -57,6 +59,12 @@ type Props = {
   onOperation: (request: OpRequest) => void;
   /** The repo on GitHub, when origin is there and GitHub is connected: the check column. */
   github: GithubRepo | null;
+  /** A branch highlighted from the tree or a ref label (its color id and name), or null. */
+  highlight: { color: number; name: string } | null;
+  /** Clears the highlight (Esc). */
+  onClearHighlight: () => void;
+  /** The branch menu of a right-clicked ref label. */
+  actions: Omit<BranchActions, "onOperation">;
 };
 
 type Selection = { rows: Set<number>; lead: number; anchor: number };
@@ -68,7 +76,25 @@ function range(a: number, b: number): Set<number> {
   return rows;
 }
 
-export default function LogView({ repo, filter, onFilter, refs, me, version, marks, jump, onSelect, onOperation, github }: Props) {
+export default function LogView({
+  repo,
+  filter,
+  onFilter,
+  refs,
+  me,
+  version,
+  marks,
+  jump,
+  onSelect,
+  onOperation,
+  github,
+  highlight,
+  onClearHighlight,
+  actions,
+}: Props) {
+  /** The branch under the pointer (a color id): highlighted while it stays there. */
+  const [hover, setHover] = useState<number | null>(null);
+  const [refMenu, setRefMenu] = useState<{ x: number; y: number; refs: RefLabel[] } | null>(null);
   const [summary, setSummary] = useState<GraphSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -359,9 +385,25 @@ export default function LogView({ repo, filter, onFilter, refs, me, version, mar
         selectOnly(arrow.target, true);
         return;
       }
-      if (row && filterRef.current.collapseLinear && row.lines.some((l) => l.dotted && Math.abs(x - laneX(l.from)) <= 4 && (l.up ? y < ROW_H / 2 : y > ROW_H / 2))) {
-        onFilter({ ...filterRef.current, collapseLinear: false });
+      const f = filterRef.current;
+      const collapsed = f.collapseLinear || f.collapseRuns.length > 0;
+      if (row && collapsed && row.lines.some((l) => l.dotted && Math.abs(x - laneX(l.from)) <= 4 && (l.up ? y < ROW_H / 2 : y > ROW_H / 2))) {
+        onFilter({ ...f, collapseLinear: false, collapseRuns: [] });
         return;
+      }
+      const hit = row && x < graphWidth(row) ? colorAt(row, x, y) : null;
+      if (hit?.edge) {
+        // Collapse the run of the branch this edge belongs to: the nearest commit of its color.
+        for (let d = 0; d < 400; d++) {
+          for (const r of d === 0 ? [i] : [i - d, i + d]) {
+            const near = rowAt(r);
+            if (near && near.color === hit.color) {
+              setHover(null);
+              onFilter({ ...f, collapseRuns: [...f.collapseRuns, near.oid] });
+              return;
+            }
+          }
+        }
       }
       const s = selRef.current;
       if (e.ctrlKey || e.metaKey) {
@@ -404,19 +446,29 @@ export default function LogView({ repo, filter, onFilter, refs, me, version, mar
     [rowAt],
   );
 
+  const onRefMenu = useCallback((e: React.MouseEvent, labels: RefLabel[]) => {
+    setRefMenu({ x: e.clientX, y: e.clientY, refs: labels });
+  }, []);
+
   const onRowMove = useCallback(
     (e: React.MouseEvent<HTMLDivElement>, i: number) => {
       const row = rowAt(i);
       if (!row) return;
       const rect = e.currentTarget.getBoundingClientRect();
-      const arrow = arrowAt(row, e.clientX - rect.left, e.clientY - rect.top);
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      const arrow = arrowAt(row, x, y);
+      const hit = x < graphWidth(row) ? colorAt(row, x, y) : null;
+      setHover(hit ? hit.color : null);
       const el = e.currentTarget;
-      el.style.cursor = arrow?.target != null ? "pointer" : "";
+      el.style.cursor = arrow?.target != null || hit?.edge ? "pointer" : "";
       el.title = arrow
         ? arrow.target === null
           ? "The parent is not in the log"
           : `Jump to the other end of this edge (row ${(arrow.target + 1).toLocaleString()})`
-        : "";
+        : hit?.edge
+          ? "Click to collapse this branch's commits into a dotted edge (click the dotted edge to expand)"
+          : "";
     },
     [rowAt],
   );
@@ -429,6 +481,12 @@ export default function LogView({ repo, filter, onFilter, refs, me, version, mar
     const lead = current.lead;
     let target: number | null = null;
     switch (e.key) {
+      case "Escape":
+        if (highlight) {
+          e.preventDefault();
+          onClearHighlight();
+        }
+        return;
       case "ArrowDown":
         target = lead + 1;
         break;
@@ -506,7 +564,7 @@ export default function LogView({ repo, filter, onFilter, refs, me, version, mar
     if (!g) return;
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, w, h);
-    paintGraph(g, windowRows, 0, (row) => (sel.rows.has(row.row) ? SELECTED_BG : row.inHead ? CURRENT_BG : BG));
+    paintGraph(g, windowRows, 0, (row) => (sel.rows.has(row.row) ? SELECTED_BG : row.inHead ? CURRENT_BG : BG), hover ?? highlight?.color ?? null);
   });
 
   const isMine = (row: GraphRow) =>
@@ -525,9 +583,13 @@ export default function LogView({ repo, filter, onFilter, refs, me, version, mar
         showLongEdges={showLongEdges}
         onShowLongEdges={toggleLongEdges}
         onRefresh={refresh}
+        onOperation={onOperation}
+        compareBase={actions.compareBase}
+        highlight={highlight}
+        onClearHighlight={onClearHighlight}
       />
       <div className="log-body">
-        <div className="log-scroll" ref={scroller} tabIndex={0} onScroll={onScroll} onKeyDown={onKeyDown}>
+        <div className="log-scroll" ref={scroller} tabIndex={0} onScroll={onScroll} onKeyDown={onKeyDown} onMouseLeave={() => setHover(null)}>
           <div className="log-spacer" style={{ height: total * ROW_H }}>
             <div className="log-window" style={{ top: from * ROW_H }}>
               <canvas ref={canvas} className="log-canvas" />
@@ -543,6 +605,7 @@ export default function LogView({ repo, filter, onFilter, refs, me, version, mar
                   mine={row ? isMine(row) : false}
                   ci={row ? ci.current.get(row.oid) : undefined}
                   github={github}
+                  onRefMenu={onRefMenu}
                   onDown={onRowDown}
                   onMove={onRowMove}
                   onMenu={onRowMenu}
@@ -561,6 +624,18 @@ export default function LogView({ repo, filter, onFilter, refs, me, version, mar
             {notice}
           </div>
         )}
+        {refMenu &&
+          (() => {
+            const prefix = { local: "refs/heads/", remote: "refs/remotes/", tag: "refs/tags/" } as Record<string, string>;
+            const found = refMenu.refs
+              .map((l) => refs?.refs.find((r) => r.full === `${prefix[l.kind] ?? ""}${l.name}`))
+              .filter((r): r is NonNullable<typeof r> => !!r);
+            return (
+              found.length > 0 && (
+                <BranchMenu {...actions} onOperation={onOperation} x={refMenu.x} y={refMenu.y} refs={found} onClose={() => setRefMenu(null)} />
+              )
+            );
+          })()}
         {menu && (
           <div className="context-menu" style={{ left: menu.x, top: menu.y }} onMouseDown={(e) => e.stopPropagation()}>
             <button
@@ -605,12 +680,13 @@ type RowProps = {
   mine: boolean;
   ci: Ci | null | undefined;
   github: GithubRepo | null;
+  onRefMenu: (e: React.MouseEvent, refs: RefLabel[]) => void;
   onDown: (e: React.MouseEvent<HTMLDivElement>, index: number) => void;
   onMove: (e: React.MouseEvent<HTMLDivElement>, index: number) => void;
   onMenu: (e: React.MouseEvent<HTMLDivElement>, index: number) => void;
 };
 
-const LogRow = memo(function LogRow({ index, row, selected, mine, ci, github, onDown, onMove, onMenu }: RowProps) {
+const LogRow = memo(function LogRow({ index, row, selected, mine, ci, github, onRefMenu, onDown, onMove, onMenu }: RowProps) {
   const cls = selected ? "lrow selected" : row?.inHead ? "lrow current" : "lrow";
   return (
     <div
@@ -624,7 +700,7 @@ const LogRow = memo(function LogRow({ index, row, selected, mine, ci, github, on
       <div className="c-subject" style={{ paddingLeft: row ? graphWidth(row) : 0 }}>
         {row?.unseen && <span className="unseen-dot" title="New on origin since you last opened this repo" />}
         <span className="subject-text">{row?.subject}</span>
-        {row && <RefLabels refs={row.refs} />}
+        {row && <RefLabels refs={row.refs} onMenu={onRefMenu} />}
       </div>
       <div className={mine ? "c-author mine" : "c-author"}>{row?.author}</div>
       <div className="c-date">{row && logDate(row.time)}</div>

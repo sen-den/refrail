@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import FileTree from "./FileTree";
 import { detailDate } from "./format";
-import type { CommitDetails, FileChange, Repo } from "./types";
+import { compareBranches, loadFavorites, refColor } from "./branches";
+import type { BranchRef, CommitDetails, FileChange, Identity, Refs, Repo } from "./types";
 
 // The details pane under the JetBrains log: the files the selection changes as a folder tree,
 // then each selected commit's message in monospace, its hash, author and dates, and the
@@ -13,13 +14,58 @@ const SHOWN_COMMITS = 10;
 /** Commits whose containing branches are looked up. */
 const BRANCH_LOOKUPS = 3;
 const DELAY = 120;
+/** Branches named under a commit before "and N more". */
+const BRANCHES_SHOWN = 8;
 
 type Props = {
   repo: Repo;
   oids: string[];
   /** Opens a file of the selection in a Diff tab. */
   onOpenDiff: (file: FileChange, label: string) => void;
+  /** For the order of "In N branches": the branch tree's refs, who you are. */
+  refs: Refs | null;
+  me: Identity | null;
 };
+
+/** The branches that contain a commit, in the branch tree's order: HEAD, trunks, favorites, yours, newest. */
+function ordered(names: string[], refs: Refs | null, repoId: string, me: Identity | null): string[] {
+  const byName = new Map<string, BranchRef>();
+  for (const r of refs?.refs ?? []) if (r.kind !== "tag") byName.set(r.name, r);
+  const favorites = loadFavorites(repoId);
+  return [...names].sort((a, b) => {
+    if (a === "HEAD" || b === "HEAD") return Number(b === "HEAD") - Number(a === "HEAD");
+    const ra = byName.get(a);
+    const rb = byName.get(b);
+    if (!ra || !rb) return Number(!ra) - Number(!rb) || a.localeCompare(b);
+    return compareBranches(ra, rb, favorites, me);
+  });
+}
+
+function BranchesLine({ names, refs }: { names: string[]; refs: Refs | null }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? names : names.slice(0, BRANCHES_SHOWN);
+  const kindOf = (n: string) => refs?.refs.find((r) => r.name === n)?.kind ?? "local";
+  return (
+    <>
+      In {names.length} {names.length === 1 ? "branch" : "branches"}:{" "}
+      {shown.map((n, i) => (
+        <span key={n}>
+          {i > 0 && ", "}
+          {n !== "HEAD" && <span className="branch-dot" style={{ background: refColor(n, kindOf(n)) }} />}
+          {n}
+        </span>
+      ))}
+      {names.length > shown.length && (
+        <>
+          {" "}
+          <button className="link" onClick={() => setAll(true)}>
+            and {names.length - shown.length} more
+          </button>
+        </>
+      )}
+    </>
+  );
+}
 
 /** What a Diff tab of this selection compares: "4654de16 subject" or "3 commits, a1b2c3d4…e5f6a7b8". */
 function selectionLabel(oids: string[], details: CommitDetails[] | null): string {
@@ -30,7 +76,7 @@ function selectionLabel(oids: string[], details: CommitDetails[] | null): string
   return `${oids.length} commits, ${oids[oids.length - 1].slice(0, 8)}…${oids[0].slice(0, 8)}`;
 }
 
-export default function Details({ repo, oids, onOpenDiff }: Props) {
+export default function Details({ repo, oids, onOpenDiff, refs, me }: Props) {
   const [files, setFiles] = useState<FileChange[] | null>(null);
   const [details, setDetails] = useState<CommitDetails[] | null>(null);
   const [branches, setBranches] = useState<Record<string, string[] | null>>({});
@@ -113,7 +159,7 @@ export default function Details({ repo, oids, onOpenDiff }: Props) {
                   {list === null
                     ? "Could not read the branches."
                     : list && list.length > 0
-                      ? `In ${list.length} ${list.length === 1 ? "branch" : "branches"}: ${list.join(", ")}`
+                      ? <BranchesLine key={d.oid} names={ordered(list, refs, repo.id, me)} refs={refs} />
                       : "In no branch"}
                 </div>
               )}
