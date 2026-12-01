@@ -6,7 +6,7 @@ A lightweight cross-platform git viewer in the spirit of the JetBrains Git log, 
 
 1. **Refs only.** refrail never writes the working tree or the index of a user checkout: no `checkout`, `switch`, `reset`, `rebase`, `merge`, `pull`, `stash`, `commit`, `cherry-pick`, `clean`, `restore`. Allowed writes are `fetch`, `push`, `update-ref` with an expected old value, branch and tag create/delete, and `git replay` piped into `update-ref --stdin`.
 2. **A branch checked out in any worktree is never moved.** Block the operation and offer the Claude hand-off.
-3. **git is spawned only through `src-tauri/src/git.rs`.** It sets `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never` and `GIT_OPTIONAL_LOCKS=0` (a `git status` must never take `index.lock` from an agent), turns askpass programs off (`GIT_ASKPASS` and `SSH_ASKPASS` removed, `SSH_ASKPASS_REQUIRE=never`), closes stdin or feeds it fixed bytes, hides the console window on Windows, applies a timeout and lets at most 4 local git processes run at once, plus at most 4 that talk to a remote (`Git::network`, used by fetch) so a slow remote never holds up the log. Background work never prompts.
+3. **git (and `gh`, asked once for its token) is spawned only through `src-tauri/src/git.rs`.** It sets `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never` and `GIT_OPTIONAL_LOCKS=0` (a `git status` must never take `index.lock` from an agent), turns askpass programs off (`GIT_ASKPASS` and `SSH_ASKPASS` removed, `SSH_ASKPASS_REQUIRE=never`), closes stdin or feeds it fixed bytes, hides the console window on Windows, applies a timeout and lets at most 4 local git processes run at once, plus at most 4 that talk to a remote (`Git::network`, used by fetch) so a slow remote never holds up the log. Background work never prompts.
 4. **Every operation shows its exact git commands before running** and logs them to the Console tab.
 
 ## Commands
@@ -15,9 +15,10 @@ A lightweight cross-platform git viewer in the spirit of the JetBrains Git log, 
 - `npm run tauri dev`: run the app with hot reload.
 - `npm run build`: type-check and build the UI into `dist/` (the Rust crate needs `dist/` to compile).
 - `cargo test --manifest-path src-tauri/Cargo.toml` and `cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings`.
-- Read-only checks against real repos: `cargo run --release --manifest-path src-tauri/Cargo.toml --example graph_perf -- <repo>` (log, parse and layout timings), `--example discover -- <root>` (the repo tree the rail would show) and `--example stats -- <repo> [days]` (the Stats tab's summary cold and warm, and the branch board, with an in-memory cache).
+- Read-only checks against real repos: `cargo run --release --manifest-path src-tauri/Cargo.toml --example graph_perf -- <repo>` (log, parse and layout timings), `--example discover -- <root>` (the repo tree the rail would show), `--example stats -- <repo> [days]` (the Stats tab's summary cold and warm, and the branch board, with an in-memory cache) and `--example github -- <repo> [commits]` (open pull requests and the CI of the trunk's newest commits, read from GitHub with your token).
 - `REFRAIL_ROOTS` (a PATH-style list) overrides the hard-coded root folders (`C:\dev` on Windows, `~/dev` elsewhere).
 - `REFRAIL_FETCH_MINUTES` sets the background fetch period (default 10, `0` turns it off); `REFRAIL_DATA` puts the SQLite store (`refrail.db`) in another folder than the app data directory. Together with `REFRAIL_ROOTS` they let a check run on throwaway repos with a local bare origin without touching your own unread state.
+- GitHub: `GH_TOKEN` overrides the token, `REFRAIL_GITHUB_API` points refrail at another GraphQL endpoint, and `git config refrail.github owner/name` names the GitHub repo of a checkout whose origin is not on github.com. A sandbox check sets all three, so a fake server answers and no real token leaves the machine.
 - refrail lives in the tray: closing the window leaves it running, and only one instance runs (launching it again shows the window). Quit from the tray menu, or stop `refrail.exe`, before a release build, which needs to overwrite the exe.
 
 ## Testing rules

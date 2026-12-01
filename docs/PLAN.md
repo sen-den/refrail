@@ -60,7 +60,7 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
     - When they fire: after any ref move (a fetch, the watcher), the origin tips are compared with the previous read. Each repo gets one notification of at most 4 lines.
     - The trunk is the first of `dev`, `main`, `master` that origin has. "Someone else" is judged by author for pushes and by the new tip's committer for force-pushes, `.mailmap` applied, against the "me" identity.
     - "A branch you authored" means you wrote a commit of its old tip that the trunk does not have; "have locally" means a local branch of that name, or one tracking it.
-    - Limits: only moves seen while refrail runs notify; what moved before it started shows on the badges. The CI rule waits for phase 7.
+    - Limits: only moves seen while refrail runs notify; what moved before it started shows on the badges. The CI rule came with phase 7 (see GitHub).
     - On Windows an unbundled build's toasts come under PowerShell's app id, because tauri-plugin-notification uses the app's identifier only for an installed app.
   - **Console tab.** It lists every fetch with git's output (background ones marked), the notifications sent, and each round's summary. The last 500 lines are kept in memory.
 
@@ -146,7 +146,7 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
   - **Review finalize.**
     - Blocked: when the branch is behind (with a copyable message for the author), and when the trunk already contains it.
     - Steps: `git fetch --prune origin`; checks that `origin/<branch>` is still the reviewed commit (a commit pushed after the review stops it) and that the trunk is still its ancestor; then `git push origin <tip>:refs/heads/<trunk>`, naming the commit, not the branch.
-    - Afterwards it offers to delete the branch. The CI and Claude review gates wait for phases 7 and 8.
+    - Afterwards it offers to delete the branch. Phase 7 added the CI gate (see GitHub); the Claude review gate waits for phase 8.
   - **Rebase onto the trunk.**
     - `git replay` prints its ref updates (`--ref-action=print` where git has the flag; from git 2.52 it otherwise updates the refs itself), and `git update-ref --stdin` applies them with their old values.
     - The push is `git push --force-with-lease=refs/heads/<b>:<origin's tip> origin refs/heads/<b>:refs/heads/<b>`.
@@ -167,6 +167,33 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
 - Token from `gh auth token`, otherwise a personal access token in the OS keychain.
 - GraphQL: open PRs per branch and the check rollup per commit, cached by sha once final.
 - Other hosts (Azure DevOps and the rest) get no integration.
+- How phase 7 settled it:
+  - **Token.**
+    - Looked for in this order: `GH_TOKEN` or `GITHUB_TOKEN`; a token saved in refrail (the OS keychain through the `keyring` crate: Windows Credential Manager, the macOS Keychain, Secret Service); `gh auth token`.
+    - A token saved in refrail wins over gh's, because saving one is a deliberate choice. `gh` is spawned through git.rs under git's rules (no window, no prompt, a timeout).
+    - The status bar shows who refrail reads GitHub as. Clicking it opens a dialog that saves a token (checked with `viewer { login }` first), forgets it, or looks again after `gh auth login`.
+  - **Which repos.** A repo whose origin URL is on github.com (HTTPS or SSH). `git config refrail.github owner/name` overrides that (a mirror, a sandbox), and `REFRAIL_GITHUB_API` points refrail at another GraphQL endpoint (tests, sandboxes).
+  - **Client.** `ureq` with rustls against the GraphQL API: a 20 s timeout, 2 requests at a time, proxies from the environment, user agent `refrail`. A token GitHub turns down is looked for again once (gh refreshes its tokens). A spent rate limit says for how long.
+  - **Check column.**
+    - The log asks about the rows in view once scrolling rests (400 ms), 50 commits per query.
+    - Answers are cached in SQLite (`ci_check`, keyed by `owner/name` and commit, so clones share them):
+      - A pass, with nothing still running, is kept.
+      - Checks still running are asked again after a minute.
+      - A failure, and a commit with no checks, are asked again after 10 minutes, since a failed check may be re-run.
+      - A day after the commit nothing changes any more (a CI that skipped it, a status nobody finished, a failure nobody re-ran), so it is kept as it is.
+    - The mark is ✓, ✗ or ● in the status colors, with every check in its tooltip. Clicking it opens the failing check, or the commit on GitHub.
+  - **Branch board.** Two more columns:
+    - PR: the open pull request of the repo's own branch of that name, not a fork's, with draft and review state.
+    - CI: the CI of each tip; the trunk's tip gets its mark in the line above the table.
+    - Both are read after the board, so the board never waits for GitHub.
+  - **CI gate on finalize.**
+    - The tip's checks are asked again at planning time, since a failed check may have been re-run.
+    - Failing or still-running CI blocks the plan, naming the checks, with a message for the author and "Finalize anyway…". That plans again with the gate off and says so in a warning.
+    - No checks is a fact in the plan; GitHub not connected or unreachable is a warning, and finalize goes ahead.
+  - **"CI failed on your branch".**
+    - After each successful fetch, refrail reads the CI of your branches' tips. A branch is yours when a local branch has its name or tracks it, or when you wrote its tip; at most 30 per repo, trunks left out.
+    - A tip whose CI failed since the last read notifies "CI failed on <branch>: <checks>". What had already failed when refrail first looked does not notify.
+    - Notices come with the fetch rounds, so a failure is noticed within one fetch period (10 minutes by default).
 
 ### Claude hooks
 
@@ -204,9 +231,10 @@ src-tauri/src/
   ops          preflight -> planned commands -> run -> Console log
   stats        a period's commits cached per commit -> activity, time: totals, hotspots;
                the branch board
-  github       PRs, checks
+  github       token (env, keychain, gh), repo from origin, GraphQL: open PRs and the CI of commits,
+               cached; the finalize gate and the CI-failed rule read it through CiSource
   claude       claude -p runner
-  store        SQLite: snapshots, fetch state, the stats cache
+  store        SQLite: snapshots, fetch state, the stats cache, the CI cache
 src/           React: rail, branch tree, log (src/log: view, canvas painter, toolbar), details, diff tabs, stats, console
 ```
 
@@ -273,6 +301,18 @@ Total: about 30–40 agent hours with phase 10. Phases 6, 7 and 8 do not depend 
     - Speed: the first open took 1.7–2.7 s (summary and board), later ones 0.3–0.7 s.
     - Two days of more than 57,936 lines (one of 143,140) are drawn cut off, so the other days stay readable.
     - Memory: 114 MB with the Stats tab open.
+
+- [x] Phase 7: GitHub.
+  - What it adds: token discovery (environment, keychain, `gh`) and the repo from origin's URL; open pull requests and the CI of commits over GraphQL, cached in SQLite; the log's check column; PR and CI columns on the board; the CI gate on finalize with "Finalize anyway"; the "CI failed on your branch" notification; and a GitHub item in the status bar with a token dialog.
+  - Rust module `github` (with `query`), store schema 3 (`ci_check`), commands `github_status`, `github_save_token`, `github_forget_token`, `github_rediscover`, `github_repo`, `github_checks` and `github_board`, and an example `github`. 116 tests in all; the GraphQL parsing and the cache are tested against a fake server on localhost.
+  - Checked against GitHub, read only, with the author's `gh` token (the example, and a release build beside their own refrail; screenshots in `output/phase7/`):
+    - ksu24.back: 1 open PR in 0.4 s, and the checks of origin/dev's newest 60 commits in 1.2 s.
+    - ksu24.front-new: 26 open PRs in 0.8 s, the same 60-commit read in 3.5 s, and a second read from the cache in 0 ms.
+    - In ksu24.front-new's log, 69 rows in view: 12 passed, 1 failed, 15 still running (old statuses nobody finished), 41 without checks. The board showed dependabot's PR numbers.
+  - Checked on a sandbox with a fake GitHub (`GH_TOKEN`, `REFRAIL_GITHUB_API`, `refrail.github`):
+    - The log marked the branch tips ✓, ✗ and ●, and the board showed #12 approved and #13 draft.
+    - Finalizing a branch with failing CI was blocked with "CI failed: tests" and offered "Finalize anyway…". Once its CI passed, the finalize ran ("CI passed on b9aad692: 2 checks").
+    - After a first fetch to set the baseline, a new failing commit on your branch notified "CI failed on topic: tests", once.
 
 ## From daily use after M2 (2026-12-01)
 
