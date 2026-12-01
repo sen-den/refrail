@@ -202,6 +202,33 @@ All three run the headless `claude -p` CLI in the repo with the user's own Claud
 - **Catch-up digest** of the unseen commits when a repo is opened, cached per (repo, range).
 - **Hand-off:** copy a ready prompt (repo, branch, base, range) or launch `claude` in that repo with it.
 - **Pre-finalize review** of the branch vs `origin/dev`, listing risks before the button is pressed.
+- How phase 8 settled it:
+  - **Finding Claude Code.**
+    - `claude` on the PATH; `REFRAIL_CLAUDE` names another program.
+    - `claude --version` and `claude auth status --json` tell whether it is installed and signed in, without sending anything.
+    - When it is not installed, nothing about Claude shows. When it is installed but not signed in, the status bar says "Claude: sign in", and its dialog opens `claude auth login` in a terminal window.
+  - **Headless runs.**
+    - Flags: `claude -p --output-format json --restricted --tools Read,Grep,Glob --allowedTools Read,Grep,Glob --permission-prompts none --no-session-persistence --max-budget-usd N --json-schema <schema>`, with the prompt on stdin, in the repo's folder.
+    - What they rule out: no tool that runs commands or code, no user or project settings (so no hooks), every other permission denied without asking, nothing in the user's session list, and a cost cap.
+    - Spawned through git.rs under git's rules, with their own limiter of 2 (apart from git's) and a timeout.
+    - refrail writes the git facts into the prompt; Claude may read files for context.
+    - Answers are structured, cached in SQLite (`claude_answer`), and logged in the Console with their model, time and cost.
+    - **Only on a click.** A digest or a review costs usage and takes a minute, so neither runs by itself.
+  - **Catch-up digest.**
+    - When the open repo has new commits since its last open, a bar above the log says how many, with "Summarize with Claude".
+    - What Claude gets: the newest 150 new commits, found by walking origin's branches with `--source` so each is listed under the branch it came in on, with up to six message lines each (trailers dropped).
+    - Sonnet answers with a headline, sections with points and the commits they cite (a click shows the commit in the log), and what needs attention.
+    - Cached per set of new commits: the same set shows its digest at once.
+  - **Pre-finalize review.**
+    - In the finalize dialog, unless the plan is blocked for a reason a review cannot change (behind the trunk, nothing to finalize).
+    - Claude Code's default model reads what would land: the branch's commits, the files changed, and the diff from the merge-base (cut at 120,000 characters, saying so).
+    - It lists risks as high, medium or low, with file and line. It is advice, not a gate; CI is the gate.
+    - Cached per (trunk tip, branch tip).
+    - "Hand the risks to Claude…" opens Claude Code with a prompt listing them, in the worktree that has the branch checked out (else the repo).
+  - **Hand-off.**
+    - A rebase blocked by a checked-out branch or by merge commits offers "Open Claude Code there" next to the copy button.
+    - Claude Code then opens interactively in a terminal window in that worktree (or the repo), starting on the prompt. The person drives it, with their own permission settings.
+    - How the window opens: on Windows through `start` (the line is quoted; a quote, a percent sign or a line break in the prompt is replaced), on macOS through Terminal, on Linux through `x-terminal-emulator`.
 
 ## Stack
 
@@ -314,6 +341,16 @@ Total: about 30–40 agent hours with phase 10. Phases 6, 7 and 8 do not depend 
     - Finalizing a branch with failing CI was blocked with "CI failed: tests" and offered "Finalize anyway…". Once its CI passed, the finalize ran ("CI passed on b9aad692: 2 checks").
     - After a first fetch to set the baseline, a new failing commit on your branch notified "CI failed on topic: tests", once.
 
+- [x] Phase 8: Claude hooks. **M3: the dashboard.**
+  - What it adds: the catch-up digest of new commits above the log, the pre-finalize review in the finalize dialog, and "Open Claude Code there" for a blocked rebase and for a review's risks, all through the user's own Claude Code. A Claude item in the status bar says whether it is ready, and its dialog can open `claude auth login`.
+  - Rust module `claude` (with `digest` and `review`), `git::claude` and `git::open_in_terminal`, store schema 4 (`claude_answer`), commands `claude_status`, `claude_sign_in`, `claude_hand_off`, `claude_digest` and `claude_review`, and an example `fake_claude`. 126 tests in all.
+  - Checked in a release build on a sandbox, with `REFRAIL_CLAUDE` pointing at the stand-in, which logs every call (screenshots in `output/phase8/`):
+    - Digest: after three commits arrived on two branches, opening the repo again showed "3 new commits on origin since you last opened team". Summarize returned a digest whose cited hash showed its commit in the log, and the Console logged the run with its model, time and cost.
+    - The flags: both headless runs got exactly the read-only flags (`--restricted`, `--tools Read,Grep,Glob`, `--permission-prompts none`, `--no-session-persistence`, a $0.50 or $2.00 cap), in the repo's folder, with the prompt on stdin.
+    - Review: the finalize dialog of `feature-ready` showed a MEDIUM and a LOW risk with their files.
+    - Hand-offs: "Hand the risks to Claude…" opened the stand-in in the repo (the branch is not checked out anywhere). The blocked rebase of `wip` opened it in the worktree that has `wip` checked out. Both prompts arrived whole, backticks included, as one argument.
+  - Not checked against the real Claude Code: the standalone CLI's sign-in had expired on this machine (`claude auth status` says `loggedIn: false`), and signing in is the user's to do. Its output format (the result message with `structured_output`) was read from the CLI itself and is covered by the parser's tests.
+
 ## From daily use after M2 (2026-12-01)
 
 What the author noted after a day on refrail, and where each point goes. Phase 10 collects the work; it does not depend on phases 7–9.
@@ -356,6 +393,7 @@ What the author noted after a day on refrail, and where each point goes. Phase 1
 - **Expired credentials in background fetch** must fail quietly (invariant 3) and show on the repo, never pop a dialog. Phase 4 checked this against a local server that answers 401 and against an Azure DevOps repo whose sign-in fails: both failed in about a second with git's message, no dialog, and later rounds left them alone. A credential helper other than Git Credential Manager that ignores `GCM_INTERACTIVE` could still open a window; none is in use here.
 - **`git replay`** is still marked experimental and does not replay merge commits; such branches get "rebase manually".
 - **Teammates' git versions:** 2.44+ is needed for the replay operations.
+- **Claude Code's flags move between versions.** The headless runs rely on `--restricted`, `--permission-prompts` and `--json-schema` (Claude Code 2.1). A version without them fails the run with Claude Code's own message, shown where the digest or review would be.
 - **Unsigned builds:** each teammate clicks through one OS prompt on first launch (SmartScreen "Run anyway", macOS "Open anyway"). Tauri's updater signs updates with its own keys, so auto-update works without paid OS code signing.
 
 ## Before the first public push
