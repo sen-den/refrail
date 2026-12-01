@@ -27,6 +27,7 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
 - Worktrees nest under their repo in the rail, with their checked-out branch and a dirty marker. The rail shows the scan first and fills the dirty markers in per repo, because `git status` is most of the scan time (`C:\dev`: 0.4 s without it, 0.9–1.9 s with it).
 - git runs with `GIT_OPTIONAL_LOCKS=0`, so a background `git status` never takes `index.lock` from an agent working in the same checkout.
 - A watcher on `HEAD`, `refs/` and `packed-refs` updates the view live as agents commit. One recursive watcher per shared git directory covers every worktree's `HEAD` (`worktrees/<name>/HEAD`); events are debounced (250 ms quiet, 1 s at most).
+- A repo can be hidden (phase 12): "Hide" in its menu in the rail. It leaves the list for "Hidden (N)" at the bottom, which unfolds to the hidden repos, each with "Unhide"; a click on one still opens it. A hidden repo is not fetched (in the background or by ⇣), its unread count is not read, it never notifies, the tray's count leaves it out, and its dirty marker is not kept up to date. Kept in the store (`repo_pref`, key `hidden`). Shown again, it is counted at once, and what moved on its origin meanwhile shows on the badge without a notification.
 
 ### Unread
 
@@ -51,7 +52,7 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
     - The command is `git fetch --prune origin`, naming origin: a bare `git fetch` follows the current branch's upstream remote, and unread counts only origin. A repo without an `origin` remote is skipped and says so.
     - Rounds: the first runs 10 s after the scan, then every 10 minutes (`REFRAIL_FETCH_MINUTES`).
     - Limits: at most 4 fetches at once, under git.rs's network limiter (`Git::network`, 120 s timeout), apart from the 4 local processes.
-    - By hand: the rail's ⇣ fetches every repo, right-click → Fetch now fetches one, or the tray menu.
+    - By hand: the rail's ⇣ fetches every repo but the hidden ones, right-click → Fetch now fetches one, or the tray menu.
   - **Sign-in failures.**
     - What counts as one: git's or Git Credential Manager's own words ("Authentication failed", "could not read Username", "terminal prompts disabled", "Permission denied (publickey)", 401/403, "Repository not found").
     - What happens: the repo gets a red ⚠ with git's message and is paused. Background rounds skip it until a fetch started by hand succeeds, and the pause survives restarts, since it is kept in SQLite. Other failures, such as no network, get an amber ⚠ and are tried again in the next round.
@@ -100,7 +101,7 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
 ### Stats
 
 - **Branch board:** remote branches active in the last N days with tip author, last commit, ahead/behind `origin/dev`, "contains the dev tip", PR number and CI status. The finalize button lives here.
-- **Author activity:** commits per author per day over 7/30/90 days, honoring `.mailmap`.
+- **Author activity:** commits per author per day over 7/30/90 days, honoring `.mailmap`; since phase 12 also 6 months, 1 year and all time, by week or month.
 - **`time:` totals:** the team ends commit messages with a line like `time: 0.2h`. Sum it per author per week and per branch (git trailer parsing, with a body-line fallback).
 - **Hotspots:** most-changed paths, lines added and removed per period.
 - Computed incrementally and cached per commit in SQLite.
@@ -127,6 +128,15 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
     - Each open row's button opens the finalize plan: "Finalize" when the branch contains the trunk's tip, "Behind N" when it must be rebased first (the plan then offers the message for its author). Clicking a row shows its tip in the log.
     - PR numbers and CI status wait for phase 7.
   - **Layout.** The Stats tab takes the details column, as a Diff tab does. It has four views (Branches, Activity, Time, Hotspots) and a period of 7, 30 or 90 days, both remembered. Reloading after a ref moved keeps the previous view on screen, dimmed.
+- How phase 12 extended the periods:
+  - **Periods.** 7, 30 and 90 days, 6 months (182 days), 1 year (365 days) and all time. All time starts on the day of the first commit counted and goes through `rev-list` with no date limit.
+  - **Grouping.** It follows the period's length in days:
+    - up to 92 days, the Activity grid and the lines chart go by day and the Time table by week;
+    - up to a year, by week (from Monday) and by month;
+    - beyond, by month and by year.
+    - The core sends each group's first day as a local date (`YYYY-MM-DD`), so a change of daylight saving time never shifts a label to the day before.
+  - **Many authors.** The summary lists the first 100 authors by commits, plus you and anyone with a `time:` line, and sums the rest into one row ("3,251 more authors" on all of django). The Activity grid shows 30 rows and "Show N more".
+  - **The board** over all time lists every origin branch, with none left out as quiet.
 
 ### Operations
 
@@ -417,6 +427,29 @@ Total: about 32–43 agent hours through phase 11, and 21–27 more for phases 1
     - A branch collapsed by a click on its edge (49 shown, "1 collapsed") opened again from its dotted edge (54, no chip).
     - A 27-commit selection listed `.md`, `.py`, `.tsx`, `.mailmap` and `.txt` files, each with its icon.
 
+- [x] Phase 12: hidden repos and longer Stats periods (see Repositories and Stats).
+  - **Hide.** "Hide" in a repo's menu in the rail; "Hidden (N)" at the bottom unfolds them, each with "Unhide". The schedule leaves a hidden repo out of every fetch round, the unread counts, the notifications and the tray's total; the rail stops refreshing its dirty marker.
+  - **Periods.** 6 months, 1 year and all time join 7, 30 and 90 days. Longer periods group by week, then by month; the Time table by month, then by year.
+  - **Measured** with the stats example on a release build, read only, in-memory cache:
+
+    | Repo, period | Commits | First read | Again |
+    |---|---|---|---|
+    | django, all time (since 2005-07-13, 258 months) | 35,671 | 9.7 s | 3.4 s |
+    | django, 1 year | 1,646 | 1.5 s | 0.7 s |
+    | ksu24.back, all time (since 2020-08-09) | 19,382 | 3.0 s | 0.6 s |
+    | ksu24.back, 1 year | 4,844 | 2.0 s | 0.6 s |
+
+    The all-time summary of django is 89 KB of JSON with 100 authors listed and 3,251 folded. Both repos are fast enough to offer the periods as they are.
+  - 137 tests in all. Checked in a release build on throwaway repos with local bare origins (screenshots in `output/phase12/`, not committed):
+    - **Hide.** Hiding beta left alpha alone in the list, under "Hidden (1)". ⇣ then fetched only alpha: beta's fetch state stayed empty, and the Console logged one fetch. The hidden state survived a reload, and "Unhide" brought beta back.
+    - **alpha** (82 commits from 2024-09-03):
+      - All time went by month (28 columns, labels from "Oct 2024" to "Oct"), with the Time table by year (2024–2026).
+      - 1 year went by week (53 columns from "Dec 2025"), and the Time table by month from "from Dec 3, 2025".
+      - Tooltips named "the week of Jul 6, 2026" and "November 2026".
+      - The board over all time named no branch as left out.
+    - **gamma** (393 commits by 115 authors since 2016): all time fit 132 months in the window's width.
+      - The grid showed 30 authors and "Show 72 more" of 102. The other 13 were summed as "13 more authors", in the grid and in the Time table.
+
 ## From daily use after M2 (2026-12-01)
 
 What the author noted after a day on refrail, and what came of each point. The author chose the three open questions (the recommended answer each time); phase 10 built the rest.
@@ -454,8 +487,8 @@ What the author noted after a day on refrail, and what came of each point. The a
 
 The author, after Stats proved useful, asked for three things; the decisions are theirs, from the options offered.
 
-1. **Hide a repo** (phase 12). "Hide" in a repo's menu in the rail. A hidden repo also leaves the background fetch, the notifications, the unread totals and the tray count, until it is unhidden. "Hidden (N)" at the bottom of the rail unfolds the list, each with "Unhide". Kept in the store (`repo_pref`), since the schedule has to know.
-2. **Longer Stats periods** (phase 12): 6 months, 1 year and all time next to 7, 30 and 90 days. The day grid and the commits chart turn into weeks for 6 months and a year, months for all time. The first read of a long history fills the per-commit cache once; it is measured on `django` and `ksu24.back` before the period is offered.
+1. **Hide a repo** (phase 12, done). "Hide" in a repo's menu in the rail. A hidden repo also leaves the background fetch, the notifications, the unread totals and the tray count, until it is unhidden. "Hidden (N)" at the bottom of the rail unfolds the list, each with "Unhide". Kept in the store (`repo_pref`), since the schedule has to know.
+2. **Longer Stats periods** (phase 12, done): 6 months, 1 year and all time next to 7, 30 and 90 days. The day grid and the commits chart turn into weeks for 6 months and a year, months for all time. The first read of a long history fills the per-commit cache once; it is measured on `django` and `ksu24.back` before the period is offered.
 3. **Projects** (phase 13): a project is a name and repos **picked by hand**.
    - "Add to project" in a repo's menu (an existing project or a new one). Repos sharing a name prefix (`ksu24.*`) are offered as a group; the author confirms.
    - The rail folds a project's repos under its name. The project's row opens Stats across its repos:

@@ -39,7 +39,7 @@ The builds are not code-signed, so the system asks once.
 
 - **Root folders.** refrail looks for repositories in `C:\dev` on Windows and `~/dev` elsewhere. Click **⚙** at the top of the repository list to choose other folders.
 - **The tray.** Closing the window leaves refrail running in the tray, where it fetches every 10 minutes and notifies you about what matters to you. Quit from the tray icon's menu. On Windows the bare exe has no installed app identity, so its notifications show under PowerShell's name and icon.
-- **Notifications.** Right-click a repository to set its level: by the rules (the default), about everything, or off. "Pin to top" is in the same menu.
+- **Notifications.** Right-click a repository to set its level: by the rules (the default), about everything, or off. "Pin to top" is in the same menu, and so is "Hide": a hidden repository moves to "Hidden" at the bottom of the list and is no longer fetched or counted until you unhide it there.
 
 ## New versions
 

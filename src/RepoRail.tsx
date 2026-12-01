@@ -23,17 +23,23 @@ const NOTIFY: { level: Notify; label: string; title: string }[] = [
 
 type Props = {
   repos: Repo[] | null;
+  /** Ids of the repos hidden from the list (shown under "Hidden" at the bottom). */
+  hidden: Set<string>;
   error: string | null;
   selectedId: string | null;
   statuses: Map<string, RepoStatus>;
   onSelect: (repo: Repo) => void;
   onRescan: () => void;
-  /** Fetch these repos now, or all of them with null. */
+  /** Fetch these repos now, or all of them but the hidden ones with null. */
   onFetch: (ids: string[] | null) => void;
   onMarkRead: (repo: Repo) => void;
+  /** Hide a repo, or show it again. */
+  onHide: (repo: Repo, hidden: boolean) => void;
   /** Choose the folders scanned for repos. */
   onRoots: () => void;
 };
+
+const HIDE_TITLE = "Leave it out of this list, the background fetch, the notifications and the tray's count until you show it again";
 
 /** The command a fetch runs, shown before it runs. */
 export const FETCH_COMMAND = "git fetch --prune origin";
@@ -130,18 +136,21 @@ function fetchLine(status: RepoStatus | undefined): string | null {
   return null;
 }
 
-export default function RepoRail({ repos, error, selectedId, statuses, onSelect, onRescan, onFetch, onMarkRead, onRoots }: Props) {
+export default function RepoRail({ repos, hidden, error, selectedId, statuses, onSelect, onRescan, onFetch, onMarkRead, onHide, onRoots }: Props) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [pins, setPins] = useState<string[]>(loadPins);
+  const [showHidden, setShowHidden] = useState(false);
   const pin = (id: string, on: boolean) => {
     const next = on ? [...pins.filter((p) => p !== id), id] : pins.filter((p) => p !== id);
     localStorage.setItem(PINS, JSON.stringify(next));
     setPins(next);
   };
-  // Pinned repos first, in pin order; then the rest as scanned.
-  const ordered = repos && [
-    ...pins.map((id) => repos.find((r) => r.id === id)).filter((r): r is Repo => !!r),
-    ...repos.filter((r) => !pins.includes(r.id)),
+  // Pinned repos first, in pin order; then the rest as scanned. Hidden ones go to the bottom.
+  const shown = repos?.filter((r) => !hidden.has(r.id)) ?? null;
+  const hiddenRepos = repos?.filter((r) => hidden.has(r.id)) ?? [];
+  const ordered = shown && [
+    ...pins.map((id) => shown.find((r) => r.id === id)).filter((r): r is Repo => !!r),
+    ...shown.filter((r) => !pins.includes(r.id)),
   ];
   const [menu, setMenu] = useState<{ x: number; y: number; repo: Repo } | null>(null);
   // Re-render once a minute so "5 min ago" stays true.
@@ -173,7 +182,7 @@ export default function RepoRail({ repos, error, selectedId, statuses, onSelect,
       return next;
     });
 
-  const fetchable = repos?.filter((r) => !r.error).length ?? 0;
+  const fetchable = shown?.filter((r) => !r.error).length ?? 0;
   const menuStatus = menu ? statuses.get(menu.repo.id) : undefined;
   const menuUnread = menuStatus?.unread;
 
@@ -290,6 +299,39 @@ export default function RepoRail({ repos, error, selectedId, statuses, onSelect,
           })}
         </ul>
       )}
+      {hiddenRepos.length > 0 && (
+        <div className="rail-hidden">
+          <button className="link muted-link" aria-expanded={showHidden} onClick={() => setShowHidden((s) => !s)}>
+            {showHidden ? "▾" : "▸"} Hidden ({hiddenRepos.length})
+          </button>
+          {showHidden && (
+            <ul className="repo-list">
+              {hiddenRepos.map((repo) => (
+                <li key={repo.id}>
+                  <div
+                    className={repo.id === selectedId ? "repo-row hidden-row selected" : "repo-row hidden-row"}
+                    title={`${repo.path}\nNot fetched in the background and never notifies; click to open it anyway`}
+                    onClick={() => onSelect(repo)}
+                  >
+                    <span className="chevron empty" />
+                    <span className="repo-name">{repo.name}</span>
+                    <button
+                      className="link unhide"
+                      title="Back to the list, the background fetch, the notifications and the tray's count"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onHide(repo, false);
+                      }}
+                    >
+                      Unhide
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
       {menu && (
         <div className="context-menu" style={{ left: menu.x, top: menu.y }} onMouseDown={(e) => e.stopPropagation()}>
           <button
@@ -323,6 +365,16 @@ export default function RepoRail({ repos, error, selectedId, statuses, onSelect,
             }}
           >
             {pins.includes(menu.repo.id) ? "Unpin" : "Pin to top"}
+          </button>
+          <button
+            className="menu-item"
+            title={HIDE_TITLE}
+            onClick={() => {
+              onHide(menu.repo, true);
+              setMenu(null);
+            }}
+          >
+            Hide
           </button>
           <div className="menu-separator" />
           {NOTIFY.map((n) => (

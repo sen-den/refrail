@@ -377,7 +377,7 @@ impl Store {
         Ok(())
     }
 
-    /// A per-repo preference (the notification level) of every repo that has one.
+    /// A per-repo preference (the notification level, hidden) of every repo that has one.
     pub fn prefs(&self, key: &str) -> rusqlite::Result<HashMap<String, String>> {
         let conn = self.conn();
         let mut stmt = conn.prepare("SELECT repo, value FROM repo_pref WHERE key = ?1")?;
@@ -390,6 +390,14 @@ impl Store {
             "INSERT INTO repo_pref (repo, key, value) VALUES (?1, ?2, ?3)
              ON CONFLICT (repo, key) DO UPDATE SET value = excluded.value",
             params![repo, key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_pref(&self, repo: &str, key: &str) -> rusqlite::Result<()> {
+        self.conn().execute(
+            "DELETE FROM repo_pref WHERE repo = ?1 AND key = ?2",
+            params![repo, key],
         )?;
         Ok(())
     }
@@ -554,6 +562,11 @@ mod tests {
         assert_eq!(prefs.len(), 2);
         assert_eq!(prefs["a"], "rules");
         assert!(store.prefs("other").unwrap().is_empty());
+        store.save_pref("a", "hidden", "1").unwrap();
+        store.delete_pref("a", "notify").unwrap();
+        store.delete_pref("a", "missing").unwrap();
+        assert_eq!(store.prefs("notify").unwrap().len(), 1);
+        assert_eq!(store.prefs("hidden").unwrap()["a"], "1");
     }
 
     #[test]

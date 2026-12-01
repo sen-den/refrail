@@ -121,7 +121,8 @@ function FetchStatus({ info, statuses }: { info: ScheduleInfo | null; statuses: 
   }, []);
   if (!info) return null;
   const running = [...statuses.values()].filter((s) => s.fetch.running).length;
-  const failed = [...statuses.values()].filter((s) => s.fetch.error);
+  // A hidden repo's last failure is not the round's: it is no longer fetched.
+  const failed = [...statuses.values()].filter((s) => s.fetch.error && !s.hidden);
   const paused = failed.filter((s) => s.fetch.authFailed).length;
   const parts: string[] = [];
   if (running > 0) parts.push(`fetching ${running}…`);
@@ -192,6 +193,8 @@ export default function App() {
   const diffTabId = useRef(0);
   const [discovery, setDiscovery] = useState<Discovery | null>(null);
   const [repos, setRepos] = useState<Repo[] | null>(null);
+  // Repos hidden from the rail (kept in the core's store, which leaves them out of its work).
+  const [hidden, setHidden] = useState<Set<string>>(new Set());
   const [scanError, setScanError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(() => localStorage.getItem(LAST_REPO));
   // Bumped when the selected repo's refs move, so the log and the branch tree reload.
@@ -262,6 +265,8 @@ export default function App() {
 
   const reposRef = useRef<Repo[] | null>(null);
   reposRef.current = repos;
+  const hiddenRef = useRef(hidden);
+  hiddenRef.current = hidden;
   const selectedRef = useRef<string | null>(null);
   selectedRef.current = selectedId;
 
@@ -278,10 +283,12 @@ export default function App() {
     setScanError(null);
     invoke<Discovery>("discover")
       .then((d) => {
+        const hide = new Set(d.hidden);
         setDiscovery(d);
+        setHidden(hide);
         setRepos(d.repos);
-        // The scan skips `git status`; fill in the dirty markers repo by repo.
-        d.repos.filter((r) => !r.error).forEach(refresh);
+        // The scan skips `git status`; fill in the dirty markers repo by repo (not of hidden ones).
+        d.repos.filter((r) => !r.error && !hide.has(r.id)).forEach(refresh);
       })
       .catch((e) => setScanError(String(e)));
   }, [refresh]);
@@ -292,7 +299,7 @@ export default function App() {
     const unlisten = listen<string[]>("repo-changed", (event) => {
       for (const id of event.payload) {
         const repo = reposRef.current?.find((r) => r.id === id);
-        if (repo) refresh(repo);
+        if (repo && (!hiddenRef.current.has(id) || id === selectedRef.current)) refresh(repo);
         if (id === selectedRef.current) setVersion((v) => v + 1);
       }
     });
@@ -386,6 +393,24 @@ export default function App() {
   const fetchRepos = useCallback((ids: string[] | null) => {
     invoke("fetch_repos", { ids });
   }, []);
+
+  const hideRepo = useCallback(
+    (repo: Repo, hide: boolean) => {
+      invoke("set_hidden", { id: repo.id, hidden: hide })
+        .then(() => {
+          setHidden((prev) => {
+            const next = new Set(prev);
+            if (hide) next.add(repo.id);
+            else next.delete(repo.id);
+            return next;
+          });
+          // Shown again: its dirty markers were not kept up to date while it was hidden.
+          if (!hide) refresh(repo);
+        })
+        .catch(() => {});
+    },
+    [refresh],
+  );
 
   const markRead = useCallback(
     (repo: Repo) => {
@@ -502,6 +527,7 @@ export default function App() {
     >
       <RepoRail
         repos={repos}
+        hidden={hidden}
         error={scanError}
         selectedId={selectedId}
         statuses={statuses}
@@ -509,6 +535,7 @@ export default function App() {
         onRescan={scan}
         onFetch={fetchRepos}
         onMarkRead={markRead}
+        onHide={hideRepo}
         onRoots={() => setRootsDialog(true)}
       />
       <Splitter width={railWidth} onWidth={setRailWidth} />

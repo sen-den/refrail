@@ -15,30 +15,100 @@ import type {
   PullRequest,
   Repo,
   StatsSummary,
+  StatsUnit,
 } from "../types";
 
 const SECTIONS = ["Branches", "Activity", "Time", "Hotspots"] as const;
 type Section = (typeof SECTIONS)[number];
-const PERIODS = [7, 30, 90] as const;
+/** Days, 0 for all time. */
+const PERIODS: { days: number; label: string }[] = [
+  { days: 7, label: "7 days" },
+  { days: 30, label: "30 days" },
+  { days: 90, label: "90 days" },
+  { days: 182, label: "6 months" },
+  { days: 365, label: "1 year" },
+  { days: 0, label: "All time" },
+];
 const SECTION_KEY = "stats.section";
 const DAYS_KEY = "stats.days";
+/** Author rows the Activity grid shows before "Show N more". */
+const ROWS = 30;
 
-/** Commits per day, light to dark on the dark surface: the blue ramp's 600 → 200 steps. */
+/** Commits per author, light to dark on the dark surface: the blue ramp's 600 → 200 steps. */
 const HEAT = ["#184f95", "#256abf", "#3987e5", "#6da7ec", "#9ec5f4"];
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 const count = (n: number) => n.toLocaleString("en-US");
 const hours = (h: number) => (h >= 100 ? `${count(Math.round(h))} h` : `${h.toFixed(1)} h`);
 const plural = (n: number, one: string, many: string) => `${count(n)} ${n === 1 ? one : many}`;
 const shortDate = (d: Date) => `${MONTHS[d.getMonth()]} ${d.getDate()}`;
+const fullDate = (d: Date) => `${shortDate(d)}, ${d.getFullYear()}`;
 const longDate = (d: Date) => `${WEEKDAYS[d.getDay()]} ${shortDate(d)}`;
 
-/** The period's days as dates: local midnights, stepped by calendar day (DST-safe). */
-function periodDays(firstDay: number, days: number): Date[] {
-  const first = new Date(firstDay);
-  return Array.from({ length: days }, (_, i) => new Date(first.getFullYear(), first.getMonth(), first.getDate() + i));
+/** A local date from the core's YYYY-MM-DD. */
+function parseDay(iso: string): Date {
+  const [y, m, d] = iso.split("-").map(Number);
+  return new Date(y, m - 1, d);
+}
+
+/** "the last 30 days", "the last 6 months", "the last year", "all time". */
+function lastText(days: number): string {
+  if (days === 0) return "all time";
+  if (days === 182) return "the last 6 months";
+  if (days === 365) return "the last year";
+  return `the last ${days} days`;
+}
+
+/** "in the last 30 days", or for all time "since Jul 13, 2005". */
+function periodText(s: StatsSummary): string {
+  return s.all ? `since ${fullDate(parseDay(s.firstDay))}` : `in ${lastText(s.days)}`;
+}
+
+/** A group of the charts in a tooltip: "Mon Dec 1", "the week of Dec 1, 2025", "December 2025", "2025". */
+function bucketName(unit: StatsUnit, d: Date): string {
+  if (unit === "day") return longDate(d);
+  if (unit === "week") return `the week of ${fullDate(d)}`;
+  if (unit === "month") return `${MONTH_NAMES[d.getMonth()]} ${d.getFullYear()}`;
+  return String(d.getFullYear());
+}
+
+/**
+ * The labels under the Activity grid's columns. By day: every day of a week, Mondays of a
+ * month, Mondays beyond. By week: each month's first week (January as the year). By month:
+ * quarters, or only years once there are many. A label needs a few columns of room.
+ */
+function columnLabels(unit: StatsUnit, dates: Date[]): string[] {
+  const n = dates.length;
+  if (unit === "day") {
+    return dates.map((d, i) => {
+      if (n <= 7) return `${WEEKDAYS[d.getDay()]} ${d.getDate()}`;
+      if (n <= 31) return d.getDay() === 1 || i === 0 ? shortDate(d) : "";
+      return d.getDay() === 1 ? shortDate(d) : "";
+    });
+  }
+  const gap = unit === "week" ? 3 : n <= 36 ? 2 : 6;
+  const labels = dates.map((d, i) => {
+    const month = d.getMonth();
+    const starts = i > 0 && dates[i - 1].getMonth() !== month;
+    if (unit === "week") return starts ? (month === 0 ? String(d.getFullYear()) : MONTHS[month]) : "";
+    if (month === 0) return String(d.getFullYear());
+    return n <= 36 && month % 3 === 0 ? MONTHS[month] : "";
+  });
+  // The first column names its month and year when the next label leaves room; otherwise the
+  // first label does, unless it is a year already.
+  const next = labels.findIndex((l, i) => i > 0 && l !== "");
+  if (!labels[0] && (next === -1 || next >= gap + 1)) labels[0] = `${MONTHS[dates[0].getMonth()]} ${dates[0].getFullYear()}`;
+  else if (!labels[0] && !/^\d+$/.test(labels[next])) labels[next] = `${labels[next]} ${dates[next].getFullYear()}`;
+  let last = -Infinity;
+  return labels.map((l, i) => {
+    if (!l) return "";
+    if (i - last < gap) return "";
+    last = i;
+    return l;
+  });
 }
 
 function heat(value: number, max: number): string | undefined {
@@ -72,8 +142,8 @@ export default function StatsView({ repo, version, onJump, onOperation, onShowPa
     return (SECTIONS as readonly string[]).includes(saved ?? "") ? (saved as Section) : "Branches";
   });
   const [days, setDays] = useState<number>(() => {
-    const saved = Number(localStorage.getItem(DAYS_KEY));
-    return (PERIODS as readonly number[]).includes(saved) ? saved : 30;
+    const saved = localStorage.getItem(DAYS_KEY);
+    return PERIODS.some((p) => String(p.days) === saved) ? Number(saved) : 30;
   });
   const [board, setBoard] = useState<Loaded<Board> | null>(null);
   const [summary, setSummary] = useState<Loaded<StatsSummary> | null>(null);
@@ -130,7 +200,12 @@ export default function StatsView({ repo, version, onJump, onOperation, onShowPa
   if (failed) {
     body = <div className="placeholder error">{failed}</div>;
   } else if ((needBoard && !shownBoard?.data) || (needSummary && !shownSummary?.data)) {
-    body = <div className="placeholder">Reading the history…</div>;
+    body = (
+      <div className="placeholder">
+        Reading the history…
+        {(days === 0 || days > 90) && " The first read of a long period reads each commit once (about 10 s for 35,000 commits); later reads come from the cache."}
+      </div>
+    );
   } else if (section === "Branches") {
     body = <BranchBoard repo={repo} board={shownBoard!.data!} github={github} onJump={onJump} onOperation={onOperation} />;
   } else if (section === "Activity") {
@@ -160,9 +235,9 @@ export default function StatsView({ repo, version, onJump, onOperation, onShowPa
           ))}
         </div>
         <div className="segmented" aria-label="Period">
-          {PERIODS.map((d) => (
-            <button key={d} aria-pressed={d === days} className={d === days ? "on" : ""} onClick={() => pickDays(d)}>
-              {d} days
+          {PERIODS.map((p) => (
+            <button key={p.days} aria-pressed={p.days === days} className={p.days === days ? "on" : ""} onClick={() => pickDays(p.days)}>
+              {p.label}
             </button>
           ))}
         </div>
@@ -243,12 +318,19 @@ function BranchBoard({
           "origin has no dev, main or master to finalize into. "
         )}
         {plural(open.length, "branch has", "branches have")} commits {trunk ? `origin/${trunk} does not` : "of their own"}
-        {trunk && open.length > 0 && <>, {ready === 0 ? "none is" : plural(ready, "is", "are")} ready to finalize</>}. Branches with no commit in the last{" "}
-        {board.days} days ({count(board.quiet)}) are left out.
+        {trunk && open.length > 0 && <>, {ready === 0 ? "none is" : plural(ready, "is", "are")} ready to finalize</>}.
+        {board.days > 0 && (
+          <>
+            {" "}
+            Branches with no commit in {lastText(board.days)} ({count(board.quiet)}) are left out.
+          </>
+        )}
         {github && gh?.board === board && gh.error && <span className="warn"> GitHub: {gh.error}.</span>}
       </p>
       {board.branches.length === 0 ? (
-        <div className="placeholder">No origin branch has a commit in the last {board.days} days.</div>
+        <div className="placeholder">
+          {board.days > 0 ? `No origin branch has a commit in ${lastText(board.days)}.` : "origin has no branch besides the trunk."}
+        </div>
       ) : (
         <table className="stats-table board">
           <thead>
@@ -388,59 +470,81 @@ function BoardRow({
 // Activity
 
 function Activity({ s, showTip, onShowAuthor }: { s: StatsSummary; showTip: ShowTip; onShowAuthor: (name: string) => void }) {
-  const dates = useMemo(() => periodDays(s.firstDay, s.days), [s.firstDay, s.days]);
-  const perDay = useMemo(() => dates.map((_, i) => s.authors.reduce((sum, a) => sum + a.perDay[i], 0)), [dates, s.authors]);
-  const maxCell = Math.max(1, ...s.authors.flatMap((a) => a.perDay));
-  const maxDay = Math.max(1, ...perDay);
-  const columns = `minmax(110px, 180px) repeat(${s.days}, minmax(3px, 22px)) 56px`;
-  const label = (i: number) => {
-    const d = dates[i];
-    if (s.days <= 7) return `${WEEKDAYS[d.getDay()]} ${d.getDate()}`;
-    if (s.days <= 31) return d.getDay() === 1 || i === 0 ? shortDate(d) : "";
-    return d.getDay() === 1 ? shortDate(d) : "";
-  };
+  const [allRows, setAllRows] = useState(false);
+  const dates = useMemo(() => s.buckets.map(parseDay), [s.buckets]);
+  const labels = useMemo(() => columnLabels(s.unit, dates), [s.unit, dates]);
+  const perBucket = useMemo(() => {
+    const everyone = s.others ? [...s.authors, s.others] : s.authors;
+    return dates.map((_, i) => everyone.reduce((sum, a) => sum + a.perBucket[i], 0));
+  }, [dates, s.authors, s.others]);
+  // The folded row sums many people: it is drawn on the listed authors' scale, not its own.
+  const maxCell = Math.max(1, ...s.authors.flatMap((a) => a.perBucket));
+  const maxBucket = Math.max(1, ...perBucket);
+  // Hundreds of months (all time on an old repo) get thinner columns and gaps to fit.
+  const dense = dates.length > 100;
+  const columns = `minmax(110px, 180px) repeat(${dates.length}, minmax(${dense ? 2 : 3}px, 22px)) 56px`;
+  const rows = allRows ? s.authors : s.authors.slice(0, ROWS);
+  const authors = s.authors.length + s.otherAuthors;
   return (
     <div className="stats-section">
       <p className="stats-lead">
-        {plural(s.commits, "commit", "commits")} by {plural(s.authors.length, "author", "authors")} on {s.source} in the last {s.days}{" "}
-        days, merges left out.
+        {plural(s.commits, "commit", "commits")} by {plural(authors, "author", "authors")} on {s.source} {periodText(s)}, merges left out
+        {s.unit !== "day" && <>, by {s.unit}</>}.
         {s.copies > 0 && <> {plural(s.copies, "rebased or cherry-picked copy", "rebased or cherry-picked copies")} counted once.</>}
       </p>
       {s.commits === 0 ? (
-        <div className="placeholder">No commits in the last {s.days} days.</div>
+        <div className="placeholder">No commits {periodText(s)}.</div>
       ) : (
-        <div className="heatmap" style={{ gridTemplateColumns: columns }} role="table" aria-label="Commits per author per day">
-          <div className="hm-name muted">Commits per day</div>
-          {perDay.map((v, i) => (
+        <div className={dense ? "heatmap dense" : "heatmap"} style={{ gridTemplateColumns: columns }} role="table" aria-label={`Commits per author per ${s.unit}`}>
+          <div className="hm-name muted" title={`Commits per ${s.unit}, all authors`}>
+            Commits per {s.unit}
+          </div>
+          {perBucket.map((v, i) => (
             <div
               key={i}
               className="hm-col"
               data-tip
-              onPointerMove={(e) => showTip(e, plural(v, "commit", "commits"), longDate(dates[i]))}
+              onPointerMove={(e) => showTip(e, plural(v, "commit", "commits"), bucketName(s.unit, dates[i]))}
             >
-              {v > 0 && <div className="bar" style={{ height: `${Math.max(2, (v / maxDay) * 100)}%` }} />}
+              {v > 0 && <div className="bar" style={{ height: `${Math.max(2, (v / maxBucket) * 100)}%` }} />}
             </div>
           ))}
-          <div className="hm-total muted" title="The busiest day">
-            max {count(maxDay)}
+          <div className="hm-total muted" title={`The busiest ${s.unit}`}>
+            max {count(maxBucket)}
           </div>
 
           <div className="hm-name" />
-          {dates.map((_, i) => (
+          {labels.map((label, i) => (
             <div key={i} className="hm-day">
-              <span>{label(i)}</span>
+              <span>{label}</span>
             </div>
           ))}
           <div className="hm-total muted">Total</div>
 
-          {s.authors.map((a) => (
-            <AuthorRow key={a.name + a.email} a={a} dates={dates} max={maxCell} showTip={showTip} onShowAuthor={onShowAuthor} />
+          {rows.map((a) => (
+            <AuthorRow key={a.name + a.email} a={a} unit={s.unit} dates={dates} max={maxCell} showTip={showTip} onShowAuthor={onShowAuthor} />
           ))}
+          {s.authors.length > ROWS && (
+            <button className="hm-name link hm-more" onClick={() => setAllRows((v) => !v)}>
+              {allRows ? "Show fewer" : `Show ${count(s.authors.length - ROWS)} more`}
+            </button>
+          )}
+          {s.authors.length > ROWS && <div className="hm-fill" style={{ gridColumn: `span ${dates.length + 1}` }} />}
+          {s.others && (
+            <AuthorRow
+              a={s.others}
+              label={plural(s.otherAuthors, "more author", "more authors")}
+              unit={s.unit}
+              dates={dates}
+              max={maxCell}
+              showTip={showTip}
+            />
+          )}
         </div>
       )}
       {s.commits > 0 && (
         <div className="legend">
-          <span className="muted">Commits per author per day:</span>
+          <span className="muted">Commits per author per {s.unit}:</span>
           <span className="swatch empty" /> 0
           {HEAT.map((c, i) => (
             <span key={c} className="swatch" style={{ background: c }} title={`up to ${Math.ceil(maxCell * ((i + 1) / HEAT.length) ** 2)}`} />
@@ -453,31 +557,43 @@ function Activity({ s, showTip, onShowAuthor }: { s: StatsSummary; showTip: Show
   );
 }
 
+/** One author's row of the grid; with `label`, the folded row of the authors not listed. */
 function AuthorRow({
   a,
+  label,
+  unit,
   dates,
   max,
   showTip,
   onShowAuthor,
 }: {
   a: AuthorStats;
+  label?: string;
+  unit: StatsUnit;
   dates: Date[];
   max: number;
   showTip: ShowTip;
-  onShowAuthor: (name: string) => void;
+  onShowAuthor?: (name: string) => void;
 }) {
+  const name = label ?? a.name;
   return (
     <>
-      <button className={a.me ? "hm-name link me" : "hm-name link"} title={`${a.email}\nShow ${a.name}'s commits in the log`} onClick={() => onShowAuthor(a.name)}>
-        {a.name}
-      </button>
-      {a.perDay.map((v, i) => (
+      {onShowAuthor ? (
+        <button className={a.me ? "hm-name link me" : "hm-name link"} title={`${a.email}\nShow ${a.name}'s commits in the log`} onClick={() => onShowAuthor(a.name)}>
+          {a.name}
+        </button>
+      ) : (
+        <div className="hm-name muted" title="Authors past the first 100 by commits, summed">
+          {name}
+        </div>
+      )}
+      {a.perBucket.map((v, i) => (
         <div
           key={i}
           className="hm-cell"
           data-tip
           style={{ background: heat(v, max) }}
-          onPointerMove={(e) => showTip(e, plural(v, "commit", "commits"), `${a.name} · ${longDate(dates[i])}`)}
+          onPointerMove={(e) => showTip(e, plural(v, "commit", "commits"), `${name} · ${bucketName(unit, dates[i])}`)}
         />
       ))}
       <div className="hm-total">{count(a.commits)}</div>
@@ -500,18 +616,23 @@ function TimeTotals({
   onShowAuthor: (name: string) => void;
 }) {
   const authors = [...s.authors].sort((a, b) => b.hours - a.hours || b.commits - a.commits);
-  const weekTotals = s.weeks.map((_, i) => s.authors.reduce((sum, a) => sum + a.perWeek[i], 0));
+  const spans = s.timeBuckets.map(parseDay);
+  const first = parseDay(s.firstDay);
+  const totals = spans.map((_, i) => [...s.authors, ...(s.others ? [s.others] : [])].reduce((sum, a) => sum + a.perTime[i], 0));
   const branches = board.branches.filter((b) => b.own > 0).sort((a, b) => b.hours - a.hours || b.date - a.date);
-  const weekLabel = (ms: number, i: number) => {
-    const monday = new Date(ms);
-    const first = new Date(s.firstDay);
-    return i === 0 && monday < first ? `from ${shortDate(first)}` : shortDate(monday);
+  // A first week or month the period starts inside of says from when it counts.
+  const spanLabel = (d: Date, i: number) => {
+    if (s.timeUnit === "year") return String(d.getFullYear());
+    if (i === 0 && d < first) return s.timeUnit === "month" ? `from ${fullDate(first)}` : `from ${shortDate(first)}`;
+    if (s.timeUnit === "month") return i === 0 || d.getMonth() === 0 ? `${MONTHS[d.getMonth()]} ${d.getFullYear()}` : MONTHS[d.getMonth()];
+    return shortDate(d);
   };
+  const by = s.timeUnit === "week" ? "week (weeks start on Monday)" : s.timeUnit;
   return (
     <div className="stats-section">
       <p className="stats-lead">
-        {hours(s.hours)} in the <code>time:</code> lines of {count(s.timed)} of {plural(s.commits, "commit", "commits")} on {s.source}, last {s.days} days, by
-        week (weeks start on Monday). A day counts as 8 h.
+        {hours(s.hours)} in the <code>time:</code> lines of {count(s.timed)} of {plural(s.commits, "commit", "commits")} on {s.source} {periodText(s)}, by {by}. A
+        day counts as 8 h.
         {s.unreadTimes > 0 && (
           <span className="warn" title={s.timeExamples.map((e) => `${e.oid.slice(0, 8)} ${e.author}: time: ${e.value}`).join("\n")}>
             {" "}
@@ -521,15 +642,15 @@ function TimeTotals({
         )}
       </p>
       {s.commits === 0 ? (
-        <div className="placeholder">No commits in the last {s.days} days.</div>
+        <div className="placeholder">No commits {periodText(s)}.</div>
       ) : (
         <table className="stats-table time">
           <thead>
             <tr>
               <th>Author</th>
-              {s.weeks.map((w, i) => (
-                <th key={w} className="num">
-                  {weekLabel(w, i)}
+              {spans.map((d, i) => (
+                <th key={s.timeBuckets[i]} className="num">
+                  {spanLabel(d, i)}
                 </th>
               ))}
               <th className="num">Total</th>
@@ -546,7 +667,7 @@ function TimeTotals({
                     {a.name}
                   </button>
                 </td>
-                {a.perWeek.map((h, i) => (
+                {a.perTime.map((h, i) => (
                   <td key={i} className="num">
                     {h > 0 ? hours(h) : ""}
                   </td>
@@ -557,11 +678,21 @@ function TimeTotals({
                 </td>
               </tr>
             ))}
+            {s.others && (
+              <tr title="Authors past the first 100 by commits, summed; none of them has a time: line">
+                <td className="muted">{plural(s.otherAuthors, "more author", "more authors")}</td>
+                {s.others.perTime.map((_, i) => (
+                  <td key={i} className="num" />
+                ))}
+                <td className="num strong">—</td>
+                <td className="num muted">0 of {count(s.others.commits)}</td>
+              </tr>
+            )}
           </tbody>
           <tfoot>
             <tr>
               <td>All</td>
-              {weekTotals.map((h, i) => (
+              {totals.map((h, i) => (
                 <td key={i} className="num">
                   {h > 0 ? hours(h) : ""}
                 </td>
@@ -577,8 +708,8 @@ function TimeTotals({
 
       <h3 className="stats-h">By branch</h3>
       <p className="stats-lead">
-        The <code>time:</code> lines of each branch's own commits (the ones origin/{board.trunk ?? "dev"} does not have), for branches with a commit in the
-        last {board.days} days.
+        The <code>time:</code> lines of each branch's own commits (the ones origin/{board.trunk ?? "dev"} does not have),{" "}
+        {board.days > 0 ? `for branches with a commit in ${lastText(board.days)}.` : "for every branch."}
       </p>
       {branches.length === 0 ? (
         <div className="placeholder">No open branch.</div>
@@ -615,11 +746,11 @@ function TimeTotals({
 
 function Hotspots({ s, showTip, onShowPath }: { s: StatsSummary; showTip: ShowTip; onShowPath: (path: string) => void }) {
   const [kind, setKind] = useState<"files" | "folders">("files");
-  const dates = useMemo(() => periodDays(s.firstDay, s.days), [s.firstDay, s.days]);
+  const dates = useMemo(() => s.buckets.map(parseDay), [s.buckets]);
   const added = s.added.reduce((a, b) => a + b, 0);
   const removed = s.removed.reduce((a, b) => a + b, 0);
   // One scale for both directions: a removed line is as long as an added one. A generated dump
-  // of 100,000 lines would flatten every other day, so days far above the rest (over 3 times
+  // of 100,000 lines would flatten every other bar, so bars far above the rest (over 3 times
   // the 90th percentile) are cut off with a break mark; their tooltip keeps the real number.
   const days = [...s.added, ...s.removed].filter((v) => v > 0).sort((a, b) => a - b);
   const top = days.length ? days[days.length - 1] : 1;
@@ -630,8 +761,8 @@ function Hotspots({ s, showTip, onShowPath }: { s: StatsSummary; showTip: ShowTi
   return (
     <div className="stats-section">
       <p className="stats-lead">
-        {count(added)} lines added and {count(removed)} removed by {plural(s.commits, "commit", "commits")} on {s.source} in the last {s.days}{" "}
-        days. Binary files count as changed with no lines.
+        {count(added)} lines added and {count(removed)} removed by {plural(s.commits, "commit", "commits")} on {s.source} {periodText(s)}. Binary files
+        count as changed with no lines.
       </p>
       {s.commits > 0 && (
         <>
@@ -640,16 +771,19 @@ function Hotspots({ s, showTip, onShowPath }: { s: StatsSummary; showTip: ShowTi
             <span className="swatch" style={{ background: "var(--viz-removed)" }} /> Removed
             <span className="muted">
               {" "}
-              · lines per day{top > max ? `, cut off at ${count(max)}: a broken bar is taller (up to ${count(top)})` : `, up to ${count(max)}`}
+              · lines per {s.unit}
+              {top > max ? `, cut off at ${count(max)}: a broken bar is taller (up to ${count(top)})` : `, up to ${count(max)}`}
             </span>
           </div>
-          <div className="lines-chart" role="img" aria-label={`Lines added and removed per day: ${count(added)} added, ${count(removed)} removed`}>
+          <div className="lines-chart" role="img" aria-label={`Lines added and removed per ${s.unit}: ${count(added)} added, ${count(removed)} removed`}>
             {dates.map((d, i) => (
               <div
                 key={i}
                 className="lc-col"
                 data-tip
-                onPointerMove={(e) => showTip(e, `+${count(s.added[i])} −${count(s.removed[i])}`, `lines on ${longDate(d)}`)}
+                onPointerMove={(e) =>
+                  showTip(e, `+${count(s.added[i])} −${count(s.removed[i])}`, `lines ${s.unit === "day" ? "on" : "in"} ${bucketName(s.unit, d)}`)
+                }
               >
                 <div className="lc-up">
                   {s.added[i] > 0 && <div className={s.added[i] > max ? "bar added clipped" : "bar added"} style={{ height: bar(s.added[i]) }} />}
@@ -663,8 +797,8 @@ function Hotspots({ s, showTip, onShowPath }: { s: StatsSummary; showTip: ShowTi
             ))}
           </div>
           <div className="lines-axis muted">
-            <span>{isoDate(dates[0])}</span>
-            <span>{isoDate(dates[dates.length - 1])}</span>
+            <span>{isoDate(parseDay(s.firstDay))}</span>
+            <span>{isoDate(new Date())}</span>
           </div>
         </>
       )}
@@ -682,7 +816,7 @@ function Hotspots({ s, showTip, onShowPath }: { s: StatsSummary; showTip: ShowTi
         <span className="muted">by the commits that changed them{kind === "folders" ? " (two levels deep)" : ""}; click one to filter the log to it</span>
       </div>
       {spots.length === 0 ? (
-        <div className="placeholder">Nothing changed in the last {s.days} days.</div>
+        <div className="placeholder">Nothing changed {periodText(s)}.</div>
       ) : (
         <table className="stats-table hot">
           <thead>

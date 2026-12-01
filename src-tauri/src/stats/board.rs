@@ -71,7 +71,8 @@ struct Listed {
     ahead_behind: Option<(u32, u32)>,
 }
 
-/// The board of the last `days` days; `key` names the repo in the store's stats cache.
+/// The board of the last `days` days (every branch when `days` is 0); `key` names the repo in
+/// the store's stats cache.
 pub fn board(
     store: &Store,
     key: &str,
@@ -80,7 +81,11 @@ pub fn board(
     now: i64,
 ) -> Result<Board, GitError> {
     let started = Instant::now();
-    let days = days.clamp(1, super::MAX_DAYS);
+    let days = if days == 0 {
+        0
+    } else {
+        days.clamp(1, super::MAX_DAYS)
+    };
     let trunk = plans::trunk(repo)?;
     let trunk_ref = trunk
         .as_ref()
@@ -91,7 +96,11 @@ pub fn board(
         Err(_) if trunk_ref.is_some() => list(repo, None)?,
         Err(e) => return Err(e),
     };
-    let since = now - i64::from(days) * 86_400;
+    let since = if days == 0 {
+        i64::MIN
+    } else {
+        now - i64::from(days) * 86_400
+    };
     let trunk_date = trunk
         .as_ref()
         .and_then(|(t, _)| listed.iter().find(|l| &l.name == t))
@@ -322,5 +331,10 @@ mod tests {
         let b = board(&store, "r", &repo, 7, later).unwrap();
         assert!(b.branches.iter().all(|x| x.name != "old"));
         assert_eq!(b.quiet, 1);
+        // All time leaves none out.
+        let all = board(&store, "r", &repo, 0, later).unwrap();
+        assert_eq!(all.days, 0);
+        assert_eq!(all.quiet, 0);
+        assert!(all.branches.iter().any(|x| x.name == "old"));
     }
 }

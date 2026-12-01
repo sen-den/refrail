@@ -217,6 +217,8 @@ fn view_key(path: &str, filter: &LogFilter) -> String {
 struct Discovery {
     roots: Vec<String>,
     repos: Vec<Repo>,
+    /// Ids of the repos found that are hidden from the rail.
+    hidden: Vec<String>,
     elapsed_ms: u64,
     /// Repos whose refs cannot be watched, with the reason.
     watch_errors: Vec<(String, String)>,
@@ -265,9 +267,16 @@ async fn discover(app: AppHandle) -> Result<Discovery, String> {
                 })
                 .collect(),
         );
+        let hidden = state.store.prefs(schedule::HIDDEN).unwrap_or_default();
+        let hidden = repos
+            .iter()
+            .filter(|r| hidden.contains_key(&r.id))
+            .map(|r| r.id.clone())
+            .collect();
         Ok(Discovery {
             roots: paths(&roots),
             repos,
+            hidden,
             elapsed_ms: started.elapsed().as_millis() as u64,
             watch_errors,
         })
@@ -545,7 +554,15 @@ async fn set_notify(app: AppHandle, id: String, level: schedule::Notify) {
     app.state::<AppState>().schedule.set_notify(&id, level);
 }
 
-/// Fetches these repos now, or every repo with None (`git fetch --prune origin` in each).
+/// Hides a repo from the rail, the background fetch, the notifications and the tray's count,
+/// or shows it again.
+#[tauri::command]
+async fn set_hidden(app: AppHandle, id: String, hidden: bool) {
+    app.state::<AppState>().schedule.set_hidden(&id, hidden);
+}
+
+/// Fetches these repos now, or every repo but the hidden ones with None (`git fetch --prune
+/// origin` in each).
 #[tauri::command]
 async fn fetch_repos(app: AppHandle, ids: Option<Vec<String>>) {
     app.state::<AppState>().schedule.fetch_now(ids);
@@ -608,8 +625,9 @@ fn now() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-/// Activity, `time:` totals and hotspots of the last `days` days, ending today in the
-/// viewer's time zone (`offset` minutes east of UTC). `id` keys the repo's stats cache.
+/// Activity, `time:` totals and hotspots of the last `days` days (all time when 0), ending
+/// today in the viewer's time zone (`offset` minutes east of UTC). `id` keys the repo's stats
+/// cache.
 #[tauri::command]
 async fn stats_summary(
     app: AppHandle,
@@ -626,7 +644,8 @@ async fn stats_summary(
     .await
 }
 
-/// The branch board: origin's branches with a commit in the last `days` days.
+/// The branch board: origin's branches with a commit in the last `days` days (all of them
+/// when 0).
 #[tauri::command]
 async fn stats_board(app: AppHandle, id: String, path: String, days: u32) -> Result<Board, String> {
     blocking(move || {
@@ -982,6 +1001,7 @@ pub fn run() {
             unread_mark_read,
             fetch_repos,
             set_notify,
+            set_hidden,
             console_entries,
             op_plan,
             op_run,

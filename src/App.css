@@ -1951,6 +1951,19 @@ textarea {
   max-width: 100%;
 }
 
+.heatmap.dense {
+  column-gap: 1px;
+}
+
+.heatmap.dense .hm-cell {
+  border-radius: 1px;
+}
+
+.hm-name.hm-more {
+  text-align: left;
+  font-size: 12px;
+}
+
 .hm-name {
   padding-right: 10px;
   white-space: nowrap;
@@ -2512,6 +2525,33 @@ textarea {
   padding: 0;
   color: var(--link);
   cursor: pointer;
+}
+
+/* Hidden repos, folded at the bottom of the rail */
+
+.rail-hidden {
+  border-top: 1px solid var(--border);
+  padding: 6px 0 8px;
+}
+
+.rail-hidden > .link.muted-link {
+  margin-left: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.rail-hidden > .link.muted-link:hover {
+  color: var(--text);
+}
+
+.repo-row.hidden-row .repo-name {
+  flex: 1 1 auto;
+  color: var(--muted);
+}
+
+.repo-row.hidden-row .unhide {
+  flex: none;
+  font-size: 12px;
 }
 
 /* The view menu (the eye in the log toolbar) */

@@ -3,9 +3,13 @@
 //!
 //! A period's commits are the ones on origin's branches (in a repo without origin, its local
 //! branches), merges left out, authored on one of the period's days in the viewer's time zone.
-//! What a commit changed takes a diff to read, so it is read once and cached in the store per
-//! commit; a period seen before costs one `git rev-list`. A rebased or cherry-picked commit
-//! keeps its author, author time and subject, so copies with all three equal count once.
+//! A period is the last N days or all time (from the first commit's day). What a commit changed
+//! takes a diff to read, so it is read once and cached in the store per commit; a period seen
+//! before costs one `git rev-list`. A rebased or cherry-picked commit keeps its author, author
+//! time and subject, so copies with all three equal count once.
+//!
+//! The charts group a period's days by day up to three months, by week up to a year, and by
+//! month beyond; the `time:` table by week, month and year in the same steps.
 
 pub mod board;
 pub mod scan;
@@ -23,8 +27,13 @@ use crate::store::{StatCommit, Store};
 use crate::unread;
 
 const DAY: i64 = 86_400;
-/// Longest period offered.
+/// Longest period in days; 0 asks for all time.
 pub const MAX_DAYS: u32 = 366;
+/// Periods up to this many days are charted by day, longer ones up to [`MAX_DAYS`] by week.
+const DAILY_DAYS: u32 = 92;
+/// Authors listed one by one, by commits; the rest are summed as one row. You and anyone with
+/// a readable `time:` line are always listed.
+const AUTHORS_MAX: usize = 100;
 /// Files and folders listed as hotspots.
 const HOT_FILES: usize = 50;
 const HOT_FOLDERS: usize = 30;
@@ -36,12 +45,20 @@ const TIME_EXAMPLES: usize = 10;
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Summary {
+    /// The period's length in days; for all time, from the first commit's day to today.
     pub days: u32,
-    /// The period's first day, local midnight as milliseconds since the epoch.
-    pub first_day: i64,
-    /// The Monday of each week the period touches, local midnight in milliseconds. The first
-    /// may come before `first_day`.
-    pub weeks: Vec<i64>,
+    /// The period is all time.
+    pub all: bool,
+    /// The period's first day, a local date (`YYYY-MM-DD`).
+    pub first_day: String,
+    /// How the charts group the days.
+    pub unit: Unit,
+    /// The first day of each group the period touches (`YYYY-MM-DD`); the first may come before
+    /// `first_day`.
+    pub buckets: Vec<String>,
+    /// How the `time:` table groups the days: by week, month or year.
+    pub time_unit: Unit,
+    pub time_buckets: Vec<String>,
     /// Which refs were counted: "origin's branches" or "local branches".
     pub source: String,
     pub commits: u32,
@@ -49,8 +66,12 @@ pub struct Summary {
     pub copies: u32,
     /// Commits read from git now; the rest came from the cache.
     pub scanned: u32,
+    /// By commits, at most [`AUTHORS_MAX`] of them plus you and anyone with `time:` lines.
     pub authors: Vec<AuthorStats>,
-    /// Lines added and removed per day of the period.
+    /// The authors not listed, summed as one row (its name is empty), and how many they are.
+    pub others: Option<AuthorStats>,
+    pub other_authors: u32,
+    /// Lines added and removed per group of [`Summary::buckets`].
     pub added: Vec<u64>,
     pub removed: Vec<u64>,
     pub files: Vec<Hotspot>,
@@ -73,11 +94,11 @@ pub struct AuthorStats {
     pub email: String,
     pub me: bool,
     pub commits: u32,
-    /// Commits per day of the period.
-    pub per_day: Vec<u32>,
+    /// Commits per group of [`Summary::buckets`].
+    pub per_bucket: Vec<u32>,
     pub hours: f64,
-    /// Hours per week, one per entry of [`Summary::weeks`].
-    pub per_week: Vec<f64>,
+    /// Hours per group of [`Summary::time_buckets`].
+    pub per_time: Vec<f64>,
     /// Commits with a readable `time:` line.
     pub timed: u32,
     pub added: u64,
@@ -104,17 +125,19 @@ pub struct TimeExample {
     pub value: String,
 }
 
-/// The period's days in the viewer's time zone: `days` of them, ending today.
+/// The period's days in the viewer's time zone, ending today. Days are local day numbers: days
+/// since 1970-01-01 in that time zone.
 #[derive(Debug, Clone, Copy)]
 struct Calendar {
     days: u32,
     /// Seconds east of UTC.
     offset: i64,
-    /// Local day number (days since 1970-01-01, local) of the first day.
+    /// The first day.
     first: i64,
 }
 
 impl Calendar {
+    /// The last `days` days.
     fn new(days: u32, offset_minutes: i32, now: i64) -> Calendar {
         let offset = i64::from(offset_minutes) * 60;
         let today = (now + offset).div_euclid(DAY);
@@ -125,35 +148,138 @@ impl Calendar {
         }
     }
 
+    /// From the day of `time` (seconds since the epoch) to today.
+    fn since(time: i64, offset_minutes: i32, now: i64) -> Calendar {
+        let offset = i64::from(offset_minutes) * 60;
+        let today = (now + offset).div_euclid(DAY);
+        let first = (time + offset).div_euclid(DAY).min(today);
+        Calendar {
+            days: (today - first + 1) as u32,
+            offset,
+            first,
+        }
+    }
+
+    fn last(&self) -> i64 {
+        self.first + i64::from(self.days) - 1
+    }
+
     /// When the first day starts, in seconds since the epoch.
     fn start(&self) -> i64 {
         self.first * DAY - self.offset
     }
 
-    /// Local midnight of a local day number, in milliseconds since the epoch.
-    fn millis(&self, day: i64) -> i64 {
-        (day * DAY - self.offset) * 1000
+    /// The day `time` falls on, if it is in the period.
+    fn day(&self, time: i64) -> Option<i64> {
+        let d = (time + self.offset).div_euclid(DAY);
+        (self.first..=self.last()).contains(&d).then_some(d)
     }
 
-    /// The day of the period `time` falls on, if it does.
-    fn day(&self, time: i64) -> Option<usize> {
-        let d = (time + self.offset).div_euclid(DAY) - self.first;
-        (0..i64::from(self.days)).contains(&d).then_some(d as usize)
+    /// How the charts and the `time:` table group the period's days.
+    fn units(&self) -> (Unit, Unit) {
+        if self.days <= DAILY_DAYS {
+            (Unit::Day, Unit::Week)
+        } else if self.days <= MAX_DAYS {
+            (Unit::Week, Unit::Month)
+        } else {
+            (Unit::Month, Unit::Year)
+        }
+    }
+}
+
+/// A span the stats group days by. Weeks start on Monday.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Unit {
+    Day,
+    Week,
+    Month,
+    Year,
+}
+
+impl Unit {
+    /// The first day of the group `day` is in.
+    fn start(self, day: i64) -> i64 {
+        match self {
+            Unit::Day => day,
+            // 1970-01-01 was a Thursday.
+            Unit::Week => day - (day + 3).rem_euclid(7),
+            Unit::Month => {
+                let (y, m, _) = civil(day);
+                days_from_civil(y, m, 1)
+            }
+            Unit::Year => days_from_civil(civil(day).0, 1, 1),
+        }
     }
 
-    /// The Monday on or before a local day number (1970-01-01 was a Thursday).
-    fn monday(day: i64) -> i64 {
-        day - (day + 3).rem_euclid(7)
+    /// The first day of the group after the one starting on `start`.
+    fn next(self, start: i64) -> i64 {
+        match self {
+            Unit::Day => start + 1,
+            Unit::Week => start + 7,
+            Unit::Month => match civil(start) {
+                (y, 12, _) => days_from_civil(y + 1, 1, 1),
+                (y, m, _) => days_from_civil(y, m + 1, 1),
+            },
+            Unit::Year => days_from_civil(civil(start).0 + 1, 1, 1),
+        }
+    }
+}
+
+/// The groups of one unit a period touches, by their first days.
+struct Buckets(Vec<i64>);
+
+impl Buckets {
+    fn new(unit: Unit, cal: &Calendar) -> Buckets {
+        let mut starts = Vec::new();
+        let mut start = unit.start(cal.first);
+        while start <= cal.last() {
+            starts.push(start);
+            start = unit.next(start);
+        }
+        Buckets(starts)
     }
 
-    fn weeks(&self) -> Vec<i64> {
-        let last = self.first + i64::from(self.days) - 1;
-        (Self::monday(self.first)..=last).step_by(7).collect()
+    /// Which group a day of the period is in.
+    fn index(&self, day: i64) -> usize {
+        self.0.partition_point(|&s| s <= day).saturating_sub(1)
     }
 
-    fn week(&self, day: usize) -> usize {
-        ((Self::monday(self.first + day as i64) - Self::monday(self.first)) / 7) as usize
+    fn dates(&self) -> Vec<String> {
+        self.0.iter().map(|&d| iso(d)).collect()
     }
+}
+
+/// Year, month and day of a day number (days since 1970-01-01), in the proleptic Gregorian
+/// calendar (Howard Hinnant's `civil_from_days`).
+fn civil(day: i64) -> (i64, u32, u32) {
+    let z = day + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    (y, m as u32, d as u32)
+}
+
+/// The day number of a date: the inverse of [`civil`].
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let (m, d) = (i64::from(m), i64::from(d));
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// `YYYY-MM-DD` of a day number.
+fn iso(day: i64) -> String {
+    let (y, m, d) = civil(day);
+    format!("{y:04}-{m:02}-{d:02}")
 }
 
 /// The refs a repo's stats count, and how to name them.
@@ -170,8 +296,9 @@ fn is_me(me: &Identity, name: &str, email: &str) -> bool {
     me.emails.contains(&email.to_lowercase()) || me.names.iter().any(|n| n == name)
 }
 
-/// Activity, `time:` totals and hotspots of the last `days` days, ending today in a time zone
-/// `offset_minutes` east of UTC. `key` names the repo in the store's cache.
+/// Activity, `time:` totals and hotspots of the last `days` days (all time when `days` is 0),
+/// ending today in a time zone `offset_minutes` east of UTC. `key` names the repo in the
+/// store's cache.
 pub fn summary(
     store: &Store,
     key: &str,
@@ -181,16 +308,24 @@ pub fn summary(
     now: i64,
 ) -> Result<Summary, GitError> {
     let started = Instant::now();
-    let days = days.clamp(1, MAX_DAYS);
-    let cal = Calendar::new(days, offset_minutes, now);
+    let all = days == 0;
+    let last_days = (!all).then(|| Calendar::new(days.clamp(1, MAX_DAYS), offset_minutes, now));
     let (refs, source) = source(repo)?;
-    let oids = scan::since(repo, &[refs], cal.start())?;
+    let oids = scan::since(repo, &[refs], last_days.map_or(0, |c| c.start()))?;
     let scanned = scan::commits(store, key, repo, &oids)?;
+    // All time starts on the first commit's day.
+    let cal = last_days.unwrap_or_else(|| {
+        let first = scanned.commits.iter().map(|c| c.time).min().unwrap_or(now);
+        Calendar::since(first, offset_minutes, now)
+    });
+    let (unit, time_unit) = cal.units();
+    let grid = Buckets::new(unit, &cal);
+    let spans = Buckets::new(time_unit, &cal);
 
     // The period's commits, each piece of work once.
     let mut seen = HashSet::new();
     let mut copies = 0;
-    let mut commits: Vec<(usize, StatCommit)> = Vec::new();
+    let mut commits: Vec<(i64, StatCommit)> = Vec::new();
     for c in scanned.commits {
         let Some(day) = cal.day(c.time) else { continue };
         if !seen.insert((c.author.clone(), c.time, c.subject.clone())) {
@@ -208,19 +343,24 @@ pub fn summary(
     };
     let mapped = scan::mailmap(repo, &contacts);
     let me = refs::identity(repo).unwrap_or_default();
-    let weeks = cal.weeks();
 
     let mut summary = Summary {
-        days,
-        first_day: cal.millis(cal.first),
-        weeks: weeks.iter().map(|&d| cal.millis(d)).collect(),
+        days: cal.days,
+        all,
+        first_day: iso(cal.first),
+        unit,
+        buckets: grid.dates(),
+        time_unit,
+        time_buckets: spans.dates(),
         source: source.to_string(),
         commits: commits.len() as u32,
         copies,
         scanned: scanned.scanned as u32,
         authors: Vec::new(),
-        added: vec![0; days as usize],
-        removed: vec![0; days as usize],
+        others: None,
+        other_authors: 0,
+        added: vec![0; grid.0.len()],
+        removed: vec![0; grid.0.len()],
         files: Vec::new(),
         folders: Vec::new(),
         hours: 0.0,
@@ -245,26 +385,18 @@ pub fn summary(
         } else {
             name.to_lowercase()
         };
-        let a = authors.entry(id.clone()).or_insert_with(|| AuthorStats {
-            me: is_me(&me, &name, &email),
-            name: name.clone(),
-            email: email.clone(),
-            commits: 0,
-            per_day: vec![0; days as usize],
-            hours: 0.0,
-            per_week: vec![0.0; weeks.len()],
-            timed: 0,
-            added: 0,
-            removed: 0,
+        let a = authors.entry(id.clone()).or_insert_with(|| {
+            AuthorStats::empty(&name, &email, is_me(&me, &name, &email), &grid, &spans)
         });
+        let bucket = grid.index(*day);
         a.commits += 1;
-        a.per_day[*day] += 1;
+        a.per_bucket[bucket] += 1;
         if let Some(spent) = &c.spent {
             let (hours, unread) = spent::total(spent);
             if unread.len() < spent.lines().count() {
                 a.timed += 1;
                 a.hours += hours;
-                a.per_week[cal.week(*day)] += hours;
+                a.per_time[spans.index(*day)] += hours;
                 summary.timed += 1;
                 summary.hours += hours;
             }
@@ -287,8 +419,8 @@ pub fn summary(
             );
             a.added += added;
             a.removed += removed;
-            summary.added[*day] += added;
-            summary.removed[*day] += removed;
+            summary.added[bucket] += added;
+            summary.removed[bucket] += removed;
             files.add(&f.path, added, removed, &id);
             let parts: Vec<&str> = f.path.split('/').collect();
             for depth in 1..parts.len().min(FOLDER_DEPTH + 1) {
@@ -303,11 +435,72 @@ pub fn summary(
     }
     let mut authors: Vec<AuthorStats> = authors.into_values().collect();
     authors.sort_by(|a, b| b.commits.cmp(&a.commits).then_with(|| a.name.cmp(&b.name)));
-    summary.authors = authors;
+    (summary.authors, summary.others, summary.other_authors) = fold_authors(authors, AUTHORS_MAX);
     summary.files = files.top(HOT_FILES);
     summary.folders = folders.top(HOT_FOLDERS);
     summary.elapsed_ms = started.elapsed().as_millis() as u64;
     Ok(summary)
+}
+
+/// The first `max` authors (they come sorted by commits), plus you and anyone with `time:`
+/// lines; the rest summed as one row with no name, and how many they are.
+fn fold_authors(
+    authors: Vec<AuthorStats>,
+    max: usize,
+) -> (Vec<AuthorStats>, Option<AuthorStats>, u32) {
+    let mut listed = Vec::new();
+    let mut others: Option<AuthorStats> = None;
+    let mut folded = 0;
+    for (i, a) in authors.into_iter().enumerate() {
+        if i < max || a.me || a.timed > 0 {
+            listed.push(a);
+            continue;
+        }
+        folded += 1;
+        match &mut others {
+            Some(o) => o.absorb(&a),
+            None => {
+                others = Some(AuthorStats {
+                    name: String::new(),
+                    email: String::new(),
+                    ..a
+                })
+            }
+        }
+    }
+    (listed, others, folded)
+}
+
+impl AuthorStats {
+    fn empty(name: &str, email: &str, me: bool, grid: &Buckets, spans: &Buckets) -> AuthorStats {
+        AuthorStats {
+            name: name.to_string(),
+            email: email.to_string(),
+            me,
+            commits: 0,
+            per_bucket: vec![0; grid.0.len()],
+            hours: 0.0,
+            per_time: vec![0.0; spans.0.len()],
+            timed: 0,
+            added: 0,
+            removed: 0,
+        }
+    }
+
+    /// Adds another author's counts to these.
+    fn absorb(&mut self, other: &AuthorStats) {
+        self.commits += other.commits;
+        for (a, b) in self.per_bucket.iter_mut().zip(&other.per_bucket) {
+            *a += b;
+        }
+        self.hours += other.hours;
+        for (a, b) in self.per_time.iter_mut().zip(&other.per_time) {
+            *a += b;
+        }
+        self.timed += other.timed;
+        self.added += other.added;
+        self.removed += other.removed;
+    }
 }
 
 /// Hotspot counts being gathered: path → (commits, added, removed, authors).
@@ -367,20 +560,120 @@ mod tests {
         // 2023-11-14 22:13:20 UTC is a Tuesday; at UTC+2 it is already Wednesday the 15th.
         let now = 1_700_000_000;
         let cal = Calendar::new(7, 120, now);
-        assert_eq!(cal.day(now), Some(6), "now is on the last day");
+        assert_eq!(
+            iso(cal.day(now).unwrap()),
+            "2023-11-15",
+            "now is on the last day"
+        );
+        assert_eq!(iso(cal.first), "2023-11-09");
         // Local midnight starting the 9th (a Thursday), as UTC: 2023-11-08 22:00.
         assert_eq!(cal.start(), 1_699_480_800);
-        assert_eq!(cal.day(cal.start()), Some(0));
+        assert_eq!(cal.day(cal.start()), Some(cal.first));
         assert_eq!(cal.day(cal.start() - 1), None);
         assert_eq!(cal.day(now + DAY), None, "tomorrow is not in the period");
         // Thu 9 → Mon 6 and Mon 13: two weeks.
-        assert_eq!(cal.weeks().len(), 2);
-        assert_eq!(cal.week(0), 0);
-        assert_eq!(cal.week(3), 0, "Sunday the 12th");
-        assert_eq!(cal.week(4), 1, "Monday the 13th");
+        assert_eq!(cal.units(), (Unit::Day, Unit::Week));
+        let weeks = Buckets::new(Unit::Week, &cal);
+        assert_eq!(weeks.dates(), ["2023-11-06", "2023-11-13"]);
+        assert_eq!(weeks.index(cal.first + 3), 0, "Sunday the 12th");
+        assert_eq!(weeks.index(cal.first + 4), 1, "Monday the 13th");
+        assert_eq!(Buckets::new(Unit::Day, &cal).dates().len(), 7);
         let utc = Calendar::new(1, 0, now);
-        assert_eq!(utc.day(now), Some(0));
-        assert_eq!(utc.weeks().len(), 1);
+        assert_eq!(utc.day(now), Some(utc.first));
+        assert_eq!(Buckets::new(Unit::Week, &utc).0.len(), 1);
+    }
+
+    #[test]
+    fn long_periods_group_by_week_month_and_year() {
+        // 2026-12-02 09:00 UTC, a Wednesday.
+        let now = 1_796_202_000;
+        let year = Calendar::new(365, 0, now);
+        assert_eq!(iso(year.first), "2025-12-03");
+        assert_eq!(year.units(), (Unit::Week, Unit::Month));
+        let weeks = Buckets::new(Unit::Week, &year);
+        assert_eq!(
+            weeks.dates()[0],
+            "2025-12-01",
+            "the Monday before the first day"
+        );
+        assert_eq!(weeks.dates().last().unwrap(), "2026-11-30");
+        assert_eq!(weeks.0.len(), 53);
+        let months = Buckets::new(Unit::Month, &year);
+        assert_eq!(months.dates()[0], "2025-12-01");
+        assert_eq!(
+            months.dates()[1],
+            "2026-01-01",
+            "December rolls into the next year"
+        );
+        assert_eq!(months.0.len(), 13);
+        assert_eq!(months.index(days_from_civil(2026, 2, 28)), 2);
+        assert_eq!(months.index(days_from_civil(2026, 3, 1)), 3);
+        assert_eq!(
+            Calendar::new(182, 0, now).units(),
+            (Unit::Week, Unit::Month)
+        );
+        assert_eq!(Calendar::new(90, 0, now).units(), (Unit::Day, Unit::Week));
+
+        // All time from a commit on 2005-07-13 (django's first).
+        let all = Calendar::since(1_121_212_800, 0, now);
+        assert_eq!(iso(all.first), "2005-07-13");
+        assert_eq!(all.units(), (Unit::Month, Unit::Year));
+        let years = Buckets::new(Unit::Year, &all);
+        assert_eq!(years.dates()[0], "2005-01-01");
+        assert_eq!(years.0.len(), 22);
+        assert_eq!(Buckets::new(Unit::Month, &all).0.len(), 6 + 20 * 12 + 12);
+        // A history younger than the period is charted by day.
+        assert_eq!(Calendar::since(now - 10 * DAY, 0, now).days, 11);
+        // A commit dated in the future starts today.
+        assert_eq!(Calendar::since(now + 5 * DAY, 0, now).days, 1);
+    }
+
+    #[test]
+    fn civil_dates_round_trip() {
+        assert_eq!(civil(0), (1970, 1, 1));
+        assert_eq!(civil(-1), (1969, 12, 31));
+        assert_eq!(days_from_civil(2000, 3, 1), 11_017);
+        assert_eq!(iso(days_from_civil(2024, 2, 29)), "2024-02-29");
+        for day in (-800_000..800_000).step_by(997) {
+            let (y, m, d) = civil(day);
+            assert_eq!(days_from_civil(y, m, d), day);
+        }
+    }
+
+    #[test]
+    fn folds_the_authors_past_the_limit() {
+        let author = |name: &str, commits: u32, timed: u32, me: bool| AuthorStats {
+            name: name.into(),
+            email: format!("{name}@x"),
+            me,
+            commits,
+            per_bucket: vec![commits, 0],
+            hours: f64::from(timed),
+            per_time: vec![f64::from(timed)],
+            timed,
+            added: 10,
+            removed: 1,
+        };
+        let authors = vec![
+            author("a", 9, 0, false),
+            author("b", 8, 0, false),
+            author("c", 7, 0, false),
+            author("me", 2, 0, true),
+            author("timed", 1, 1, false),
+            author("d", 1, 0, false),
+        ];
+        let (listed, others, folded) = fold_authors(authors, 2);
+        let names: Vec<&str> = listed.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["a", "b", "me", "timed"]);
+        assert_eq!(folded, 2);
+        let others = others.unwrap();
+        assert_eq!(others.name, "");
+        assert_eq!(others.commits, 8);
+        assert_eq!(others.per_bucket, [8, 0]);
+        assert_eq!(others.added, 20);
+        let (_, none, zero) = fold_authors(vec![author("a", 1, 0, false)], 2);
+        assert!(none.is_none());
+        assert_eq!(zero, 0);
     }
 
     #[test]
@@ -440,5 +733,16 @@ mod tests {
         let again = summary(&store, "r", &repo, 7, 0, now).unwrap();
         assert_eq!(again.scanned, 0, "the second read comes from the cache");
         assert_eq!(again.commits, 4);
+
+        // All time starts on the first commit's day: today, for this history.
+        let all = summary(&store, "r", &repo, 0, 0, now).unwrap();
+        assert!(all.all);
+        assert_eq!(all.days, 1);
+        assert_eq!(all.commits, 4);
+        assert_eq!(all.scanned, 0);
+        assert_eq!(all.unit, Unit::Day);
+        assert_eq!(all.buckets, std::slice::from_ref(&all.first_day));
+        assert_eq!(all.authors[0].per_bucket, [all.authors[0].commits]);
+        assert_eq!(all.others.map(|o| o.commits), None);
     }
 }

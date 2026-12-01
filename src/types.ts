@@ -36,6 +36,8 @@ export type Repo = {
 export type Discovery = {
   roots: string[];
   repos: Repo[];
+  /** Ids of the repos hidden from the rail. */
+  hidden: string[];
   elapsedMs: number;
   watchErrors: [string, string][];
 };
@@ -226,6 +228,8 @@ export type Notify = "rules" | "everything" | "off";
 export type RepoStatus = {
   id: string;
   notify: Notify;
+  /** Out of the rail, the background fetch, the notifications and the tray's count. */
+  hidden: boolean;
   unread: Unread | null;
   unreadError: string | null;
   fetch: FetchState;
@@ -284,13 +288,23 @@ export type OpStepEvent = { plan: number; index: number; state: "running" | "ok"
 
 export type OpResult = { ok: boolean; message: string; followUp: OpFollowUp | null };
 
-/** Commits per author per day, `time:` totals and hotspots of a period (stats::Summary). */
+/** How the stats group a period's days (stats::Unit); weeks start on Monday. */
+export type StatsUnit = "day" | "week" | "month" | "year";
+
+/** Commits per author over time, `time:` totals and hotspots of a period (stats::Summary). */
 export type StatsSummary = {
+  /** The period's length in days; for all time, from the first commit's day to today. */
   days: number;
-  /** The period's first day, local midnight in milliseconds. */
-  firstDay: number;
-  /** Monday of each week the period touches, local midnight in milliseconds. */
-  weeks: number[];
+  /** The period is all time. */
+  all: boolean;
+  /** The period's first day, YYYY-MM-DD. */
+  firstDay: string;
+  /** How the charts group the days, and the first day of each group (YYYY-MM-DD). */
+  unit: StatsUnit;
+  buckets: string[];
+  /** How the time: table groups them: by week, month or year. */
+  timeUnit: StatsUnit;
+  timeBuckets: string[];
   /** "origin's branches" or "local branches". */
   source: string;
   commits: number;
@@ -298,8 +312,12 @@ export type StatsSummary = {
   copies: number;
   /** Commits read from git now; the rest came from the cache. */
   scanned: number;
+  /** By commits: the first 100, plus you and anyone with time: lines. */
   authors: AuthorStats[];
-  /** Lines added and removed per day. */
+  /** The authors not listed, summed as one row with no name, and how many they are. */
+  others: AuthorStats | null;
+  otherAuthors: number;
+  /** Lines added and removed per group of `buckets`. */
   added: number[];
   removed: number[];
   files: Hotspot[];
@@ -317,10 +335,11 @@ export type AuthorStats = {
   email: string;
   me: boolean;
   commits: number;
-  perDay: number[];
+  /** One per entry of StatsSummary.buckets. */
+  perBucket: number[];
   hours: number;
-  /** One per entry of StatsSummary.weeks. */
-  perWeek: number[];
+  /** One per entry of StatsSummary.timeBuckets. */
+  perTime: number[];
   timed: number;
   added: number;
   removed: number;

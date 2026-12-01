@@ -10,6 +10,9 @@
 //!   network limiter: shortly after start, then every N minutes, and when asked. A fetch that
 //!   fails on credentials marks the repo, and background rounds skip it until a fetch started
 //!   by hand succeeds; nothing ever prompts.
+//!
+//! A hidden repo is left alone: no fetch round includes it, its unread count is not read, it
+//! never notifies, and the tray's total leaves it out, until it is shown again.
 
 pub mod rules;
 
@@ -93,6 +96,8 @@ pub struct RepoStatus {
     pub id: String,
     /// Which moves on origin notify.
     pub notify: Notify,
+    /// Out of the rail and of the schedule's work.
+    pub hidden: bool,
     /// None until counted.
     pub unread: Option<Unread>,
     /// Why the unread count could not be read.
@@ -105,6 +110,7 @@ impl RepoStatus {
         RepoStatus {
             id: id.to_string(),
             notify: Notify::Rules,
+            hidden: false,
             unread: None,
             unread_error: None,
             fetch: FetchState::default(),
@@ -112,7 +118,7 @@ impl RepoStatus {
     }
 }
 
-/// Unread commits over all repos, for the tray.
+/// Unread commits over all repos but the hidden ones, for the tray.
 #[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
 pub struct Totals {
     pub commits: u32,
@@ -200,6 +206,9 @@ enum Outcome {
 
 /// Lines a notification shows before "and N more".
 const NOTICE_LINES: usize = 4;
+
+/// The store's key for a hidden repo.
+pub const HIDDEN: &str = "hidden";
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -325,8 +334,6 @@ impl Schedule {
         Schedule { shared }
     }
 
-    /// The repos to look after from now on (after a scan). Their unread counts are read again,
-    /// and the first background round is scheduled if it was not.
     /// Sets which moves on a repo notify, and keeps it in the store.
     pub fn set_notify(&self, id: &str, level: Notify) {
         let s = &self.shared;
@@ -336,14 +343,42 @@ impl Schedule {
         s.update(id, |st| st.notify = level);
     }
 
+    /// Hides a repo or shows it again, and keeps that in the store. A repo shown again is
+    /// counted at once; what moved on its origin while it was hidden does not notify.
+    pub fn set_hidden(&self, id: &str, hidden: bool) {
+        let s = &self.shared;
+        let stored = if hidden {
+            s.store.save_pref(id, HIDDEN, "1")
+        } else {
+            s.store.delete_pref(id, HIDDEN)
+        };
+        if let Err(e) = stored {
+            s.report(None, "Could not store which repos are hidden", &e);
+        }
+        if !hidden {
+            lock(&s.known).remove(id);
+        }
+        s.update(id, |st| st.hidden = hidden);
+        if !hidden {
+            let _ = s.jobs.send(Job::Check(vec![id.to_string()]));
+        }
+    }
+
+    /// The repos to look after from now on (after a scan). Their unread counts are read again,
+    /// and the first background round is scheduled if it was not.
     pub fn set_repos(&self, targets: Vec<Target>) {
         let s = &self.shared;
         let levels = s.store.prefs("notify").unwrap_or_default();
+        let hidden = s.store.prefs(HIDDEN).unwrap_or_default();
         for t in &targets {
-            if let Some(level) = levels.get(&t.id) {
-                let level = Notify::parse(level);
-                s.update(&t.id, |st| st.notify = level);
-            }
+            let level = levels.get(&t.id).map(|l| Notify::parse(l));
+            let hide = hidden.contains_key(&t.id);
+            s.update(&t.id, |st| {
+                if let Some(level) = level {
+                    st.notify = level;
+                }
+                st.hidden = hide;
+            });
         }
         let records = s.store.fetch_states().unwrap_or_else(|e| {
             s.console.push(
@@ -481,7 +516,7 @@ impl Shared {
             }
             let status = entry.clone();
             let mut totals = Totals::default();
-            for s in all.values() {
+            for s in all.values().filter(|s| !s.hidden) {
                 if let Some(u) = &s.unread
                     && (u.commits > 0
                         || !u.created.is_empty()
@@ -540,9 +575,16 @@ impl Shared {
         }
     }
 
+    fn is_hidden(&self, id: &str) -> bool {
+        lock(&self.status).get(id).is_some_and(|s| s.hidden)
+    }
+
     /// Reads the repo's origin tips, notifies about what moved since the last read, and counts
-    /// what is unread since the snapshot.
+    /// what is unread since the snapshot. A hidden repo is left alone.
     fn observe(&self, t: &Target) {
+        if self.is_hidden(&t.id) {
+            return;
+        }
         let tips = match unread::origin_tips(&t.path) {
             Ok(tips) => tips,
             Err(e) => {
@@ -852,13 +894,15 @@ impl Shared {
         }
     }
 
-    /// Fetches every repo; a background round skips those whose last fetch failed to sign in.
+    /// Fetches every repo but the hidden ones; a background round also skips those whose last
+    /// fetch failed to sign in.
     fn round(&self, manual: bool) {
         let targets = lock(&self.targets).clone();
         let (run, paused): (Vec<Target>, Vec<Target>) = {
             let status = lock(&self.status);
             targets
                 .into_iter()
+                .filter(|t| !status.get(&t.id).is_some_and(|s| s.hidden))
                 .partition(|t| manual || !status.get(&t.id).is_some_and(|s| s.fetch.auth_failed))
         };
         let info = {
@@ -1008,6 +1052,7 @@ mod tests {
     #[derive(Default)]
     struct Recorded {
         statuses: Vec<RepoStatus>,
+        totals: Vec<Totals>,
         notices: Vec<(String, String)>,
         changed: Vec<Vec<String>>,
     }
@@ -1046,8 +1091,10 @@ mod tests {
     }
 
     impl Sink for Recorder {
-        fn status(&self, status: &RepoStatus, _: Totals) {
-            lock(&self.0).statuses.push(status.clone());
+        fn status(&self, status: &RepoStatus, totals: Totals) {
+            let mut seen = lock(&self.0);
+            seen.statuses.push(status.clone());
+            seen.totals.push(totals);
         }
         fn refs_changed(&self, ids: &[String]) {
             lock(&self.0).changed.push(ids.to_vec());
@@ -1320,5 +1367,70 @@ In all: 2 new commits on dev."
         );
         // The level is kept for the next run.
         assert_eq!(s.shared.store.prefs("notify").unwrap()[&s.target.id], "off");
+    }
+
+    #[test]
+    fn a_hidden_repo_is_left_alone_until_shown_again() {
+        let s = Setup::new();
+        let schedule = Schedule {
+            shared: Arc::clone(&s.shared),
+        };
+        let fetches = || {
+            s.console
+                .entries()
+                .iter()
+                .filter(|e| e.kind == EntryKind::Command)
+                .count()
+        };
+        let last_totals = || lock(&s.seen).totals.last().copied().unwrap_or_default();
+        s.shared.observe(&s.target);
+        s.push_by(OLGA, &["a.txt"]);
+        s.shared.fetch_one(&s.target, false);
+        s.shared.observe(&s.target);
+        assert_eq!(s.status().unread.unwrap().commits, 1);
+        assert_eq!(
+            last_totals(),
+            Totals {
+                commits: 1,
+                repos: 1
+            }
+        );
+        let notices = lock(&s.seen).notices.len();
+        assert_eq!(notices, 1);
+
+        schedule.set_hidden(&s.target.id, true);
+        assert!(s.status().hidden);
+        assert_eq!(last_totals(), Totals::default(), "the tray leaves it out");
+        // A scan keeps it hidden.
+        schedule.set_repos(vec![s.target.clone()]);
+        assert!(s.status().hidden);
+        // No round fetches it, in the background or by hand.
+        s.push_by(OLGA, &["b.txt"]);
+        s.shared.round(false);
+        s.shared.round(true);
+        assert_eq!(fetches(), 1);
+        // A fetch from elsewhere moves its refs: nothing is counted or told.
+        git_ok(&s.target.path, &["fetch", "-q", "origin"]);
+        s.shared.observe(&s.target);
+        assert_eq!(s.status().unread.unwrap().commits, 1);
+        assert_eq!(lock(&s.seen).notices.len(), notices);
+        assert_eq!(s.shared.store.prefs(HIDDEN).unwrap()[&s.target.id], "1");
+
+        // Shown again: counted at once, and what moved while it was hidden does not notify.
+        schedule.set_hidden(&s.target.id, false);
+        s.shared.observe(&s.target);
+        assert!(!s.status().hidden);
+        assert_eq!(s.status().unread.unwrap().commits, 2);
+        assert_eq!(
+            last_totals(),
+            Totals {
+                commits: 2,
+                repos: 1
+            }
+        );
+        assert_eq!(lock(&s.seen).notices.len(), notices);
+        assert!(s.shared.store.prefs(HIDDEN).unwrap().is_empty());
+        s.shared.round(false);
+        assert_eq!(fetches(), 2, "rounds fetch it again");
     }
 }
