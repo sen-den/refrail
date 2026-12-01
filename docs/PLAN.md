@@ -244,6 +244,12 @@ All three run the headless `claude -p` CLI in the repo with the user's own Claud
     - refrail looks at start and every six hours. "Update x.y.z ready" in the status bar opens a dialog that downloads, checks the signature, installs (the NSIS installer, passive) and restarts.
   - **Root folders.** A team build cannot assume `C:\dev`: the rail's ⚙ sets the folders, kept in the store. `REFRAIL_ROOTS` still wins when set; the default stays `C:\dev` or `~/dev`.
   - **CI on pull requests from forks** stays on: GitHub gives them no secrets and asks before running a first-time contributor's workflows. Releases run only on tags.
+- Changed after `v0.1.1` (2026-12-01), the author's call: **no installer on Windows and no self-updater anywhere.**
+  - An installer does nothing refrail needs. The exe is one 12 MB file with the UI and the C runtime inside it. It uses only what Windows 10 and 11 have (the Universal C runtime and WebView2), and keeps its data in the app data folder wherever it sits.
+  - The installer's own parts (NSIS with its `nsis_tauri_utils.dll`, which antivirus tools flag in unsigned installers) were the price of the self-updater, which needs an installer to run.
+  - So Windows ships the bare `refrail_windows_x64.exe` (`--no-bundle`, uploaded by `tauri-action`'s `uploadPlainBinary`). The bundle targets leave out NSIS and MSI, so no build makes them, and the Release workflow fails if NSIS parts turn up in the exe. macOS (`.dmg`) and Linux (AppImage, `.deb`, `.rpm`) stay as they were, without update files.
+  - Gone: `tauri-plugin-updater`, `tauri-plugin-process`, the status bar's update item, the update key in tauri.conf.json, the signing step and `latest.json`. A new version is a new download (docs/INSTALL.md).
+  - What the bare exe gives up: a Start menu entry and an uninstall entry, and on Windows the notifications show under PowerShell's name and icon, since only an installed app has its own identity.
 
 ## Stack
 
@@ -489,8 +495,8 @@ The author, after Stats proved useful, asked for three things; the decisions are
 - **`git replay`** is still marked experimental and does not replay merge commits; such branches get "rebase manually".
 - **Teammates' git versions:** 2.44+ is needed for the replay operations.
 - **Claude Code's flags move between versions.** The headless runs rely on `--restricted`, `--permission-prompts` and `--json-schema` (Claude Code 2.1). A version without them fails the run with Claude Code's own message, shown where the digest or review would be.
-- **Unsigned builds:** each teammate clicks through one OS prompt on first launch (SmartScreen "Run anyway", macOS "Open anyway"). Tauri's updater signs updates with its own keys, so auto-update works without paid OS code signing.
-- **The update key** is the one thing that cannot be replaced quietly: losing it or its password means a new key in a new version that everyone installs by hand once.
+- **Unsigned builds:** each teammate clicks through one OS prompt on first launch (SmartScreen "Run anyway", macOS "Open anyway"), unless the Windows exe was fetched with `gh release download` or `curl.exe`. Smart App Control, where it is on, blocks the unsigned exe outright.
+- **No self-update:** teammates replace the file by hand for each release, so an old version can linger on a machine. The Windows file keeps one name, so the same download command always fetches the newest.
 
 ## Before the first public push
 

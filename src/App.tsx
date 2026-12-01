@@ -13,7 +13,6 @@ import StatsView from "./stats/StatsView";
 import GithubDialog from "./GithubDialog";
 import CatchUp from "./claude/CatchUp";
 import ClaudeDialog from "./claude/ClaudeDialog";
-import UpdateItem from "./Updater";
 import RootsDialog from "./RootsDialog";
 import { colorId, type BranchActions } from "./branches";
 import { fileName } from "./FileTree";
@@ -634,7 +633,6 @@ export default function App() {
         <GitStatus />
         <GithubItem status={ghStatus} repo={ghRepo} onOpen={() => setGhDialog(true)} />
         <ClaudeItem status={claudeStatus} onOpen={() => setClaudeDialog(true)} />
-        <UpdateItem />
         <FetchStatus info={schedule} statuses={statuses} />
         {discovery && (
           <span className="status-item" title={discovery.roots.join("\n")}>

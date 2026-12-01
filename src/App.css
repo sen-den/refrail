@@ -2489,7 +2489,7 @@ textarea {
   cursor: pointer;
 }
 
-/* Phase 9: the root folders and the update item. */
+/* Phase 9: the root folders. */
 .roots-text {
   width: 100%;
   background: var(--bg);
@@ -2512,10 +2512,6 @@ textarea {
   padding: 0;
   color: var(--link);
   cursor: pointer;
-}
-
-.status-button.update-ready {
-  color: var(--link);
 }
 
 /* The view menu (the eye in the log toolbar) */

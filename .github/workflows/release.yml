@@ -1,8 +1,9 @@
 name: Release
 
-# Push a tag like v0.1.0 to build installers for all three OSes into a draft GitHub release,
-# with signed update files and latest.json for the self-updater. Check the draft, then publish
-# it: the updater only sees published releases. See docs/RELEASING.md.
+# Push a tag like v0.1.2 to build refrail for all three OSes into a draft GitHub release. Windows
+# gets the bare refrail.exe (no installer, so no NSIS or WiX parts at all); macOS gets .dmg files
+# and Linux an AppImage, a .deb and an .rpm. There is no self-updater: a new version is a new
+# download. Check the draft, then publish it. See docs/RELEASING.md.
 on:
   push:
     tags: ["v*"]
@@ -15,14 +16,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # --no-bundle builds only the executable; uploadPlainBinary puts it in the release.
           - platform: windows-latest
-            args: ""
+            args: "--no-bundle"
+            plain: true
           - platform: macos-latest
             args: "--target aarch64-apple-darwin"
+            plain: false
           - platform: macos-latest
             args: "--target x86_64-apple-darwin"
+            plain: false
           - platform: ubuntu-24.04
             args: ""
+            plain: false
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
@@ -48,19 +54,36 @@ jobs:
 
       - run: npm ci
 
+      # A cache restored from an older release could still hold that release's installers.
+      - name: No old installers
+        if: matrix.plain
+        shell: bash
+        run: rm -rf src-tauri/target/release/bundle
+
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # The updater key (npx tauri signer generate); the public half is in tauri.conf.json.
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "refrail ${{ github.ref_name }}"
           releaseBody: "How to install, and what to click past on first launch: https://github.com/sen-den/refrail/blob/main/docs/INSTALL.md"
           releaseDraft: true
           prerelease: false
-          includeUpdaterJson: true
-          # Windows updates with the NSIS installer, which the updater runs passively.
-          updaterJsonPreferNsis: true
+          includeUpdaterJson: false
+          uploadPlainBinary: ${{ matrix.plain }}
           args: ${{ matrix.args }}
+
+      # The Windows asset is the exe and nothing else: no installer, no NSIS plugin inside it.
+      - name: Check the Windows exe
+        if: matrix.plain
+        shell: bash
+        run: |
+          exe=src-tauri/target/release/refrail.exe
+          ls -la "$exe"
+          if grep -a -i -q "nsis_tauri_utils\|Nullsoft" "$exe"; then
+            echo "refrail.exe carries NSIS parts"; exit 1
+          fi
+          if ls src-tauri/target/release/bundle 2>/dev/null; then
+            echo "an installer was built"; exit 1
+          fi
+          echo "bare exe, no NSIS"

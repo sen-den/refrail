@@ -6,46 +6,51 @@ refrail is a git viewer in the spirit of the JetBrains Git log. It reads your re
 
 From the [latest release](https://github.com/sen-den/refrail/releases/latest):
 
-| System | File | Updates itself |
+| System | File | What to do with it |
 |---|---|---|
-| Windows 10/11 | `refrail_<version>_x64-setup.exe` (installs for you alone, no admin rights) or `refrail_<version>_x64_en-US.msi` | yes |
-| macOS, Apple silicon | `refrail_<version>_aarch64.dmg` | yes |
-| macOS, Intel | `refrail_<version>_x64.dmg` | yes |
-| Linux | `refrail_<version>_amd64.AppImage` | yes |
-| Linux, Debian or Ubuntu | `refrail_<version>_amd64.deb` | no: install each new `.deb` |
-| Linux, Fedora or RHEL | `refrail-<version>-1.x86_64.rpm` | no: install each new `.rpm` |
+| Windows 10/11 | `refrail_windows_x64.exe` | Nothing to install: put it in a folder of your choice and run it. Pin it to the taskbar or Start if you like. |
+| macOS, Apple silicon | `refrail_<version>_aarch64.dmg` | Open it and drag refrail into Applications. |
+| macOS, Intel | `refrail_<version>_x64.dmg` | Open it and drag refrail into Applications. |
+| Linux | `refrail_<version>_amd64.AppImage` | Make it executable (`chmod +x refrail_*.AppImage`) and run it. |
+| Linux, Debian or Ubuntu | `refrail_<version>_amd64.deb` | `sudo apt install ./refrail_*.deb` |
+| Linux, Fedora or RHEL | `refrail-<version>-1.x86_64.rpm` | `sudo dnf install ./refrail-*.rpm` |
+
+On Windows the newest exe always has the same link, so a command fetches it:
+
+```powershell
+gh release download -R sen-den/refrail -p refrail_windows_x64.exe --clobber
+```
 
 ## First launch
 
 The builds are not code-signed, so the system asks once.
 
-- **Windows:** SmartScreen says "Windows protected your PC". Click **More info**, then **Run anyway**.
+- **Windows:** SmartScreen says "Windows protected your PC". Click **More info**, then **Run anyway**. It asks only about files a browser downloaded: an exe fetched with `gh release download` (above) or `curl.exe` starts without the prompt.
 - **macOS:** "refrail cannot be opened". Open **System Settings → Privacy & Security** and click **Open Anyway** next to refrail. In a terminal, `xattr -dr com.apple.quarantine /Applications/refrail.app` does the same.
-- **Linux:** make the AppImage executable (`chmod +x refrail_*.AppImage`) and run it.
 
 ## What it needs
 
 - **git 2.44 or newer** on the PATH. The rebase operation uses `git replay`, which arrived in 2.44, and the branch board counts ahead and behind with git 2.41+.
+- **Windows:** the WebView2 runtime, which Windows 11 has and Windows 10 gets with Edge updates.
 - Optional, **the GitHub CLI** signed in (`gh auth login`), for open pull requests, the CI column and the CI gate on finalize. Without it, a personal access token can be saved from the **GitHub** item in the status bar.
 - Optional, **Claude Code** signed in (`claude auth login`), for the catch-up digest and the pre-finalize review. They run only when you click, with your own login, read only.
 
 ## Setting it up
 
 - **Root folders.** refrail looks for repositories in `C:\dev` on Windows and `~/dev` elsewhere. Click **⚙** at the top of the repository list to choose other folders.
-- **The tray.** Closing the window leaves refrail running in the tray, where it fetches every 10 minutes and notifies you about what matters to you. Quit from the tray icon's menu.
+- **The tray.** Closing the window leaves refrail running in the tray, where it fetches every 10 minutes and notifies you about what matters to you. Quit from the tray icon's menu. On Windows the bare exe has no installed app identity, so its notifications show under PowerShell's name and icon.
 - **Notifications.** Right-click a repository to set its level: by the rules (the default), about everything, or off. "Pin to top" is in the same menu.
 
-## Updates
+## New versions
 
-When a new version is out, the status bar says **Update x.y.z ready**. Click it, then **Install and restart**. The update is checked against refrail's signing key before it installs.
+refrail does not update itself. When a release is out, quit refrail from the tray and replace the file: the exe on Windows (the command above), the app in Applications on macOS, the AppImage or the package on Linux. Your settings and caches stay, since they live in the data folder below, not next to the app.
 
 ## What refrail talks to
 
 - Your git remotes: `git fetch` in the background, and `git push` only when you run an operation and confirm its commands.
 - `api.github.com`, for repositories whose origin is on GitHub, when GitHub is connected. It only reads.
 - Claude Code on your machine, only when you click Summarize or Review.
-- GitHub releases, to look for updates.
 
 ## Removing it
 
-Uninstall it like any app. Its own data (unread snapshots, caches, settings) lives in `%APPDATA%\io.github.sen-den.refrail` on Windows, `~/Library/Application Support/io.github.sen-den.refrail` on macOS, and `~/.local/share/io.github.sen-den.refrail` on Linux.
+Quit it from the tray and delete the exe (Windows), the app (macOS) or the AppImage, or uninstall the package (Linux). Its own data (unread snapshots, caches, settings) lives in `%APPDATA%\io.github.sen-den.refrail` on Windows, `~/Library/Application Support/io.github.sen-den.refrail` on macOS, and `~/.local/share/io.github.sen-den.refrail` on Linux; delete that folder too to leave nothing behind.
