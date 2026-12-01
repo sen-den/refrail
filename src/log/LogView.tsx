@@ -33,6 +33,8 @@ type Props = {
   me: Identity | null;
   /** Bumped when the repo's refs moved: reload, keeping the selection and the scroll. */
   version: number;
+  /** Bumped when the "new" marks changed without the refs moving: fetch the rows again. */
+  marks: number;
   /** A commit to select and scroll to (from the branch tree). */
   jump: { oid: string; name: string; seq: number } | null;
   onSelect: (oids: string[]) => void;
@@ -47,7 +49,7 @@ function range(a: number, b: number): Set<number> {
   return rows;
 }
 
-export default function LogView({ repo, filter, onFilter, refs, me, version, jump, onSelect }: Props) {
+export default function LogView({ repo, filter, onFilter, refs, me, version, marks, jump, onSelect }: Props) {
   const [summary, setSummary] = useState<GraphSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -178,6 +180,15 @@ export default function LogView({ repo, filter, onFilter, refs, me, version, jum
     [resetCache],
   );
   const refresh = useCallback(() => setManual((m) => m + 1), []);
+
+  // The repo was opened again: the same view, its rows with fresh "new" marks.
+  const markedFor = useRef(marks);
+  useEffect(() => {
+    if (markedFor.current === marks) return;
+    markedFor.current = marks;
+    if (summaryRef.current) resetCache(summaryRef.current.key, showLongEdgesRef.current);
+    setTick((t) => t + 1);
+  }, [marks, resetCache]);
 
   // Apply a scroll position chosen while loading, once the spacer has its new height.
   useLayoutEffect(() => {
@@ -471,6 +482,7 @@ const LogRow = memo(function LogRow({ index, row, selected, mine, onDown, onMove
     >
       {/* The same cells whether or not the row has arrived, so a recycled element keeps them. */}
       <div className="c-subject" style={{ paddingLeft: row ? graphWidth(row) : 0 }}>
+        {row?.unseen && <span className="unseen-dot" title="New on origin since you last opened this repo" />}
         <span className="subject-text">{row?.subject}</span>
         {row && <RefLabels refs={row.refs} />}
       </div>

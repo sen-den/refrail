@@ -79,6 +79,9 @@ textarea {
   grid-column: 1 / -1;
   display: flex;
   align-items: center;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
   padding: 0 12px;
   border-top: 1px solid var(--border);
   background: var(--bg);
@@ -116,6 +119,14 @@ textarea {
 
 .status-item {
   margin-left: 16px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The fetch state stays whole; the long root path gives way first. */
+.status-item.fetch-status {
+  flex: none;
 }
 
 /* Center: tabs and the log */
@@ -1286,4 +1297,147 @@ textarea {
 
 .menu-item:disabled:hover {
   background: none;
+}
+
+/* Unread and fetch state in the rail */
+
+.unread {
+  flex: none;
+  min-width: 16px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 15px;
+  text-align: center;
+}
+
+.unread.branches-only {
+  background: none;
+  border: 1px solid var(--accent);
+  color: var(--link);
+  line-height: 13px;
+}
+
+.fetch-warn {
+  flex: none;
+  color: var(--warn);
+  font-size: 12px;
+  cursor: help;
+}
+
+.fetch-warn.auth {
+  color: #f0776c;
+}
+
+.fetching {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid var(--faint);
+  border-top-color: var(--link);
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.icon-button:disabled {
+  color: var(--faint);
+  cursor: default;
+  background: none;
+}
+
+.menu-command {
+  margin-left: 10px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+/* A commit that arrived on origin since the repo was last opened */
+
+.unseen-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: #5fb865;
+}
+
+/* Console tab */
+
+.console {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 0 8px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.centry {
+  padding: 1px 12px;
+}
+
+.centry-line {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  white-space: nowrap;
+}
+
+.centry-time,
+.centry-ms {
+  flex: none;
+  color: var(--faint);
+}
+
+.centry-mark {
+  flex: none;
+  width: 14px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.centry-repo {
+  flex: none;
+  color: var(--link);
+}
+
+.centry-text {
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: pre-wrap;
+}
+
+.centry.notice .centry-text {
+  color: #e8c46a;
+}
+
+.centry.info .centry-text {
+  color: var(--muted);
+}
+
+.centry.failed .centry-text,
+.centry.failed .centry-mark {
+  color: #f0776c;
+}
+
+.centry-output {
+  margin: 0 0 2px 84px;
+  color: var(--muted);
+  white-space: pre-wrap;
+  font-family: inherit;
+}
+
+.statusbar > span:first-child {
+  flex: none;
 }

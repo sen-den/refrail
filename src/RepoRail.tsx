@@ -1,13 +1,21 @@
-import { useState } from "react";
-import type { Repo, Worktree } from "./types";
+import { useEffect, useState } from "react";
+import { clock, logDate } from "./format";
+import type { Repo, RepoStatus, Unread, Worktree } from "./types";
 
 type Props = {
   repos: Repo[] | null;
   error: string | null;
   selectedId: string | null;
+  statuses: Map<string, RepoStatus>;
   onSelect: (repo: Repo) => void;
   onRescan: () => void;
+  /** Fetch these repos now, or all of them with null. */
+  onFetch: (ids: string[] | null) => void;
+  onMarkRead: (repo: Repo) => void;
 };
+
+/** The command a fetch runs, shown before it runs. */
+export const FETCH_COMMAND = "git fetch --prune origin";
 
 function shortHead(wt: Worktree) {
   return wt.head ? wt.head.slice(0, 7) : "no commits";
@@ -32,8 +40,98 @@ function worktreeTitle(wt: Worktree) {
   return notes.join("\n");
 }
 
-export default function RepoRail({ repos, error, selectedId, onSelect, onRescan }: Props) {
+/** "just now", "5 min ago", "3 h ago", then the log's date form. */
+export function ago(ms: number, now = Date.now()): string {
+  const minutes = Math.floor((now - ms) / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  if (minutes < 12 * 60) return `${Math.floor(minutes / 60)} h ago`;
+  return logDate(ms / 1000);
+}
+
+function branchChanges(u: Unread): number {
+  return u.created.length + u.deleted.length + u.forced.length;
+}
+
+function list(label: string, names: string[]) {
+  if (names.length === 0) return null;
+  const shown = names.slice(0, 8).join(", ");
+  return `${label}: ${shown}${names.length > 8 ? ` and ${names.length - 8} more` : ""}`;
+}
+
+function unreadTitle(u: Unread): string {
+  const lines = [
+    u.commits > 0
+      ? `${u.commits} new ${u.commits === 1 ? "commit" : "commits"} on origin since you opened this repo (${logDate(u.since / 1000)})`
+      : `Branch changes on origin since you opened this repo (${logDate(u.since / 1000)})`,
+    list("New branches", u.created),
+    list("Deleted", u.deleted),
+    list("Force-pushed", u.forced),
+    "Open the repo to see them marked in the log; right-click: mark as read.",
+  ];
+  return lines.filter(Boolean).join("\n");
+}
+
+function UnreadBadge({ status }: { status: RepoStatus | undefined }) {
+  const u = status?.unread;
+  if (!u) return null;
+  const changes = branchChanges(u);
+  if (u.commits === 0 && changes === 0) return null;
+  return (
+    <span className={u.commits > 0 ? "unread" : "unread branches-only"} title={unreadTitle(u)}>
+      {u.commits > 0 ? (u.commits > 999 ? "999+" : u.commits) : `⎇${changes}`}
+    </span>
+  );
+}
+
+function FetchMark({ status }: { status: RepoStatus | undefined }) {
+  const f = status?.fetch;
+  if (!f) return null;
+  if (f.running) return <span className="fetching" title={`Fetching: ${FETCH_COMMAND}`} />;
+  if (f.error) {
+    const title = f.authFailed
+      ? `Fetch could not sign in; background fetch is paused for this repo until you fetch it by hand (right-click → Fetch now).\n\n${f.error}`
+      : `The last fetch failed${f.lastTry ? ` (${ago(f.lastTry)})` : ""}; it is tried again with the next round.\n\n${f.error}`;
+    return (
+      <span className={f.authFailed ? "fetch-warn auth" : "fetch-warn"} title={title}>
+        ⚠
+      </span>
+    );
+  }
+  return null;
+}
+
+function fetchLine(status: RepoStatus | undefined): string | null {
+  const f = status?.fetch;
+  if (!f) return null;
+  if (f.noOrigin) return "No origin remote: nothing to fetch";
+  if (f.lastOk) return `Fetched ${ago(f.lastOk)} (${clock(new Date(f.lastOk))})`;
+  return null;
+}
+
+export default function RepoRail({ repos, error, selectedId, statuses, onSelect, onRescan, onFetch, onMarkRead }: Props) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const [menu, setMenu] = useState<{ x: number; y: number; repo: Repo } | null>(null);
+  // Re-render once a minute so "5 min ago" stays true.
+  const [, setMinute] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setMinute((m) => m + 1), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const escape = (e: KeyboardEvent) => e.key === "Escape" && close();
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", escape);
+    window.addEventListener("blur", close);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", escape);
+      window.removeEventListener("blur", close);
+    };
+  }, [menu]);
 
   const toggle = (id: string) =>
     setCollapsed((prev) => {
@@ -43,13 +141,27 @@ export default function RepoRail({ repos, error, selectedId, onSelect, onRescan 
       return next;
     });
 
+  const fetchable = repos?.filter((r) => !r.error).length ?? 0;
+  const menuStatus = menu ? statuses.get(menu.repo.id) : undefined;
+  const menuUnread = menuStatus?.unread;
+
   return (
     <aside className="pane rail">
       <header className="pane-title with-action">
         <span>Repositories</span>
-        <button className="icon-button" title="Scan the root folders again" onClick={onRescan}>
-          ⟳
-        </button>
+        <span>
+          <button
+            className="icon-button"
+            title={`Fetch all ${fetchable} repos now: ${FETCH_COMMAND} in each`}
+            disabled={fetchable === 0}
+            onClick={() => onFetch(null)}
+          >
+            ⇣
+          </button>
+          <button className="icon-button" title="Scan the root folders again" onClick={onRescan}>
+            ⟳
+          </button>
+        </span>
       </header>
       {error && <p className="placeholder warn">{error}</p>}
       {!repos && !error && <p className="placeholder">Scanning…</p>}
@@ -60,12 +172,17 @@ export default function RepoRail({ repos, error, selectedId, onSelect, onRescan 
             const main = repo.worktrees.find((w) => w.main);
             const linked = repo.worktrees.filter((w) => !w.main);
             const open = !collapsed.has(repo.id);
+            const status = statuses.get(repo.id);
             return (
               <li key={repo.id} className={repo.submoduleOf ? "submodule" : undefined}>
                 <div
                   className={repo.id === selectedId ? "repo-row selected" : "repo-row"}
-                  title={repo.error ?? repo.path}
+                  title={repo.error ?? [repo.path, fetchLine(status)].filter(Boolean).join("\n")}
                   onClick={() => onSelect(repo)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    if (!repo.error) setMenu({ x: e.clientX, y: e.clientY, repo });
+                  }}
                 >
                   <span
                     className={linked.length ? "chevron" : "chevron empty"}
@@ -80,6 +197,8 @@ export default function RepoRail({ repos, error, selectedId, onSelect, onRescan 
                     {repo.submoduleOf && <span className="marker">sub</span>}
                     {repo.name}
                   </span>
+                  <UnreadBadge status={status} />
+                  <FetchMark status={status} />
                   {repo.error ? (
                     <span className="branch warn">unreadable</span>
                   ) : main ? (
@@ -111,6 +230,32 @@ export default function RepoRail({ repos, error, selectedId, onSelect, onRescan 
             );
           })}
         </ul>
+      )}
+      {menu && (
+        <div className="context-menu" style={{ left: menu.x, top: menu.y }} onMouseDown={(e) => e.stopPropagation()}>
+          <button
+            className="menu-item"
+            disabled={menuStatus?.fetch.running || menuStatus?.fetch.noOrigin}
+            title={`Runs ${FETCH_COMMAND} in ${menu.repo.path}`}
+            onClick={() => {
+              onFetch([menu.repo.id]);
+              setMenu(null);
+            }}
+          >
+            Fetch now <span className="menu-command">{FETCH_COMMAND}</span>
+          </button>
+          <button
+            className="menu-item"
+            disabled={!menuUnread || (menuUnread.commits === 0 && branchChanges(menuUnread) === 0)}
+            title="Take a new snapshot of the origin branches without opening the repo"
+            onClick={() => {
+              onMarkRead(menu.repo);
+              setMenu(null);
+            }}
+          >
+            Mark as read
+          </button>
+        </div>
       )}
     </aside>
   );

@@ -101,6 +101,8 @@ export type GraphRow = {
   refs: RefLabel[];
   inHead: boolean;
   isHead: boolean;
+  /** Arrived on origin since the repo was last opened. */
+  unseen?: boolean;
   lane: number;
   color: number;
   width: number;
@@ -170,3 +172,50 @@ export type Patch = {
 export type DiffSection = { oid: string | null; subject: string | null; patches: Patch[] };
 
 export type FileDiff = { sections: DiffSection[]; combined: boolean; truncated: boolean };
+
+/** What moved on origin since the repo was last opened (unread::Unread). */
+export type Unread = {
+  commits: number;
+  created: string[];
+  deleted: string[];
+  forced: string[];
+  /** When the repo was last opened, ms since the epoch. */
+  since: number;
+};
+
+export type FetchState = {
+  running: boolean;
+  lastOk: number | null;
+  lastTry: number | null;
+  error: string | null;
+  /** The last fetch failed to sign in: background fetch skips the repo until a fetch by hand. */
+  authFailed: boolean;
+  noOrigin: boolean;
+};
+
+export type RepoStatus = {
+  id: string;
+  unread: Unread | null;
+  unreadError: string | null;
+  fetch: FetchState;
+};
+
+export type Round = { started: number; ms: number; fetched: number; failed: number; paused: number; manual: boolean };
+
+export type ScheduleInfo = {
+  everyMinutes: number | null;
+  nextAt: number | null;
+  running: boolean;
+  lastRound: Round | null;
+};
+
+export type ConsoleEntry = {
+  id: number;
+  time: number;
+  kind: "command" | "notice" | "info";
+  repo: string | null;
+  text: string;
+  ok: boolean;
+  ms: number | null;
+  output: string;
+};

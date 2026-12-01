@@ -2,10 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import "./App.css";
-import RepoRail from "./RepoRail";
+import RepoRail, { FETCH_COMMAND, ago } from "./RepoRail";
 import BranchTree from "./BranchTree";
 import LogView from "./log/LogView";
 import Details from "./Details";
+import Console from "./Console";
 import DiffView, { type DiffTab } from "./diff/DiffView";
 import { fileName } from "./FileTree";
 import {
@@ -19,10 +20,12 @@ import {
   type LogFilter,
   type Refs,
   type Repo,
+  type RepoStatus,
+  type ScheduleInfo,
 } from "./types";
 
-const TABS = ["Log", "Stats"] as const;
-/** "Log", "Stats", or a Diff tab as `diff:<id>`. */
+const TABS = ["Log", "Stats", "Console"] as const;
+/** "Log", "Stats", "Console", or a Diff tab as `diff:<id>`. */
 type Tab = (typeof TABS)[number] | `diff:${number}`;
 /** Diff tabs kept open at most; opening another closes the oldest. */
 const MAX_DIFF_TABS = 10;
@@ -52,6 +55,44 @@ function GitStatus() {
     <span>
       git {info.version}
       {!info.replay_supported && <span className="warn"> · rebase operations need git 2.44+</span>}
+    </span>
+  );
+}
+
+/** The background fetch in the status bar: how the last round went and when the next one runs. */
+function FetchStatus({ info, statuses }: { info: ScheduleInfo | null; statuses: Map<string, RepoStatus> }) {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setTick((t) => t + 1), 30_000);
+    return () => clearInterval(timer);
+  }, []);
+  if (!info) return null;
+  const running = [...statuses.values()].filter((s) => s.fetch.running).length;
+  const failed = [...statuses.values()].filter((s) => s.fetch.error);
+  const paused = failed.filter((s) => s.fetch.authFailed).length;
+  const parts: string[] = [];
+  if (running > 0) parts.push(`fetching ${running}…`);
+  else if (info.lastRound) {
+    const r = info.lastRound;
+    parts.push(`fetched ${r.fetched} repos ${ago(r.started)} in ${(r.ms / 1000).toFixed(1)} s`);
+  }
+  if (info.everyMinutes === null) parts.push("background fetch off");
+  else if (info.nextAt && running === 0) {
+    const minutes = Math.max(0, Math.round((info.nextAt - Date.now()) / 60_000));
+    parts.push(minutes === 0 ? "next fetch in under a minute" : `next fetch in ${minutes} min`);
+  }
+  return (
+    <span
+      className="status-item fetch-status"
+      title={`Background fetch: ${FETCH_COMMAND} in every repo${info.everyMinutes ? `, every ${info.everyMinutes} min` : ""}, 4 at a time. The Console tab logs each one.`}
+    >
+      {parts.join(" · ")}
+      {failed.length > 0 && (
+        <span className="warn">
+          {" "}
+          · {failed.length} failed{paused > 0 ? ` (${paused} paused: sign-in)` : ""}
+        </span>
+      )}
     </span>
   );
 }
@@ -111,6 +152,40 @@ export default function App() {
   const [railWidth, setRailWidth] = useWidth("rail", 210);
   const [treeWidth, setTreeWidth] = useWidth("branches", 160);
   const [detailsWidth, setDetailsWidth] = useWidth("details", 360);
+  const [statuses, setStatuses] = useState<Map<string, RepoStatus>>(new Map());
+  const [schedule, setSchedule] = useState<ScheduleInfo | null>(null);
+  // Bumped when the open repo's "new" marks were recounted without its refs moving (it was
+  // opened), so the log fetches its rows again.
+  const [marks, setMarks] = useState(0);
+
+  const putStatus = useCallback(
+    (s: RepoStatus) =>
+      setStatuses((prev) => {
+        const next = new Map(prev);
+        next.set(s.id, s);
+        return next;
+      }),
+    [],
+  );
+
+  // Unread counts and fetch state: what the core has so far, then every change.
+  useEffect(() => {
+    const status = listen<RepoStatus>("repo-status", (event) => putStatus(event.payload));
+    const info = listen<ScheduleInfo>("schedule", (event) => setSchedule(event.payload));
+    invoke<RepoStatus[]>("repo_statuses").then((all) =>
+      setStatuses((prev) => {
+        // Events may have brought newer ones already.
+        const next = new Map(prev);
+        for (const s of all) if (!next.has(s.id)) next.set(s.id, s);
+        return next;
+      }),
+    );
+    invoke<ScheduleInfo>("schedule_info").then((i) => setSchedule((prev) => prev ?? i));
+    return () => {
+      status.then((stop) => stop());
+      info.then((stop) => stop());
+    };
+  }, [putStatus]);
 
   const reposRef = useRef<Repo[] | null>(null);
   reposRef.current = repos;
@@ -184,8 +259,50 @@ export default function App() {
     };
   }, [selectedPath]);
 
+  // Opening a repo marks what arrived since it was last opened and clears its badge.
+  const selectedRepoId = selectedPath ? selected?.id : null;
+  const markOpen = useCallback(
+    (id: string, path: string, isCancelled: () => boolean = () => false) => {
+      invoke<RepoStatus>("unread_open", { id, path })
+        .then((s) => {
+          if (isCancelled()) return;
+          putStatus(s);
+          setMarks((m) => m + 1);
+        })
+        .catch(() => {
+          /* no origin refs to read; nothing is marked */
+        });
+    },
+    [putStatus],
+  );
+  useEffect(() => {
+    if (!selectedPath || !selectedRepoId) return;
+    let cancelled = false;
+    markOpen(selectedRepoId, selectedPath, () => cancelled);
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedRepoId, selectedPath, markOpen]);
+
+  const fetchRepos = useCallback((ids: string[] | null) => {
+    invoke("fetch_repos", { ids });
+  }, []);
+
+  const markRead = useCallback(
+    (repo: Repo) => {
+      invoke<RepoStatus>("unread_mark_read", { id: repo.id, path: repo.path })
+        .then(putStatus)
+        .catch(() => {});
+    },
+    [putStatus],
+  );
+
   const open = (repo: Repo) => {
-    if (repo.id === selectedId) return;
+    if (repo.id === selectedId) {
+      // Clicking the open repo again opens it again: what was new is now seen.
+      if (!repo.error) markOpen(repo.id, repo.path);
+      return;
+    }
     localStorage.setItem(LAST_REPO, repo.id);
     setSelectedId(repo.id);
     setFilter(NO_FILTER);
@@ -245,7 +362,16 @@ export default function App() {
           : `${railWidth}px 4px ${treeWidth}px 4px 1fr 4px ${detailsWidth}px`,
       }}
     >
-      <RepoRail repos={repos} error={scanError} selectedId={selectedId} onSelect={open} onRescan={scan} />
+      <RepoRail
+        repos={repos}
+        error={scanError}
+        selectedId={selectedId}
+        statuses={statuses}
+        onSelect={open}
+        onRescan={scan}
+        onFetch={fetchRepos}
+        onMarkRead={markRead}
+      />
       <Splitter width={railWidth} onWidth={setRailWidth} />
 
       {selected && !selected.error ? (
@@ -291,6 +417,7 @@ export default function App() {
               refs={refs}
               me={me}
               version={version}
+              marks={marks}
               jump={jump}
               onSelect={setSelection}
             />
@@ -300,6 +427,11 @@ export default function App() {
         )}
         {tab === "Stats" && (
           <div className="placeholder">Branch board, activity, time totals and hotspots arrive in phase 6.</div>
+        )}
+        {tab === "Console" && (
+          <div className="tab-body">
+            <Console />
+          </div>
         )}
         {selected &&
           !selected.error &&
@@ -325,6 +457,7 @@ export default function App() {
 
       <footer className="statusbar">
         <GitStatus />
+        <FetchStatus info={schedule} statuses={statuses} />
         {discovery && (
           <span className="status-item" title={discovery.roots.join("\n")}>
             {discovery.repos.length} repos under {discovery.roots.join(", ")} · scanned in {discovery.elapsedMs} ms
