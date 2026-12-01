@@ -7,7 +7,7 @@ const SEVERITY = { high: "High", medium: "Medium", low: "Low" } as const;
 
 /**
  * In the finalize dialog: Claude's review of what the finalize would land, asked for by a
- * click (a minute or two) and cached per trunk tip and branch tip. Advice, not a gate.
+ * click (a few minutes) and cached per trunk tip and branch tip. Advice, not a gate.
  */
 export default function Review({ repo, branch, claude }: { repo: Repo; branch: string; claude: ClaudeStatus }) {
   const [state, setState] = useState<ReviewState | null>(null);
@@ -53,7 +53,7 @@ export default function Review({ repo, branch, claude }: { repo: Repo; branch: s
       {!review && (
         <div className="op-review-ask">
           <button className="apply secondary" disabled={running || !claude.loggedIn || !state} onClick={run}>
-            {running ? "Claude is reviewing… (a minute or two)" : "Review with Claude"}
+            {running ? "Claude is reviewing… (a few minutes)" : "Review with Claude"}
           </button>
           <span className="muted">
             {claude.loggedIn

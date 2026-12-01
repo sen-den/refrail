@@ -23,8 +23,10 @@ const WALK: usize = 4000;
 const BODY_LINES: usize = 6;
 /// A summary needs no deep reasoning: the faster model.
 const MODEL: &str = "sonnet";
-const BUDGET_USD: f64 = 0.5;
-const TIMEOUT: Duration = Duration::from_secs(180);
+/// 30 commits cost $0.34 when measured (Claude read the checkout too); 150 take more.
+const BUDGET_USD: f64 = 1.5;
+/// 30 commits took 39 s when measured.
+const TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

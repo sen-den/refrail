@@ -156,11 +156,15 @@ pub fn parse(stdout: &str) -> Result<Answered, String> {
         .map_err(|e| format!("Claude Code's answer is not JSON ({e})"))?;
     let result = v["result"].as_str().unwrap_or_default();
     if v["is_error"].as_bool() == Some(true) {
-        return Err(if result.is_empty() {
+        let reason = v["terminal_reason"].as_str().unwrap_or("an error");
+        return Err(if reason == "budget_exhausted" {
             format!(
-                "Claude Code stopped: {}",
-                v["terminal_reason"].as_str().unwrap_or("an error")
+                "Claude Code stopped at its cost cap before answering ({} turns, ${:.2}).",
+                v["num_turns"].as_u64().unwrap_or(0),
+                v["total_cost_usd"].as_f64().unwrap_or(0.0)
             )
+        } else if result.is_empty() {
+            format!("Claude Code stopped: {reason}")
         } else {
             result.to_string()
         });
@@ -299,6 +303,11 @@ mod tests {
             "Failed to authenticate: OAuth session expired and could not be refreshed"
         );
         assert!(parse("not json").unwrap_err().contains("not JSON"));
+        let capped = r#"{"is_error":true,"result":"","terminal_reason":"budget_exhausted","num_turns":9,"total_cost_usd":2.0412}"#;
+        assert_eq!(
+            parse(capped).unwrap_err(),
+            "Claude Code stopped at its cost cap before answering (9 turns, $2.04)."
+        );
     }
 
     #[test]

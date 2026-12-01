@@ -209,7 +209,8 @@ All three run the headless `claude -p` CLI in the repo with the user's own Claud
     - When it is not installed, nothing about Claude shows. When it is installed but not signed in, the status bar says "Claude: sign in", and its dialog opens `claude auth login` in a terminal window.
   - **Headless runs.**
     - Flags: `claude -p --output-format json --restricted --tools Read,Grep,Glob --allowedTools Read,Grep,Glob --permission-prompts none --no-session-persistence --max-budget-usd N --json-schema <schema>`, with the prompt on stdin, in the repo's folder.
-    - What they rule out: no tool that runs commands or code, no user or project settings (so no hooks), every other permission denied without asking, nothing in the user's session list, and a cost cap.
+    - What they rule out: no tool that runs commands or code, no user or project settings (so no hooks), every other permission denied without asking, and nothing in the user's session list.
+    - Limits: a cost cap ($1.50 for a digest, $5 for a review) and a timeout (5 and 10 minutes), set from real runs (see Progress).
     - Spawned through git.rs under git's rules, with their own limiter of 2 (apart from git's) and a timeout.
     - refrail writes the git facts into the prompt; Claude may read files for context.
     - Answers are structured, cached in SQLite (`claude_answer`), and logged in the Console with their model, time and cost.
@@ -349,7 +350,10 @@ Total: about 30–40 agent hours with phase 10. Phases 6, 7 and 8 do not depend 
     - The flags: both headless runs got exactly the read-only flags (`--restricted`, `--tools Read,Grep,Glob`, `--permission-prompts none`, `--no-session-persistence`, a $0.50 or $2.00 cap), in the repo's folder, with the prompt on stdin.
     - Review: the finalize dialog of `feature-ready` showed a MEDIUM and a LOW risk with their files.
     - Hand-offs: "Hand the risks to Claude…" opened the stand-in in the repo (the branch is not checked out anywhere). The blocked rebase of `wip` opened it in the worktree that has `wip` checked out. Both prompts arrived whole, backticks included, as one argument.
-  - Not checked against the real Claude Code: the standalone CLI's sign-in had expired on this machine (`claude auth status` says `loggedIn: false`), and signing in is the user's to do. Its output format (the result message with `structured_output`) was read from the CLI itself and is covered by the parser's tests.
+  - Checked against the real Claude Code (2.1.333, signed in through claude.ai) with the example `claude_check`, which runs the app's own digest and review code:
+    - Digest of ksu24.fabs_v2's last 3 days (30 commits): Sonnet, 39 s, $0.34 (notional on the plan). A headline, five sections citing their commits, and an attention list that caught a payroll migration whose rollback looks fragile. Claude read the checkout too, within the read-only tools.
+    - Review of ksu24.front-new's `themed-winter` (one commit, 3,578 lines, a diff of 157,000 characters, so cut): the first try stopped at the $2 cap before answering. With the cap at $5 and the prompt telling Claude to read files only where the diff leaves a question open, Claude Code's default model (Opus 5) answered in 270 s for $2.65, with 11 specific risks (an accessory key reused so saved works change, a Popconfirm around a component that cannot take a ref, a dependency on backend validation not in the branch).
+    - From these runs: the caps went to $1.50 for a digest and $5 for a review, the timeouts to 5 and 10 minutes, and a run stopped at its cap now says so.
 
 ## From daily use after M2 (2026-12-01)
 

@@ -19,8 +19,10 @@ pub const MAX_DIFF: usize = 120_000;
 const MAX_COMMITS: usize = 100;
 /// A review is worth the strongest model: Claude Code's default.
 const MODEL: Option<&str> = None;
-const BUDGET_USD: f64 = 2.0;
-const TIMEOUT: Duration = Duration::from_secs(420);
+/// A 3,600-line feature ran past $2 when measured: the default model reads around the diff.
+const BUDGET_USD: f64 = 5.0;
+/// A 3,600-line feature took 270 s when measured.
+const TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -118,7 +120,8 @@ pub fn prompt(repo: &str, branch: &str, trunk: &str, m: &Material) -> String {
     format!(
         "You are reviewing the branch {branch} of {repo} before it is fast-forwarded into {trunk}: its commits land \
          on {trunk} exactly as they are. The working directory is a checkout of this repository that may be on another \
-         branch; the diff below is what lands. You may read files here for context.\n\n\
+         branch; the diff below is what lands. Read files here only where the diff leaves a question open; do not survey \
+         the code base.\n\n\
          List the risks a careful reviewer would raise: bugs and regressions, breaking changes (APIs, database \
          migrations, configuration, stored data), security problems, missing or weakened tests, and changes that go \
          against how the code base already does things. Give each a severity (high: would break something or lose \
