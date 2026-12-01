@@ -74,14 +74,14 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
   - Long edges use the JetBrains rule: when over 10% of the edges in the first 20,000 rows span 30+ rows, edges of 30+ rows keep one row at each end; otherwise only edges of 1,000+ rows are cut, keeping 250 rows at each end.
   - The log is `git log --all --topo-order`, which includes every worktree's HEAD, minus `refs/stash`, notes, prefetch, filter-branch backups, replace and bisect refs.
   - Rows are 20 px with 14 px lanes and 3.6 px dots: the JetBrains 22/16/4 px scaled to the row. The HEAD commit is a ringed dot (`HeadNodePainter`). Rows HEAD reaches get the "current branch" tint (`#1d2335` in the reference), the selection is `#2b4372`.
-  - Lane colors map the color id onto a 12-color palette, ordered so `dev` lands on the olive of the reference. JetBrains' own palette class was not found in intellij-community, so the hues are matched by eye.
+  - Lane colors: phases 2–9 mapped the color id onto a 12-color palette matched by eye to the reference (JetBrains' palette class was not found in intellij-community). Phase 10 turned each id into its own hue, with `dev`, `main` and `master` fixed; see "From daily use after M2", item 4.
   - Ref labels sit at the right end of the subject, a local branch and its remote copies on one commit grouped as `origin & dev`; more than three groups fold into `+N`.
   - Author names and emails go through `.mailmap` (`%aN`/`%aE`). "Me" is `user.name`/`user.email` plus what `git check-mailmap` maps them to; those authors are bold.
 - Filters: branch, user, date, paths; text and hash search with regex and case toggles.
   - Branches and paths go to the graph's own `git log` (`--parents`, so git rewrites parents past commits that miss the paths). Users, dates and text are matched by a second `git log --format=%H` over the same refs and paths, and the view is narrowed in Rust: git leaves the parents of `--author`/`--grep` results dangling (measured on ksu24.front-new: 18 of 40), so each shown commit links to its nearest shown ancestors by a dotted edge. A hex text of 4+ digits also matches commit ids.
   - "Collapse linear branches" hides the middle of every linear run (one parent, one child, no ref, not HEAD) and joins its ends by a dotted edge; clicking a dotted edge expands all of them (JetBrains expands one fragment).
   - The app keeps up to 4 laid-out views (the full history and filtered ones) keyed by repo and filter; a `repo-changed` event drops all views of that repo and the open one reloads, keeping the selection and the top row by commit id.
-- Branch tree: click shows the branch's commit in the log, double-click filters the log to it (JetBrains checks out on double-click; refrail never does). Favorites are kept in the webview's local storage per repo (the SQLite store from phase 4 does not hold them yet); `master`, `main`, `dev` and their `origin/` copies start starred.
+- Branch tree: since phase 10 a click highlights the branch's commits and shows its tip, and a double-click filters the log to it (JetBrains checks out on double-click; refrail never does). The panel starts folded into a strip. Favorites are kept in the webview's local storage per repo; `master`, `main`, `dev` and their `origin/` copies start starred.
 - Details: the changed files of the selection as one tree (up to 100 commits, folded oldest first, merges against their first parent, single-folder chains compacted as `src\shared\components`), messages of up to 10 commits, and "In N branches" for up to 3.
 - Multi-select and keyboard navigation.
 - A CI check column from GitHub. Phase 2 leaves a 24 px empty column for it.
@@ -355,26 +355,40 @@ Total: about 30–40 agent hours with phase 10. Phases 6, 7 and 8 do not depend 
     - Review of ksu24.front-new's `themed-winter` (one commit, 3,578 lines, a diff of 157,000 characters, so cut): the first try stopped at the $2 cap before answering. With the cap at $5 and the prompt telling Claude to read files only where the diff leaves a question open, Claude Code's default model (Opus 5) answered in 270 s for $2.65, with 11 specific risks (an accessory key reused so saved works change, a Popconfirm around a component that cannot take a ref, a dependency on backend validation not in the branch).
     - From these runs: the caps went to $1.50 for a digest and $5 for a review, the timeouts to 5 and 10 minutes, and a run stopped at its cap now says so.
 
+- [x] Phase 10: from daily use (the section after Progress). Pinned repos, per-repo notification levels, one branch order, a color per branch everywhere with the trunks fixed, the branch panel folded to a strip with its menu on the log's ref labels, highlight and collapse and hide from the graph, a shorter "In N branches", and the log flicker fixed. 130 tests in all. Checked in a release build:
+  - **Sandbox.**
+    - Collapse: clicking a six-commit branch's edge took the log from 49 to 44 commits, and its chip expanded it again.
+    - Hide: "Hide long and origin/long" took the log to 43 commits under "1 branch hidden".
+    - Highlight: from the label's menu it lit the lane and the tree's row, and Esc cleared it.
+    - dev's line stayed olive below the branches that grow from it.
+    - Notifications: Everything added "In all: 3 new commits on fresh-idea and topic"; Off logged "origin/dev moved: 1 commit by Olga (not shown…)".
+    - Pin: pinning ksu24.back put it first in the rail.
+  - **ksu24.back, read only.** Clicking `academic_planning_v1_backup`'s edge (the case from the author's screenshot) collapsed its 42 commits (21,017 → 20,975). A commit deep in the history read "In 172 branches: HEAD, dev, origin/dev, … and 164 more".
+
 ## From daily use after M2 (2026-12-01)
 
-What the author noted after a day on refrail, and where each point goes. Phase 10 collects the work; it does not depend on phases 7–9.
+What the author noted after a day on refrail, and what came of each point. The author chose the three open questions (the recommended answer each time); phase 10 built the rest.
 
-1. **Pin repos to the top of the rail.** Planned (phase 10). "Pin to top" in the rail's context menu, pins kept in the SQLite store, pinned repos in pin order above the rest.
-2. **Per-repo notifications ("new commits in X").** To discuss; a proposal for phase 10. Today the rules notify about the trunk, your branches and force-pushes in every repo. A watch level per repo in the rail's menu would add to that: **Rules** (the default, as now), **Everything** (one toast per fetch that brought anything: "ksu24.back: 12 new commits on 4 branches"), **Off**.
-3. **A count of new commits since you last looked, across all origin branches.** Already there since phase 4: the blue number on the rail. The orange dot is something else: a worktree with uncommitted changes.
-4. **Branch order and colors.**
-   - Order: planned (phase 10). The branch tree and every branch list will use one order: HEAD, `master`, `main`, `dev`, favorites, your own branches, then the rest by last commit.
-   - Colors: to discuss. Branches already get a color from their name (the JetBrains `13 × hashCode`), but folded onto 12 lane colors, and only the graph shows it.
-   - The proposal follows django-model2puml (`app_name_to_colour`: md5 of the name → a hue): a hue from a hash of the name, at a lightness and chroma fixed for the dark theme. It would show as a dot beside every branch in the tree, on its ref labels and on its lane.
-   - The cost: many more distinct hues than 12, though two branches can still come out close. The trunk keeps a fixed color.
-5. **The branch tree panel steals attention from commits.** To discuss before phase 10.
-   - The proposal: collapse the panel to a narrow strip by default (a toggle brings it back, remembered).
-   - Its actions move to where the commits are: right-click a ref label in the log for the branch menu, Sync and Clean up in the log toolbar, and finalize on the board.
-   - Clicking a branch highlights its commits in place instead of jumping away.
-6. **Act on a branch from the graph.** Planned (phase 10).
-   - Hovering an edge highlights that branch's segment up and down the graph, as JetBrains does.
-   - Clicking the highlighted segment collapses its commits, keeping the last one.
-   - A ref label's menu gets "Hide branch"; hidden branches leave the log until unhidden from a chip in the toolbar ("3 hidden").
+1. **Pin repos to the top of the rail.** Done. "Pin to top" and "Unpin" in the rail's context menu; pinned repos come first, in the order they were pinned, with a line under the last. The pins live in the webview's storage, like the favorites (a UI preference the Rust side never needs).
+2. **Per-repo notifications.** Done. The rail's context menu sets a level per repo, kept in the SQLite store (`repo_pref`):
+   - **Rules** (the default): as before.
+   - **Everything**: the rules, plus a line for anything new, such as "In all: 3 new commits on fresh-idea and topic."
+   - **Off**: nothing is shown, the Console still logs it with "(not shown: notifications are off for this repo)", the badge still counts, and the rail marks the repo with 🔕.
+3. **A count of new commits since you last looked, across all origin branches.** Already there since phase 4: the blue number on the rail. The orange dot is a worktree with uncommitted changes.
+4. **Branch order and colors.** Done.
+   - Order: one everywhere (the branch tree, the details pane): `master`, `main`, `dev` (each local before its origin copy), favorites, your own branches (you wrote the tip), then the newest. The refs now carry the tip's date and author for it.
+   - Colors: a hue from a hash of the branch's color id (the same JetBrains `13 × hashCode` the lanes already used, spread by a golden-ratio mix), at one OKLCH lightness and chroma for the dark theme, in the spirit of django-model2puml's `app_name_to_colour`. `dev` keeps the reference olive and `main`/`master` a fixed blue. The same color is on the lane, on the ref label's icon, as a dot in the branch tree, and beside each name under "In N branches".
+   - A trunk keeps its color down its own line even when a branch grows from its tip. In the JetBrains layout such a tip is no head, and its line took the first branch's color, which contradicted the tree's dot. Only colors change; the lanes stay as laid out.
+5. **The branch panel.** Done.
+   - It starts folded into a narrow "Branches" strip; « folds it again, and the choice is remembered.
+   - Right-clicking a ref label in the log opens the same branch menu as the tree: highlight, show, show only, hide, compare, new branch, finalize, rebase, delete.
+   - Sync and Clean up moved to the log toolbar.
+   - Clicking a branch in the tree highlights its commits (and shows its tip) instead of filtering; a double-click still filters.
+6. **Act on a branch from the graph.** Done.
+   - Hovering a dot or an edge highlights that branch: its lane thicker, the rest dimmed.
+   - Clicking an edge collapses the branch's run into one dotted edge, keeping its tip and the commit it forked from. A "1 collapsed" chip in the toolbar, or a click on the dotted edge, expands it again.
+   - "Hide" in a ref label's menu leaves the branch (and its origin copy) out of the log. A chip such as "1 branch hidden" shows them again, and hidden branches are kept per repo.
+   - A highlight from the tree or a menu stays until Esc, or a click on its chip.
 7. **Rows below a commit flicker deep in a long history, until a commit is clicked.** Fixed the same day.
    - Cause: once the log's row cache was full (30 chunks of 200 rows), `LogView` dropped the chunk farthest from the chunk that just arrived, not the one farthest from the viewport.
    - So with the selection near the top and the view deep in the history, loading the view's chunk evicted the selection's chunk, and re-fetching that evicted the view's bottom chunk, over and over. Clicking a commit in view moved the selection there and ended the loop.
@@ -382,7 +396,7 @@ What the author noted after a day on refrail, and where each point goes. Phase 1
    - Checked on ksu24.back (21,017 rows) with row 0 selected, scrolling 100 rows at a time:
      - Before, idle at row 12,000, 13 of 30 samples taken 100 ms apart had blank rows.
      - After, none of 30 at row 12,000, none of 30 at row 20,000, and none of 20 back at the top.
-8. **"In 307 branches: …" lists every one.** Planned (phase 10). The details pane will list branches in the same order as item 4 and show the first 8, with "and 299 more" to expand.
+8. **"In 307 branches" listed every one.** Done. The details pane lists them in the order of item 4, with a color dot each, and shows the first 8 with "and N more" to expand.
 
 ## Targets
 
