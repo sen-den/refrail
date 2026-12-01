@@ -1,6 +1,6 @@
 //! The SQLite store in the app data directory: the unread snapshots and the background-fetch
-//! state (phase 4), the per-commit stats cache (phase 6) and the CI cache (phase 7). The digest
-//! cache comes later.
+//! state (phase 4), the per-commit stats cache (phase 6), the CI cache (phase 7), and Claude's
+//! digests and reviews (phase 8).
 //!
 //! A failure to write is reported and otherwise ignored: losing a snapshot only makes a badge
 //! count from an older one.
@@ -36,7 +36,7 @@ pub struct FetchRecord {
     pub auth_failed: bool,
 }
 
-const SCHEMA_VERSION: i32 = 3;
+const SCHEMA_VERSION: i32 = 4;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS snapshot (
@@ -80,6 +80,13 @@ CREATE TABLE IF NOT EXISTS ci_check (
     settled INTEGER NOT NULL,
     fetched INTEGER NOT NULL,
     PRIMARY KEY (repo, oid)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS claude_answer (
+    repo   TEXT NOT NULL,
+    kind   TEXT NOT NULL,
+    key    TEXT NOT NULL,
+    answer TEXT NOT NULL,
+    PRIMARY KEY (repo, kind, key)
 ) WITHOUT ROWID;
 ";
 
@@ -333,6 +340,37 @@ impl Store {
         tx.commit()
     }
 
+    /// A cached Claude answer (JSON) of `kind` ("digest", "review") for `key` (a range).
+    pub fn claude_answer(
+        &self,
+        repo: &str,
+        kind: &str,
+        key: &str,
+    ) -> rusqlite::Result<Option<String>> {
+        self.conn()
+            .query_row(
+                "SELECT answer FROM claude_answer WHERE repo = ?1 AND kind = ?2 AND key = ?3",
+                params![repo, kind, key],
+                |r| r.get(0),
+            )
+            .optional()
+    }
+
+    pub fn save_claude_answer(
+        &self,
+        repo: &str,
+        kind: &str,
+        key: &str,
+        answer: &str,
+    ) -> rusqlite::Result<()> {
+        self.conn().execute(
+            "INSERT INTO claude_answer (repo, kind, key, answer) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (repo, kind, key) DO UPDATE SET answer = excluded.answer",
+            params![repo, kind, key, answer],
+        )?;
+        Ok(())
+    }
+
     pub fn save_fetch(&self, repo: &str, record: &FetchRecord) -> rusqlite::Result<()> {
         self.conn().execute(
             "INSERT INTO fetch_state (repo, last_ok, last_try, error, auth_failed)
@@ -458,6 +496,29 @@ mod tests {
             done
         );
         assert!(store.ci_checks("o/other", &[oid]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn keeps_claude_answers_per_kind_and_range() {
+        let store = Store::in_memory();
+        assert_eq!(store.claude_answer("r", "digest", "k").unwrap(), None);
+        store
+            .save_claude_answer("r", "digest", "k", "{\"a\":1}")
+            .unwrap();
+        store
+            .save_claude_answer("r", "review", "k", "{\"b\":2}")
+            .unwrap();
+        store
+            .save_claude_answer("r", "digest", "k", "{\"a\":3}")
+            .unwrap();
+        assert_eq!(
+            store.claude_answer("r", "digest", "k").unwrap().as_deref(),
+            Some("{\"a\":3}")
+        );
+        assert_eq!(
+            store.claude_answer("r", "review", "k").unwrap().as_deref(),
+            Some("{\"b\":2}")
+        );
     }
 
     #[test]

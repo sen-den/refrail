@@ -84,6 +84,9 @@ pub struct Blocked {
     pub message: Option<String>,
     /// The message is a prompt for Claude (a hand-off), not a note for a person.
     pub handoff: bool,
+    /// For a hand-off: the folder to open Claude in (the worktree that has the branch checked
+    /// out, or the repo).
+    pub workdir: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -244,16 +247,36 @@ impl Draft {
             reason: reason.into(),
             message: None,
             handoff: false,
+            workdir: None,
         });
         self.steps.clear();
         self
     }
 
-    fn block_with(mut self, reason: impl Into<String>, message: String, handoff: bool) -> Draft {
+    /// Blocked, with a note for the person who can unblock it.
+    fn block_with(mut self, reason: impl Into<String>, message: String) -> Draft {
         self.blocked = Some(Blocked {
             reason: reason.into(),
             message: Some(message),
-            handoff,
+            handoff: false,
+            workdir: None,
+        });
+        self.steps.clear();
+        self
+    }
+
+    /// Blocked, with a prompt for a Claude session to open in `workdir`.
+    fn block_handoff(
+        mut self,
+        reason: impl Into<String>,
+        prompt: String,
+        workdir: String,
+    ) -> Draft {
+        self.blocked = Some(Blocked {
+            reason: reason.into(),
+            message: Some(prompt),
+            handoff: true,
+            workdir: Some(workdir),
         });
         self.steps.clear();
         self

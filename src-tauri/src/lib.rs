@@ -1,3 +1,4 @@
+pub mod claude;
 pub mod commit;
 pub mod console;
 pub mod diff;
@@ -27,6 +28,9 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_notification::NotificationExt;
 
+use crate::claude::ClaudeStatus;
+use crate::claude::digest::DigestState;
+use crate::claude::review::ReviewState;
 use crate::commit::{CommitDetails, FileChange};
 use crate::console::{Console, ConsoleEntry, EntryKind};
 use crate::diff::{DiffSpec, FileDiff};
@@ -615,6 +619,128 @@ async fn github_board(
     .await
 }
 
+/// Whether Claude Code is installed and signed in (`claude --version`, `claude auth status`).
+#[tauri::command]
+async fn claude_status() -> Result<ClaudeStatus, String> {
+    blocking(|| Ok(claude::status())).await
+}
+
+/// Opens `claude auth login` in a terminal window.
+#[tauri::command]
+async fn claude_sign_in() -> Result<(), String> {
+    blocking(claude::sign_in).await
+}
+
+/// Opens Claude Code in a terminal window in `dir`, starting on `prompt` (a hand-off).
+#[tauri::command]
+async fn claude_hand_off(app: AppHandle, dir: String, prompt: String) -> Result<(), String> {
+    blocking(move || {
+        let result = claude::hand_off(Path::new(&dir), &prompt);
+        app.state::<AppState>().console.push(
+            ConsoleEntry::new(
+                EntryKind::Command,
+                None,
+                format!("claude \"…\" (a hand-off, in {dir})"),
+            )
+            .failed(result.is_err())
+            .output(match &result {
+                Ok(()) => prompt.clone(),
+                Err(e) => e.clone(),
+            }),
+        );
+        result
+    })
+    .await
+}
+
+/// Logs a headless Claude run in the Console: what it was for, how long, what it cost.
+fn log_claude(
+    console: &Console,
+    repo: &str,
+    what: &str,
+    result: Result<Option<&claude::Answered>, &String>,
+) {
+    let entry = ConsoleEntry::new(
+        EntryKind::Command,
+        Some(repo),
+        format!("claude -p --restricted --tools Read,Grep,Glob … ({what})"),
+    );
+    let entry = match result {
+        Ok(Some(a)) => entry.took(a.ms).output(format!(
+            "{}{}",
+            a.model.as_deref().unwrap_or("default model"),
+            a.cost_usd.map(|c| format!(", ${c:.3}")).unwrap_or_default()
+        )),
+        Ok(None) => return,
+        Err(e) => entry.failed(true).output(e.clone()),
+    };
+    console.push(entry);
+}
+
+/// The catch-up digest of the open repo's new commits: cached, or asked of Claude when `run`.
+#[tauri::command]
+async fn claude_digest(
+    app: AppHandle,
+    id: String,
+    path: String,
+    name: String,
+    run: bool,
+) -> Result<DigestState, String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let unseen = state.schedule.unseen_in(Path::new(&path));
+        let result = claude::digest::digest(
+            &state.store,
+            &id,
+            Path::new(&path),
+            &name,
+            unseen.as_deref(),
+            run,
+        );
+        if run {
+            let what = format!(
+                "digest of {} new commits",
+                unseen.as_ref().map_or(0, |u| u.len())
+            );
+            log_claude(
+                &state.console,
+                &name,
+                &what,
+                result.as_ref().map(|d| d.digest.as_ref()),
+            );
+        }
+        result
+    })
+    .await
+}
+
+/// The pre-finalize review of `origin/<branch>`: cached, or asked of Claude when `run`.
+#[tauri::command]
+async fn claude_review(
+    app: AppHandle,
+    id: String,
+    path: String,
+    name: String,
+    branch: String,
+    run: bool,
+) -> Result<ReviewState, String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let result =
+            claude::review::review(&state.store, &id, Path::new(&path), &name, &branch, run);
+        if run {
+            log_claude(
+                &state.console,
+                &name,
+                &format!("review of {branch}"),
+                result.as_ref().map(|r| r.review.as_ref()),
+            );
+        }
+        result
+    })
+    .await
+}
+
 /// Opens the store, falling back to one in memory (snapshots then last until quit).
 fn open_store(app: &AppHandle, settings: &Settings, console: &Console) -> Store {
     let dir = settings
@@ -720,7 +846,12 @@ pub fn run() {
             github_rediscover,
             github_repo,
             github_checks,
-            github_board
+            github_board,
+            claude_status,
+            claude_sign_in,
+            claude_hand_off,
+            claude_digest,
+            claude_review
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

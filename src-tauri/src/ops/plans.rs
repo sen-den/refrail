@@ -244,7 +244,7 @@ fn finalize(
              (git fetch origin && git rebase origin/{trunk}), push it with --force-with-lease, and ask again.",
             plural(behind, "commit", "commits")
         );
-        return Ok(d.block_with(format!("Behind {trunk} by {behind}"), message, false));
+        return Ok(d.block_with(format!("Behind {trunk} by {behind}"), message));
     }
     // The CI gate: the tip's checks, asked again now (a failed one may have been re-run).
     match ci.ci(repo, std::slice::from_ref(&tip), true) {
@@ -294,7 +294,7 @@ fn finalize(
                     } else {
                         format!("CI is still running{names}")
                     };
-                    return Ok(d.block_with(reason, message, false));
+                    return Ok(d.block_with(reason, message));
                 }
             }
         },
@@ -360,10 +360,10 @@ fn rebase(repo: &Path, branch: &str) -> Result<Draft, GitError> {
     };
     if let Some(path) = checked_out(repo)?.get(&local_ref) {
         let why = "the branch is checked out there, and refrail never moves a checked-out branch";
-        return Ok(d.block_with(
+        return Ok(d.block_handoff(
             format!("{branch} is checked out in {path}"),
             handoff(path, branch, &trunk, why),
-            true,
+            path.clone(),
         ));
     }
     let own = count(repo, &dev, &old)?;
@@ -382,13 +382,13 @@ fn rebase(repo: &Path, branch: &str) -> Result<Draft, GitError> {
             "it has {}, which git replay does not replay",
             plural(merges, "merge commit", "merge commits")
         );
-        return Ok(d.block_with(
+        return Ok(d.block_handoff(
             format!(
                 "{branch} has {}",
                 plural(merges, "merge commit", "merge commits")
             ),
             handoff(&repo.display().to_string(), branch, &trunk, &why),
-            true,
+            repo.display().to_string(),
         ));
     }
     d.facts.push(format!(
