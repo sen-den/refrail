@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { OpPlan, OpRequest, OpResult, OpStepEvent, Repo } from "../types";
+import type { ClaudeStatus, OpPlan, OpRequest, OpResult, OpStepEvent, Repo } from "../types";
+import Review from "../claude/Review";
 
 // The operation dialog: what an operation will do and the exact git commands it runs, before
 // anything runs (invariant 4). The plan comes from Rust; Run executes exactly that plan, step
@@ -13,6 +14,8 @@ type Props = {
   onClose: () => void;
   /** Plan another operation in this dialog (a follow-up, or a cleanup choice changed). */
   onRequest: (request: OpRequest) => void;
+  /** Claude Code, when installed: the finalize review and the hand-off. */
+  claude: ClaudeStatus | null;
 };
 
 type StepState = { state: OpStepEvent["state"]; output: string; ms: number | null };
@@ -42,7 +45,12 @@ function CreateForm({ request, onChange }: { request: Extract<OpRequest, { kind:
   );
 }
 
-export default function OpDialog({ repo, request, onClose, onRequest }: Props) {
+export default function OpDialog({ repo, request, onClose, onRequest, claude }: Props) {
+  const [handedOff, setHandedOff] = useState<string | null>(null);
+  const handOff = (dir: string, prompt: string) =>
+    invoke("claude_hand_off", { dir, prompt })
+      .then(() => setHandedOff(`Claude Code opened in ${dir}.`))
+      .catch((e) => setHandedOff(String(e)));
   const [plan, setPlan] = useState<OpPlan | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [steps, setSteps] = useState<StepState[]>([]);
@@ -195,9 +203,22 @@ export default function OpDialog({ repo, request, onClose, onRequest }: Props) {
                             ? "Copy a hand-off prompt for Claude"
                             : "Copy the message for the author"}
                       </button>
+                      {plan.blocked.handoff && plan.blocked.workdir && claude?.installed && (
+                        <button
+                          className="apply secondary"
+                          title={`Opens Claude Code in a terminal window in ${plan.blocked.workdir}, starting on this prompt`}
+                          onClick={() => handOff(plan.blocked!.workdir!, plan.blocked!.message!)}
+                        >
+                          Open Claude Code there
+                        </button>
+                      )}
+                      {handedOff && <span className="muted"> {handedOff}</span>}
                     </>
                   )}
                 </div>
+              )}
+              {request.kind === "finalize" && claude?.installed && !ran && (!plan.blocked || plan.followUp?.request.kind === "finalize") && (
+                <Review repo={repo} branch={request.branch} claude={claude} />
               )}
               {plan.steps.length > 0 && (
                 <>

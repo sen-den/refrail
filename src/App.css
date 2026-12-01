@@ -2222,3 +2222,146 @@ textarea {
   outline: none;
   border-color: var(--accent);
 }
+
+/* Claude: the catch-up bar and digest above the log, the review in the finalize dialog. */
+.catch-up {
+  flex: none;
+  border-bottom: 1px solid var(--border);
+  max-height: 45%;
+  overflow: auto;
+}
+
+.catch-up-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 10px;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.catch-up-bar .unseen-dot {
+  position: static;
+  flex: none;
+}
+
+.catch-up button.link,
+.op-dialog button.link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--link);
+  cursor: pointer;
+}
+
+.catch-up button.link:disabled {
+  color: var(--faint);
+  cursor: default;
+}
+
+.catch-up .muted,
+.op-review .muted,
+.op-blocked .muted {
+  color: var(--muted);
+}
+
+.mono {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.digest {
+  padding: 2px 14px 10px 28px;
+  max-width: 980px;
+  line-height: 1.5;
+}
+
+.digest-headline {
+  margin: 2px 0 6px;
+  font-weight: 600;
+}
+
+.digest h4 {
+  margin: 8px 0 2px;
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.digest ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.digest-commits {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 2px 0 0 18px;
+}
+
+.digest-attention h4 {
+  color: #fab219;
+}
+
+.op-review {
+  margin: 10px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.op-review header {
+  margin-bottom: 6px;
+}
+
+.op-review p {
+  margin: 0 0 8px;
+  line-height: 1.5;
+}
+
+.op-review-ask {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.op-review-ask .apply {
+  margin: 0;
+  flex: none;
+}
+
+.risks {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.risk {
+  display: grid;
+  grid-template-columns: 64px 1fr;
+  gap: 8px;
+  line-height: 1.45;
+}
+
+.risk .severity {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding-top: 2px;
+}
+
+.risk.high .severity {
+  color: #e05252;
+}
+
+.risk.medium .severity {
+  color: #fab219;
+}
+
+.risk.low .severity {
+  color: var(--muted);
+}

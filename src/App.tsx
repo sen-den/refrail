@@ -11,6 +11,8 @@ import OpDialog from "./ops/OpDialog";
 import DiffView, { type DiffTab } from "./diff/DiffView";
 import StatsView from "./stats/StatsView";
 import GithubDialog from "./GithubDialog";
+import CatchUp from "./claude/CatchUp";
+import ClaudeDialog from "./claude/ClaudeDialog";
 import { fileName } from "./FileTree";
 import {
   NO_FILTER,
@@ -21,6 +23,7 @@ import {
   type GitInfo,
   type GithubRepo,
   type GithubStatus,
+  type ClaudeStatus,
   type Identity,
   type LogFilter,
   type OpRequest,
@@ -76,6 +79,20 @@ function GithubItem({ status, repo, onOpen }: { status: GithubStatus | null; rep
       title={status.connected ? `GitHub as ${status.login}, token from ${status.source}. Click for details.` : (status.error ?? "Click to connect GitHub.")}
     >
       {status.connected ? `GitHub: ${status.login}${where}` : "GitHub: not connected"}
+    </button>
+  );
+}
+
+/** Claude Code in the status bar: ready, or not signed in. Hidden when it is not installed. */
+function ClaudeItem({ status, onOpen }: { status: ClaudeStatus | null; onOpen: () => void }) {
+  if (!status?.installed) return null;
+  return (
+    <button
+      className={status.loggedIn ? "status-item status-button" : "status-item status-button warn"}
+      onClick={onOpen}
+      title={status.loggedIn ? `Claude Code ${status.version}: digests and reviews. Click for details.` : "Claude Code is not signed in. Click to sign in."}
+    >
+      {status.loggedIn ? "Claude: ready" : "Claude: sign in"}
     </button>
   );
 }
@@ -183,6 +200,8 @@ export default function App() {
   const [ghStatus, setGhStatus] = useState<GithubStatus | null>(null);
   const [ghRepo, setGhRepo] = useState<GithubRepo | null>(null);
   const [ghDialog, setGhDialog] = useState(false);
+  const [claudeStatus, setClaudeStatus] = useState<ClaudeStatus | null>(null);
+  const [claudeDialog, setClaudeDialog] = useState(false);
   const closeOp = useCallback(() => setOp(null), []);
 
   const putStatus = useCallback(
@@ -257,6 +276,13 @@ export default function App() {
 
   const selected = repos?.find((r) => r.id === selectedId) ?? null;
   const selectedPath = selected && !selected.error ? selected.path : null;
+
+  // Claude Code: installed and signed in? Once; its dialog looks again.
+  useEffect(() => {
+    invoke<ClaudeStatus>("claude_status")
+      .then(setClaudeStatus)
+      .catch(() => {});
+  }, []);
 
   // GitHub: whether it is connected (once; the dialog changes it), and the open repo there.
   useEffect(() => {
@@ -470,6 +496,7 @@ export default function App() {
         </nav>
         {selected && !selected.error ? (
           <div className="tab-body" hidden={tab !== "Log"}>
+            <CatchUp repo={selected} marks={marks} claude={claudeStatus} onJump={onJump} />
             <LogView
               repo={selected}
               filter={filter}
@@ -531,14 +558,16 @@ export default function App() {
       )}
 
       {op && selected && !selected.error && (
-        <OpDialog repo={selected} request={op} onClose={closeOp} onRequest={setOp} />
+        <OpDialog repo={selected} request={op} onClose={closeOp} onRequest={setOp} claude={claudeStatus} />
       )}
 
       {ghDialog && <GithubDialog status={ghStatus} onStatus={setGhStatus} onClose={() => setGhDialog(false)} />}
+      {claudeDialog && <ClaudeDialog status={claudeStatus} onStatus={setClaudeStatus} onClose={() => setClaudeDialog(false)} />}
 
       <footer className="statusbar">
         <GitStatus />
         <GithubItem status={ghStatus} repo={ghRepo} onOpen={() => setGhDialog(true)} />
+        <ClaudeItem status={claudeStatus} onOpen={() => setClaudeDialog(true)} />
         <FetchStatus info={schedule} statuses={statuses} />
         {discovery && (
           <span className="status-item" title={discovery.roots.join("\n")}>

@@ -242,7 +242,7 @@ export type OpPlan = {
   verb: string;
   facts: string[];
   warnings: string[];
-  blocked: { reason: string; message: string | null; handoff: boolean } | null;
+  blocked: { reason: string; message: string | null; handoff: boolean; workdir: string | null } | null;
   steps: OpStep[];
   destructive: boolean;
   choices: OpChoice[];
@@ -359,3 +359,35 @@ export type GithubStatus = {
 export type GithubRepo = { owner: string; name: string };
 
 export type GithubBoard = { prs: PullRequest[]; ci: Record<string, Ci | null> };
+
+/** Whether Claude Code can run here (claude::ClaudeStatus). */
+export type ClaudeStatus = {
+  installed: boolean;
+  version: string | null;
+  loggedIn: boolean;
+  auth: string | null;
+  error: string | null;
+};
+
+/** A headless Claude answer with what it cost (claude::Answered). */
+export type Answered<T> = { value: T; costUsd: number | null; ms: number; model: string | null; at: number };
+
+export type Digest = {
+  headline: string;
+  sections: { title: string; points: string[]; commits?: string[] }[];
+  attention?: string[];
+};
+
+export type DigestState = { unseen: number; oids: string[]; digest: Answered<Digest> | null };
+
+export type Risk = { severity: "high" | "medium" | "low"; title: string; detail: string; file?: string; line?: number };
+
+export type ReviewState = {
+  branch: string;
+  trunk: string;
+  trunkTip: string;
+  tip: string;
+  workdir: string;
+  review: Answered<{ summary: string; risks: Risk[] }> | null;
+  handoff: string | null;
+};
