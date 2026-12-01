@@ -33,11 +33,20 @@ export type Repo = {
   error: string | null;
 };
 
+/** A named group of repos picked by hand (projects::Project): folded together in the rail, counted together in Stats. */
+export type Project = {
+  name: string;
+  /** Repo ids, in the order they were added. */
+  repos: string[];
+};
+
 export type Discovery = {
   roots: string[];
   repos: Repo[];
   /** Ids of the repos hidden from the rail. */
   hidden: string[];
+  /** Every saved project, also with repos this scan did not find. */
+  projects: Project[];
   elapsedMs: number;
   watchErrors: [string, string][];
 };
@@ -307,6 +316,8 @@ export type StatsSummary = {
   timeBuckets: string[];
   /** "origin's branches" or "local branches". */
   source: string;
+  /** Per repo read, in the order asked: one for a repo's own stats. */
+  repos: RepoTotals[];
   commits: number;
   /** Rebased or cherry-picked copies counted once. */
   copies: number;
@@ -325,7 +336,8 @@ export type StatsSummary = {
   hours: number;
   timed: number;
   unreadTimes: number;
-  timeExamples: { oid: string; author: string; value: string }[];
+  /** `repo` indexes `repos`. */
+  timeExamples: { repo: number; oid: string; author: string; value: string }[];
   cacheError: string | null;
   elapsedMs: number;
 };
@@ -343,9 +355,31 @@ export type AuthorStats = {
   timed: number;
   added: number;
   removed: number;
+  /** Commits and hours per entry of StatsSummary.repos. */
+  repoCommits: number[];
+  repoHours: number[];
 };
 
-export type Hotspot = { path: string; commits: number; added: number; removed: number; authors: number };
+/** One repo's share of a period (stats::RepoTotals). */
+export type RepoTotals = {
+  id: string;
+  name: string;
+  commits: number;
+  hours: number;
+  timed: number;
+  added: number;
+  removed: number;
+  /** One per entry of StatsSummary.timeBuckets. */
+  perTime: number[];
+  /** Why it could not be read; the others are counted all the same. */
+  error: string | null;
+};
+
+/** `repo` indexes StatsSummary.repos. */
+export type Hotspot = { repo: number; path: string; commits: number; added: number; removed: number; authors: number };
+
+/** One repo's branch board in a repo's or a project's Stats (stats::board::RepoBoard). */
+export type RepoBoard = { id: string; name: string; board: Board | null; error: string | null };
 
 /** origin's branches with a commit in the period (stats::board::Board). */
 export type Board = {

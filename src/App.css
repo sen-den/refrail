@@ -1951,6 +1951,24 @@ textarea {
   max-width: 100%;
 }
 
+.stats-table .repo-cell {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* A branch named in several repos: one name cell over its repos' rows. */
+.project-board td.branch-name[rowspan] {
+  vertical-align: top;
+}
+
+.project-board tr.same-branch td {
+  border-top-color: transparent;
+}
+
+.stats-notes {
+  padding-bottom: 0;
+}
+
 .heatmap.dense {
   column-gap: 1px;
 }
@@ -2525,6 +2543,40 @@ textarea {
   padding: 0;
   color: var(--link);
   cursor: pointer;
+}
+
+/* Projects in the rail: a row of their own, their repos indented under it */
+
+.tabs .tab-scope {
+  align-self: center;
+  margin-left: 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.repo-row.project-row .project-name {
+  flex: 1 1 auto;
+  font-weight: 600;
+}
+
+.repo-row.project-row .project-count {
+  color: var(--muted);
+}
+
+.project-members .repo-row {
+  padding-left: 16px;
+}
+
+.project-members .worktree-row {
+  padding-left: 38px;
+}
+
+.project-members .submodule .repo-row {
+  padding-left: 30px;
+}
+
+.project-choices {
+  max-height: 300px;
 }
 
 /* Hidden repos, folded at the bottom of the rail */

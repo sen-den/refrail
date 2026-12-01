@@ -1,23 +1,42 @@
-//! Times the Stats tab on a real repo: the summary cold (every commit scanned) and warm (from
-//! the cache), and the branch board. Read only: the cache is an in-memory store, and git runs
-//! rev-list, log, for-each-ref and check-mailmap.
+//! Times the Stats tab on real repos: the summary cold (every commit scanned) and warm (from
+//! the cache), and the branch boards. Several repos are read as one project. Read only: the
+//! cache is an in-memory store, and git runs rev-list, log, for-each-ref and check-mailmap.
 //!
-//! cargo run --release --manifest-path src-tauri/Cargo.toml --example stats -- C:\dev\repo [days|all]
+//! cargo run --release --manifest-path src-tauri/Cargo.toml --example stats -- C:\dev\repo [more repos] [days|all]
 
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use refrail_lib::stats;
+use refrail_lib::stats::{self, StatsRepo};
 use refrail_lib::store::Store;
 
 fn main() {
-    let mut args = std::env::args().skip(1);
-    let repo = PathBuf::from(args.next().expect("usage: stats <repo> [days|all]"));
-    let days: u32 = match args.next().as_deref() {
-        None => 30,
-        Some("all") => 0,
-        Some(d) => d.parse().expect("days, or all"),
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let days: u32 = match args.last().map(String::as_str) {
+        Some("all") => {
+            args.pop();
+            0
+        }
+        Some(d) if d.parse::<u32>().is_ok() => args.pop().unwrap().parse().unwrap(),
+        _ => 30,
     };
+    assert!(
+        !args.is_empty(),
+        "usage: stats <repo> [more repos] [days|all]"
+    );
+    let repos: Vec<StatsRepo> = args
+        .iter()
+        .map(|a| {
+            let path = PathBuf::from(a);
+            StatsRepo {
+                id: path.join(".git").to_string_lossy().into_owned(),
+                name: path
+                    .file_name()
+                    .map_or(a.clone(), |n| n.to_string_lossy().into_owned()),
+                path,
+            }
+        })
+        .collect();
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -26,7 +45,7 @@ fn main() {
 
     for pass in ["cold", "warm"] {
         let started = Instant::now();
-        let s = stats::summary(&store, "repo", &repo, days, 0, now).expect("summary");
+        let s = stats::summary(&store, &repos, days, 0, now).expect("summary");
         println!(
             "summary {pass}: {} ms, {} days from {} by {:?} ({} groups) and {:?} ({} groups), {} commits on {} ({} copies), {} scanned, {} authors listed and {} folded, {:.1} h in {} timed commits, {} unreadable time values",
             started.elapsed().as_millis(),
@@ -47,14 +66,24 @@ fn main() {
             s.unread_times,
         );
         if pass == "cold" {
+            for r in &s.repos {
+                println!(
+                    "  repo {:<24} {:>6} commits {:>8.1} h  {}",
+                    r.name,
+                    r.commits,
+                    r.hours,
+                    r.error.as_deref().unwrap_or("")
+                );
+            }
             for a in s.authors.iter().take(5) {
                 println!(
-                    "  {:<28} {:>5} commits {:>7.1} h ({} timed)  +{} -{}",
-                    a.name, a.commits, a.hours, a.timed, a.added, a.removed
+                    "  {:<28} {:>5} commits {:>7.1} h ({} timed)  +{} -{}  by repo {:?}",
+                    a.name, a.commits, a.hours, a.timed, a.added, a.removed, a.repo_commits
                 );
             }
             for f in s.files.iter().take(5) {
-                println!("  hot {:<60} {:>4} commits", f.path, f.commits);
+                let repo = &s.repos[f.repo as usize].name;
+                println!("  hot {repo}: {:<60} {:>4} commits", f.path, f.commits);
             }
             for e in &s.time_examples {
                 println!("  unreadable time: {:?} ({})", e.value, &e.oid[..8]);
@@ -68,21 +97,29 @@ fn main() {
 
     for pass in ["first", "again"] {
         let started = Instant::now();
-        let b = stats::board::board(&store, "repo", &repo, days, now).expect("board");
-        println!(
-            "board {pass}: {} ms, {} branches against {:?}, {} quiet",
-            started.elapsed().as_millis(),
-            b.branches.len(),
-            b.trunk,
-            b.quiet
-        );
-        if pass == "first" {
-            for x in b.branches.iter().take(8) {
-                println!(
-                    "  {:<40} {:<22} +{:<4} -{:<5} {:>5.1} h",
-                    x.name, x.author, x.ahead, x.behind, x.hours
-                );
+        let boards = stats::board::boards(&store, &repos, days, now).expect("boards");
+        for rb in &boards {
+            match &rb.board {
+                Some(b) => {
+                    println!(
+                        "board {pass} {}: {} branches against {:?}, {} quiet",
+                        rb.name,
+                        b.branches.len(),
+                        b.trunk,
+                        b.quiet
+                    );
+                    if pass == "first" {
+                        for x in b.branches.iter().take(5) {
+                            println!(
+                                "  {:<40} {:<22} +{:<4} -{:<5} {:>5.1} h",
+                                x.name, x.author, x.ahead, x.behind, x.hours
+                            );
+                        }
+                    }
+                }
+                None => println!("board {pass} {}: {:?}", rb.name, rb.error),
             }
         }
+        println!("boards {pass}: {} ms", started.elapsed().as_millis());
     }
 }

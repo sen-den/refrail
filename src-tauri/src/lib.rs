@@ -7,6 +7,7 @@ pub mod git;
 pub mod github;
 pub mod graph;
 pub mod ops;
+pub mod projects;
 pub mod refs;
 pub mod schedule;
 pub mod settings;
@@ -38,11 +39,12 @@ use crate::discovery::Repo;
 use crate::github::{Ci, CiSource, Github, GithubStatus, PullRequest, RepoId};
 use crate::graph::{Author, Graph, GraphSummary, LogFilter, Row};
 use crate::ops::{Ops, Plan, Request, RunResult};
+use crate::projects::Project;
 use crate::refs::{Identity, Refs};
 use crate::schedule::{RepoStatus, Schedule, ScheduleInfo, Sink, Target, Totals};
 use crate::settings::Settings;
-use crate::stats::Summary;
-use crate::stats::board::Board;
+use crate::stats::board::RepoBoard;
+use crate::stats::{StatsRepo, Summary};
 use crate::store::Store;
 use crate::watch::RefWatcher;
 
@@ -219,6 +221,8 @@ struct Discovery {
     repos: Vec<Repo>,
     /// Ids of the repos found that are hidden from the rail.
     hidden: Vec<String>,
+    /// Every saved project, also with repos this scan did not find.
+    projects: Vec<Project>,
     elapsed_ms: u64,
     /// Repos whose refs cannot be watched, with the reason.
     watch_errors: Vec<(String, String)>,
@@ -277,6 +281,7 @@ async fn discover(app: AppHandle) -> Result<Discovery, String> {
             roots: paths(&roots),
             repos,
             hidden,
+            projects: projects::load(&state.store),
             elapsed_ms: started.elapsed().as_millis() as u64,
             watch_errors,
         })
@@ -626,34 +631,41 @@ fn now() -> i64 {
 }
 
 /// Activity, `time:` totals and hotspots of the last `days` days (all time when 0), ending
-/// today in the viewer's time zone (`offset` minutes east of UTC). `id` keys the repo's stats
-/// cache.
+/// today in the viewer's time zone (`offset` minutes east of UTC), over one repo or a project's
+/// repos. Each repo's id keys its stats cache.
 #[tauri::command]
 async fn stats_summary(
     app: AppHandle,
-    id: String,
-    path: String,
+    repos: Vec<StatsRepo>,
     days: u32,
     offset: i32,
 ) -> Result<Summary, String> {
     blocking(move || {
         let state = app.state::<AppState>();
-        stats::summary(&state.store, &id, Path::new(&path), days, offset, now())
-            .map_err(|e| e.to_string())
+        stats::summary(&state.store, &repos, days, offset, now()).map_err(|e| e.to_string())
     })
     .await
 }
 
-/// The branch board: origin's branches with a commit in the last `days` days (all of them
-/// when 0).
+/// The branch board of each repo: origin's branches with a commit in the last `days` days (all
+/// of them when 0).
 #[tauri::command]
-async fn stats_board(app: AppHandle, id: String, path: String, days: u32) -> Result<Board, String> {
+async fn stats_board(
+    app: AppHandle,
+    repos: Vec<StatsRepo>,
+    days: u32,
+) -> Result<Vec<RepoBoard>, String> {
     blocking(move || {
         let state = app.state::<AppState>();
-        stats::board::board(&state.store, &id, Path::new(&path), days, now())
-            .map_err(|e| e.to_string())
+        stats::board::boards(&state.store, &repos, days, now()).map_err(|e| e.to_string())
     })
     .await
+}
+
+/// Saves the projects (named groups of repos) and returns them as kept.
+#[tauri::command]
+async fn save_projects(app: AppHandle, projects: Vec<Project>) -> Result<Vec<Project>, String> {
+    blocking(move || projects::save(&app.state::<AppState>().store, projects)).await
 }
 
 /// Whether GitHub is connected, with which token and as whom.
@@ -1002,6 +1014,7 @@ pub fn run() {
             fetch_repos,
             set_notify,
             set_hidden,
+            save_projects,
             console_entries,
             op_plan,
             op_run,

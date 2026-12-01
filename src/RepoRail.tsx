@@ -1,14 +1,17 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { clock, logDate } from "./format";
-import type { Notify, Repo, RepoStatus, Unread, Worktree } from "./types";
+import ProjectDialog, { draftFrom, type ProjectDraft } from "./ProjectDialog";
+import type { Notify, Project, Repo, RepoStatus, Unread, Worktree } from "./types";
 
 /** Pinned repos, in the order they were pinned (the webview's storage). */
 const PINS = "refrail.pinned";
+/** Projects folded in the rail, by name. */
+const FOLDED = "refrail.projects.folded";
 
-function loadPins(): string[] {
+function loadList(key: string): string[] {
   try {
-    const saved = JSON.parse(localStorage.getItem(PINS) ?? "[]");
+    const saved = JSON.parse(localStorage.getItem(key) ?? "[]");
     return Array.isArray(saved) ? saved : [];
   } catch {
     return [];
@@ -37,6 +40,12 @@ type Props = {
   onHide: (repo: Repo, hidden: boolean) => void;
   /** Choose the folders scanned for repos. */
   onRoots: () => void;
+  projects: Project[];
+  /** The project whose Stats are open, if one is. */
+  selectedProject: string | null;
+  onSelectProject: (name: string) => void;
+  /** Save a changed list of projects; `renamed` when the dialog renamed one. */
+  onProjects: (projects: Project[], renamed?: { from: string; to: string }) => void;
 };
 
 const HIDE_TITLE = "Leave it out of this list, the background fetch, the notifications and the tray's count until you show it again";
@@ -136,23 +145,59 @@ function fetchLine(status: RepoStatus | undefined): string | null {
   return null;
 }
 
-export default function RepoRail({ repos, hidden, error, selectedId, statuses, onSelect, onRescan, onFetch, onMarkRead, onHide, onRoots }: Props) {
+export default function RepoRail({
+  repos,
+  hidden,
+  error,
+  selectedId,
+  statuses,
+  onSelect,
+  onRescan,
+  onFetch,
+  onMarkRead,
+  onHide,
+  onRoots,
+  projects,
+  selectedProject,
+  onSelectProject,
+  onProjects,
+}: Props) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
-  const [pins, setPins] = useState<string[]>(loadPins);
+  const [pins, setPins] = useState<string[]>(() => loadList(PINS));
+  const [folded, setFolded] = useState<string[]>(() => loadList(FOLDED));
   const [showHidden, setShowHidden] = useState(false);
+  const [draft, setDraft] = useState<ProjectDraft | null>(null);
   const pin = (id: string, on: boolean) => {
     const next = on ? [...pins.filter((p) => p !== id), id] : pins.filter((p) => p !== id);
     localStorage.setItem(PINS, JSON.stringify(next));
     setPins(next);
   };
-  // Pinned repos first, in pin order; then the rest as scanned. Hidden ones go to the bottom.
+  const fold = (name: string) => {
+    const next = folded.includes(name) ? folded.filter((n) => n !== name) : [...folded, name];
+    localStorage.setItem(FOLDED, JSON.stringify(next));
+    setFolded(next);
+  };
+  // Hidden repos go to the bottom; the rest are pinned repos first, in pin order, then projects
+  // with their repos, then the other repos as scanned.
   const shown = repos?.filter((r) => !hidden.has(r.id)) ?? null;
   const hiddenRepos = repos?.filter((r) => hidden.has(r.id)) ?? [];
-  const ordered = shown && [
-    ...pins.map((id) => shown.find((r) => r.id === id)).filter((r): r is Repo => !!r),
-    ...shown.filter((r) => !pins.includes(r.id)),
+  const projectOf = new Map<string, Project>(projects.flatMap((p) => p.repos.map((id) => [id, p] as const)));
+  const byPins = (list: Repo[]) => [
+    ...pins.map((id) => list.find((r) => r.id === id)).filter((r): r is Repo => !!r),
+    ...list.filter((r) => !pins.includes(r.id)),
   ];
-  const [menu, setMenu] = useState<{ x: number; y: number; repo: Repo } | null>(null);
+  const loose = shown ? byPins(shown.filter((r) => !projectOf.has(r.id))) : [];
+  const pinnedLoose = loose.filter((r) => pins.includes(r.id));
+  const restLoose = loose.filter((r) => !pins.includes(r.id));
+  const groups = shown
+    ? projects.map((project) => ({ project, members: byPins(shown.filter((r) => project.repos.includes(r.id))) })).filter((g) => g.members.length > 0)
+    : [];
+  const [menu, setMenu] = useState<{ x: number; y: number; repo?: Repo; project?: Project } | null>(null);
+  /** The projects after moving a repo into `to` (null: out of every project). */
+  const moveRepo = (id: string, to: Project | null) =>
+    projects
+      .map((p) => (p === to ? { ...p, repos: [...p.repos.filter((r) => r !== id), id] } : { ...p, repos: p.repos.filter((r) => r !== id) }))
+      .filter((p) => p.repos.length > 0);
   // Re-render once a minute so "5 min ago" stays true.
   const [, setMinute] = useState(0);
   useEffect(() => {
@@ -183,8 +228,123 @@ export default function RepoRail({ repos, hidden, error, selectedId, statuses, o
     });
 
   const fetchable = shown?.filter((r) => !r.error).length ?? 0;
-  const menuStatus = menu ? statuses.get(menu.repo.id) : undefined;
+  const menuStatus = menu?.repo ? statuses.get(menu.repo.id) : undefined;
   const menuUnread = menuStatus?.unread;
+  const menuProject = menu?.repo ? projectOf.get(menu.repo.id) : undefined;
+  const menuMembers = menu?.project ? (groups.find((g) => g.project === menu.project)?.members ?? []) : [];
+
+  const renderRepo = (repo: Repo, separator: boolean) => {
+    const main = repo.worktrees.find((w) => w.main);
+    const linked = repo.worktrees.filter((w) => !w.main);
+    const open = !collapsed.has(repo.id);
+    const status = statuses.get(repo.id);
+    return (
+      <li
+        key={repo.id}
+        className={[repo.submoduleOf && "submodule", pins.includes(repo.id) && "pinned", separator && "last-pinned"].filter(Boolean).join(" ") || undefined}
+      >
+        <div
+          className={repo.id === selectedId && !selectedProject ? "repo-row selected" : "repo-row"}
+          title={repo.error ?? [repo.path, fetchLine(status)].filter(Boolean).join("\n")}
+          onClick={() => onSelect(repo)}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            if (!repo.error) setMenu({ x: e.clientX, y: e.clientY, repo });
+          }}
+        >
+          <span
+            className={linked.length ? "chevron" : "chevron empty"}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (linked.length) toggle(repo.id);
+            }}
+          >
+            {linked.length ? (open ? "▾" : "▸") : ""}
+          </span>
+          <span className="repo-name">
+            {repo.submoduleOf && <span className="marker">sub</span>}
+            {repo.name}
+          </span>
+          {status?.notify === "off" && (
+            <span className="notify-mark" title="Notifications are off for this repo">
+              🔕
+            </span>
+          )}
+          <UnreadBadge status={status} />
+          <FetchMark status={status} />
+          {repo.error ? (
+            <span className="branch warn">unreadable</span>
+          ) : main ? (
+            <>
+              <BranchLabel wt={main} />
+              <DirtyDot wt={main} />
+            </>
+          ) : (
+            <span className="branch detached">bare</span>
+          )}
+          {!open && linked.length > 0 && (
+            <span className="count" title={`${linked.length} more worktree${linked.length === 1 ? "" : "s"} of this repo; ▸ shows them`}>
+              +{linked.length}
+            </span>
+          )}
+        </div>
+        {open && linked.length > 0 && (
+          <ul className="worktree-list">
+            {linked.map((wt) => (
+              <li key={wt.path} className="worktree-row" title={worktreeTitle(wt)}>
+                <span className="wt-name">
+                  {wt.name}
+                  {wt.external && <span className="marker">ext</span>}
+                  {wt.prunable && <span className="marker warn">gone</span>}
+                </span>
+                <BranchLabel wt={wt} />
+                <DirtyDot wt={wt} />
+              </li>
+            ))}
+          </ul>
+        )}
+      </li>
+    );
+  };
+
+  const renderProject = ({ project, members }: { project: Project; members: Repo[] }) => {
+    const open = !folded.includes(project.name);
+    const unread = members.map((r) => [r, statuses.get(r.id)?.unread?.commits ?? 0] as const).filter(([, n]) => n > 0);
+    const total = unread.reduce((sum, [, n]) => sum + n, 0);
+    return (
+      <li key={`project:${project.name}`} className="project">
+        <div
+          className={selectedProject === project.name ? "repo-row project-row selected" : "repo-row project-row"}
+          title={`${project.name}: ${members.map((r) => r.name).join(", ")}\nClick for the project's Stats; the Log is per repo. Right-click to edit it.`}
+          onClick={() => onSelectProject(project.name)}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            setMenu({ x: e.clientX, y: e.clientY, project });
+          }}
+        >
+          <span
+            className="chevron"
+            onClick={(e) => {
+              e.stopPropagation();
+              fold(project.name);
+            }}
+          >
+            {open ? "▾" : "▸"}
+          </span>
+          <span className="repo-name project-name">{project.name}</span>
+          {!open && total > 0 && (
+            <span className="unread" title={unread.map(([r, n]) => `${r.name}: ${n} new`).join("\n")}>
+              {total > 999 ? "999+" : total}
+            </span>
+          )}
+          <span className="count project-count" title={`${members.length} repo${members.length === 1 ? "" : "s"}`}>
+            {members.length}
+          </span>
+        </div>
+        {open && <ul className="repo-list project-members">{members.map((r) => renderRepo(r, false))}</ul>}
+      </li>
+    );
+  };
 
   return (
     <aside className="pane rail">
@@ -219,84 +379,9 @@ export default function RepoRail({ repos, hidden, error, selectedId, statuses, o
       )}
       {repos && (
         <ul className="repo-list">
-          {ordered!.map((repo, index) => {
-            const pinned = pins.includes(repo.id);
-            const lastPinned = pinned && !pins.slice(pins.indexOf(repo.id) + 1).some((id) => ordered!.some((r) => r.id === id));
-            const main = repo.worktrees.find((w) => w.main);
-            const linked = repo.worktrees.filter((w) => !w.main);
-            const open = !collapsed.has(repo.id);
-            const status = statuses.get(repo.id);
-            return (
-              <li
-                key={repo.id}
-                className={[repo.submoduleOf && "submodule", pinned && "pinned", lastPinned && index < ordered!.length - 1 && "last-pinned"].filter(Boolean).join(" ") || undefined}
-              >
-                <div
-                  className={repo.id === selectedId ? "repo-row selected" : "repo-row"}
-                  title={repo.error ?? [repo.path, fetchLine(status)].filter(Boolean).join("\n")}
-                  onClick={() => onSelect(repo)}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    if (!repo.error) setMenu({ x: e.clientX, y: e.clientY, repo });
-                  }}
-                >
-                  <span
-                    className={linked.length ? "chevron" : "chevron empty"}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (linked.length) toggle(repo.id);
-                    }}
-                  >
-                    {linked.length ? (open ? "▾" : "▸") : ""}
-                  </span>
-                  <span className="repo-name">
-                    {repo.submoduleOf && <span className="marker">sub</span>}
-                    {repo.name}
-                  </span>
-                  {status?.notify === "off" && (
-                    <span className="notify-mark" title="Notifications are off for this repo">
-                      🔕
-                    </span>
-                  )}
-                  <UnreadBadge status={status} />
-                  <FetchMark status={status} />
-                  {repo.error ? (
-                    <span className="branch warn">unreadable</span>
-                  ) : main ? (
-                    <>
-                      <BranchLabel wt={main} />
-                      <DirtyDot wt={main} />
-                    </>
-                  ) : (
-                    <span className="branch detached">bare</span>
-                  )}
-                  {!open && linked.length > 0 && (
-                    <span
-                      className="count"
-                      title={`${linked.length} more worktree${linked.length === 1 ? "" : "s"} of this repo; ▸ shows them`}
-                    >
-                      +{linked.length}
-                    </span>
-                  )}
-                </div>
-                {open && linked.length > 0 && (
-                  <ul className="worktree-list">
-                    {linked.map((wt) => (
-                      <li key={wt.path} className="worktree-row" title={worktreeTitle(wt)}>
-                        <span className="wt-name">
-                          {wt.name}
-                          {wt.external && <span className="marker">ext</span>}
-                          {wt.prunable && <span className="marker warn">gone</span>}
-                        </span>
-                        <BranchLabel wt={wt} />
-                        <DirtyDot wt={wt} />
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </li>
-            );
-          })}
+          {pinnedLoose.map((r, i) => renderRepo(r, i === pinnedLoose.length - 1 && (groups.length > 0 || restLoose.length > 0)))}
+          {groups.map(renderProject)}
+          {restLoose.map((r) => renderRepo(r, false))}
         </ul>
       )}
       {hiddenRepos.length > 0 && (
@@ -309,7 +394,7 @@ export default function RepoRail({ repos, hidden, error, selectedId, statuses, o
               {hiddenRepos.map((repo) => (
                 <li key={repo.id}>
                   <div
-                    className={repo.id === selectedId ? "repo-row hidden-row selected" : "repo-row hidden-row"}
+                    className={repo.id === selectedId && !selectedProject ? "repo-row hidden-row selected" : "repo-row hidden-row"}
                     title={`${repo.path}\nNot fetched in the background and never notifies; click to open it anyway`}
                     onClick={() => onSelect(repo)}
                   >
@@ -332,67 +417,177 @@ export default function RepoRail({ repos, hidden, error, selectedId, statuses, o
           )}
         </div>
       )}
-      {menu && (
+      {menu?.repo && (
+        <RepoMenu
+          x={menu.x}
+          y={menu.y}
+          repo={menu.repo}
+          status={menuStatus}
+          unread={menuUnread}
+          pinned={pins.includes(menu.repo.id)}
+          project={menuProject}
+          projects={projects}
+          onFetch={onFetch}
+          onMarkRead={onMarkRead}
+          onPin={(on) => pin(menu.repo!.id, on)}
+          onHide={() => onHide(menu.repo!, true)}
+          onMove={(to) => onProjects(moveRepo(menu.repo!.id, to))}
+          onNewProject={() => setDraft(draftFrom(menu.repo!, shown ?? [], projects))}
+          onClose={() => setMenu(null)}
+        />
+      )}
+      {menu?.project && (
         <div className="context-menu" style={{ left: menu.x, top: menu.y }} onMouseDown={(e) => e.stopPropagation()}>
           <button
             className="menu-item"
-            disabled={menuStatus?.fetch.running || menuStatus?.fetch.noOrigin}
-            title={`Runs ${FETCH_COMMAND} in ${menu.repo.path}`}
             onClick={() => {
-              onFetch([menu.repo.id]);
+              onSelectProject(menu.project!.name);
               setMenu(null);
             }}
           >
-            Fetch now <span className="menu-command">{FETCH_COMMAND}</span>
+            Open its Stats
           </button>
           <button
             className="menu-item"
-            disabled={!menuUnread || (menuUnread.commits === 0 && branchChanges(menuUnread) === 0)}
-            title="Take a new snapshot of the origin branches without opening the repo"
+            disabled={menuMembers.length === 0}
+            title={`Runs ${FETCH_COMMAND} in each of its repos`}
             onClick={() => {
-              onMarkRead(menu.repo);
+              onFetch(menuMembers.filter((r) => !r.error).map((r) => r.id));
               setMenu(null);
             }}
           >
-            Mark as read
+            Fetch its repos now
           </button>
           <div className="menu-separator" />
           <button
             className="menu-item"
             onClick={() => {
-              pin(menu.repo.id, !pins.includes(menu.repo.id));
+              const p = menu.project!;
+              setDraft({ name: p.name, picked: [...p.repos], editing: p.name, note: null });
               setMenu(null);
             }}
           >
-            {pins.includes(menu.repo.id) ? "Unpin" : "Pin to top"}
+            Edit…
           </button>
           <button
             className="menu-item"
-            title={HIDE_TITLE}
+            title="Its repos go back to the list; nothing else changes"
             onClick={() => {
-              onHide(menu.repo, true);
+              onProjects(projects.filter((p) => p !== menu.project));
               setMenu(null);
             }}
           >
-            Hide
+            Delete project
           </button>
-          <div className="menu-separator" />
-          {NOTIFY.map((n) => (
-            <button
-              key={n.level}
-              className="menu-item"
-              title={n.title}
-              onClick={() => {
-                invoke("set_notify", { id: menu.repo.id, level: n.level }).catch(() => {});
-                setMenu(null);
-              }}
-            >
-              <span className="menu-check">{(menuStatus?.notify ?? "rules") === n.level ? "✓" : ""}</span>
-              {n.label}
-            </button>
-          ))}
         </div>
       )}
+      {draft && (
+        <ProjectDialog
+          repos={shown ?? []}
+          projects={projects}
+          draft={draft}
+          onSave={(next, name) => {
+            const renamed = draft.editing !== null && draft.editing !== name ? { from: draft.editing, to: name } : undefined;
+            if (renamed && folded.includes(renamed.from)) {
+              const kept = folded.map((n) => (n === renamed.from ? renamed.to : n));
+              localStorage.setItem(FOLDED, JSON.stringify(kept));
+              setFolded(kept);
+            }
+            onProjects(next, renamed);
+            setDraft(null);
+          }}
+          onClose={() => setDraft(null)}
+        />
+      )}
     </aside>
+  );
+}
+
+/** A repo's context menu: fetch, mark as read, pin, hide, its project, notifications. */
+function RepoMenu({
+  x,
+  y,
+  repo,
+  status,
+  unread,
+  pinned,
+  project,
+  projects,
+  onFetch,
+  onMarkRead,
+  onPin,
+  onHide,
+  onMove,
+  onNewProject,
+  onClose,
+}: {
+  x: number;
+  y: number;
+  repo: Repo;
+  status: RepoStatus | undefined;
+  unread: Unread | null | undefined;
+  pinned: boolean;
+  /** The project the repo is in, if any. */
+  project: Project | undefined;
+  projects: Project[];
+  onFetch: (ids: string[]) => void;
+  onMarkRead: (repo: Repo) => void;
+  onPin: (on: boolean) => void;
+  onHide: () => void;
+  /** Into another project, or out of its own with null. */
+  onMove: (to: Project | null) => void;
+  onNewProject: () => void;
+  onClose: () => void;
+}) {
+  const item = (label: ReactNode, action: () => void, extra: { title?: string; disabled?: boolean; key?: string } = {}) => (
+    <button
+      key={extra.key}
+      className="menu-item"
+      title={extra.title}
+      disabled={extra.disabled}
+      onClick={() => {
+        action();
+        onClose();
+      }}
+    >
+      {label}
+    </button>
+  );
+  return (
+    <div className="context-menu" style={{ left: x, top: y }} onMouseDown={(e) => e.stopPropagation()}>
+      {item(
+        <>
+          Fetch now <span className="menu-command">{FETCH_COMMAND}</span>
+        </>,
+        () => onFetch([repo.id]),
+        { title: `Runs ${FETCH_COMMAND} in ${repo.path}`, disabled: status?.fetch.running || status?.fetch.noOrigin },
+      )}
+      {item("Mark as read", () => onMarkRead(repo), {
+        title: "Take a new snapshot of the origin branches without opening the repo",
+        disabled: !unread || (unread.commits === 0 && branchChanges(unread) === 0),
+      })}
+      <div className="menu-separator" />
+      {item(pinned ? "Unpin" : "Pin to top", () => onPin(!pinned))}
+      {item("Hide", onHide, { title: HIDE_TITLE })}
+      <div className="menu-separator" />
+      {project && item(`Remove from ${project.name}`, () => onMove(null), { title: "Back among the repos of no project; a project with no repo left goes" })}
+      {projects
+        .filter((p) => p !== project)
+        .map((p) => item(project ? `Move to ${p.name}` : `Add to ${p.name}`, () => onMove(p), { key: p.name }))}
+      {item("New project…", onNewProject, { title: "Name a group of repos; repos sharing this one's name prefix are offered with it" })}
+      <div className="menu-separator" />
+      {NOTIFY.map((n) =>
+        item(
+          <>
+            <span className="menu-check">{(status?.notify ?? "rules") === n.level ? "✓" : ""}</span>
+            {n.label}
+          </>,
+          () => {
+            invoke("set_notify", { id: repo.id, level: n.level }).catch(() => {});
+          },
+          { title: n.title, key: n.level },
+        ),
+      )}
+    </div>
   );
 }

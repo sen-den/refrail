@@ -9,7 +9,7 @@ import Details from "./Details";
 import Console from "./Console";
 import OpDialog from "./ops/OpDialog";
 import DiffView, { type DiffTab } from "./diff/DiffView";
-import StatsView from "./stats/StatsView";
+import StatsView, { type StatsScope } from "./stats/StatsView";
 import GithubDialog from "./GithubDialog";
 import CatchUp from "./claude/CatchUp";
 import ClaudeDialog from "./claude/ClaudeDialog";
@@ -30,6 +30,7 @@ import {
   type Identity,
   type LogFilter,
   type OpRequest,
+  type Project,
   type Refs,
   type Repo,
   type RepoStatus,
@@ -38,6 +39,8 @@ import {
 
 const TABS = ["Log", "Stats", "Console"] as const;
 const TREE_FOLDED = "refrail.branches.folded";
+/** The project whose Stats were open last, if one was. */
+const LAST_PROJECT = "refrail.lastProject";
 /** Branches hidden from a repo's log ("Hide branch"), per repo. */
 const hiddenKey = (repoId: string) => `refrail.hidden.${repoId}`;
 
@@ -195,6 +198,11 @@ export default function App() {
   const [repos, setRepos] = useState<Repo[] | null>(null);
   // Repos hidden from the rail (kept in the core's store, which leaves them out of its work).
   const [hidden, setHidden] = useState<Set<string>>(new Set());
+  // Named groups of repos (kept in the core's store), and the one whose Stats are open.
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [selectedProject, setSelectedProject] = useState<string | null>(() => localStorage.getItem(LAST_PROJECT));
+  // Bumped when the refs of a repo of the open project move.
+  const [projectVersion, setProjectVersion] = useState(0);
   const [scanError, setScanError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(() => localStorage.getItem(LAST_REPO));
   // Bumped when the selected repo's refs move, so the log and the branch tree reload.
@@ -269,6 +277,9 @@ export default function App() {
   hiddenRef.current = hidden;
   const selectedRef = useRef<string | null>(null);
   selectedRef.current = selectedId;
+  // The open project's repo ids, for the repo-changed listener.
+  const projectReposRef = useRef<string[]>([]);
+  projectReposRef.current = projects.find((p) => p.name === selectedProject)?.repos ?? [];
 
   const refresh = useCallback((repo: Repo) => {
     invoke<Repo>("refresh_repo", { path: repo.path })
@@ -286,6 +297,9 @@ export default function App() {
         const hide = new Set(d.hidden);
         setDiscovery(d);
         setHidden(hide);
+        setProjects(d.projects);
+        // A project reopened from last time must still be there.
+        setSelectedProject((p) => (p && d.projects.some((x) => x.name === p) ? p : null));
         setRepos(d.repos);
         // The scan skips `git status`; fill in the dirty markers repo by repo (not of hidden ones).
         d.repos.filter((r) => !r.error && !hide.has(r.id)).forEach(refresh);
@@ -301,6 +315,7 @@ export default function App() {
         const repo = reposRef.current?.find((r) => r.id === id);
         if (repo && (!hiddenRef.current.has(id) || id === selectedRef.current)) refresh(repo);
         if (id === selectedRef.current) setVersion((v) => v + 1);
+        if (projectReposRef.current.includes(id)) setProjectVersion((v) => v + 1);
       }
     });
     return () => {
@@ -421,10 +436,17 @@ export default function App() {
     [putStatus],
   );
 
-  const open = (repo: Repo) => {
-    if (repo.id === selectedId) {
+  /** Opens a repo; `fresh` starts it over (no filter, no selection) even when it is open already. */
+  const open = (repo: Repo, fresh = false) => {
+    const fromProject = selectedProject !== null;
+    if (fromProject) {
+      setSelectedProject(null);
+      localStorage.removeItem(LAST_PROJECT);
+    }
+    if (repo.id === selectedId && !fresh) {
       // Clicking the open repo again opens it again: what was new is now seen.
       if (!repo.error) markOpen(repo.id, repo.path);
+      if (fromProject) setTab("Log");
       return;
     }
     localStorage.setItem(LAST_REPO, repo.id);
@@ -439,6 +461,30 @@ export default function App() {
     setDiffTabs([]);
     setTab("Log");
   };
+
+  /** Opens a project's Stats: its repos counted together. The Log stays per repo. */
+  const selectProject = (name: string) => {
+    setSelectedProject(name);
+    localStorage.setItem(LAST_PROJECT, name);
+    setOp(null);
+    if (tab !== "Console") setTab("Stats");
+  };
+
+  const saveProjects = useCallback((next: Project[], renamed?: { from: string; to: string }) => {
+    invoke<Project[]>("save_projects", { projects: next })
+      .then((saved) => {
+        setProjects(saved);
+        // The open project follows a rename, and closes when deleted.
+        setSelectedProject((p) => {
+          const name = p && renamed && p === renamed.from ? renamed.to : p;
+          const kept = name && saved.some((x) => x.name === name) ? name : null;
+          if (kept) localStorage.setItem(LAST_PROJECT, kept);
+          else localStorage.removeItem(LAST_PROJECT);
+          return kept;
+        });
+      })
+      .catch(() => {});
+  }, []);
 
   const openDiff = useCallback((spec: DiffSpec, file: FileChange | null, label: string) => {
     const key = JSON.stringify(spec);
@@ -463,10 +509,16 @@ export default function App() {
     setDiffTabs((tabs) => tabs.map((t) => (t.id === id ? { ...t, file } : t)));
   }, []);
 
-  const diffActive = tab.startsWith("diff:");
+  // The open project's repos the rail shows; with none, the open repo is shown instead.
+  const project = projects.find((p) => p.name === selectedProject) ?? null;
+  const projectRepos = project && repos ? repos.filter((r) => project.repos.includes(r.id) && !r.error && !hidden.has(r.id)) : [];
+  const projectScope: StatsScope | null =
+    project && projectRepos.length > 0 ? { id: `project:${project.name}`, name: project.name, repos: projectRepos, project: true } : null;
+
+  const diffActive = tab.startsWith("diff:") && !projectScope;
   // A Diff tab and the Stats tab take the details column too: the details describe the log's
-  // selection.
-  const wide = diffActive || tab === "Stats";
+  // selection. A project has no log of its own.
+  const wide = diffActive || tab === "Stats" || projectScope !== null;
   const compareBase = COMPARE_BASES.map((b) => refs?.refs.find((r) => r.full === b)).find((r) => r !== undefined) ?? null;
   const onCompare = useCallback(
     (head: BranchRef) => {
@@ -486,10 +538,29 @@ export default function App() {
     setTab("Log");
   }, []);
 
+  // Jumps are numbered app-wide: opening another repo clears the jump, and its next one is new.
+  const jumpSeq = useRef(0);
   const onJump = useCallback((oid: string, name: string) => {
     setTab("Log");
-    setJump((j) => ({ oid, name, seq: (j?.seq ?? 0) + 1 }));
+    setJump({ oid, name, seq: ++jumpSeq.current });
   }, []);
+
+  /**
+   * A commit in a repo's log, from Stats: the repo is opened first when it is not open. From a
+   * project it opens fresh, so a filter left from earlier cannot hide the commit.
+   */
+  const jumpIn = (repo: Repo, oid: string, name: string) => {
+    if (selectedProject) open(repo, true);
+    else if (repo.id !== selectedId) open(repo);
+    onJump(oid, name);
+  };
+
+  /** A repo's log filtered to a path, from Stats. */
+  const showPathIn = (repo: Repo, path: string) => {
+    if (selectedProject) open(repo, true);
+    else if (repo.id !== selectedId) open(repo);
+    showPath(path);
+  };
 
   // Hidden branches are kept per repo.
   const hiddenJson = JSON.stringify(filter.hidden);
@@ -537,6 +608,10 @@ export default function App() {
         onMarkRead={markRead}
         onHide={hideRepo}
         onRoots={() => setRootsDialog(true)}
+        projects={projects}
+        selectedProject={projectScope ? projectScope.name : null}
+        onSelectProject={selectProject}
+        onProjects={saveProjects}
       />
       <Splitter width={railWidth} onWidth={setRailWidth} />
 
@@ -546,7 +621,7 @@ export default function App() {
             Branches
           </button>
         </aside>
-      ) : selected && !selected.error ? (
+      ) : selected && !selected.error && !projectScope ? (
         <BranchTree
           {...branchActions}
           repo={selected}
@@ -569,7 +644,8 @@ export default function App() {
               {t}
             </button>
           ))}
-          {diffTabs.map((t) => (
+          {projectScope && <span className="tab-scope">Project {projectScope.name}</span>}
+          {!projectScope && diffTabs.map((t) => (
             <span key={t.id} className={tab === `diff:${t.id}` ? "tab diff active" : "tab diff"} title={t.label}>
               <button className="tab-name" onClick={() => setTab(`diff:${t.id}`)}>
                 {diffTabTitle(t)}
@@ -580,8 +656,22 @@ export default function App() {
             </span>
           ))}
         </nav>
+        {projectScope && tab === "Log" && (
+          <div className="placeholder">
+            The Log is per repo; open one of {projectScope.name}'s:{" "}
+            {projectScope.repos.map((r, i) => (
+              <span key={r.id}>
+                {i > 0 && ", "}
+                <button className="link" onClick={() => open(r)}>
+                  {r.name}
+                </button>
+              </span>
+            ))}
+            .
+          </div>
+        )}
         {selected && !selected.error ? (
-          <div className="tab-body" hidden={tab !== "Log"}>
+          <div className="tab-body" hidden={tab !== "Log" || projectScope !== null}>
             <CatchUp repo={selected} marks={marks} claude={claudeStatus} onJump={onJump} />
             <LogView
               repo={selected}
@@ -601,17 +691,29 @@ export default function App() {
             />
           </div>
         ) : (
-          tab === "Log" && <div className="placeholder">{selected?.error ?? "Select a repository."}</div>
+          tab === "Log" && !projectScope && <div className="placeholder">{selected?.error ?? "Select a repository."}</div>
         )}
         {tab === "Stats" &&
-          (selected && !selected.error ? (
+          (projectScope ? (
             <div className="tab-body">
               <StatsView
-                repo={selected}
-                version={version}
-                onJump={onJump}
+                scope={projectScope}
+                version={projectVersion}
+                onJump={jumpIn}
                 onOperation={setOp}
-                onShowPath={showPath}
+                onShowPath={showPathIn}
+                onShowAuthor={null}
+                github={null}
+              />
+            </div>
+          ) : selected && !selected.error ? (
+            <div className="tab-body">
+              <StatsView
+                scope={{ id: selected.id, name: selected.name, repos: [selected], project: false }}
+                version={version}
+                onJump={jumpIn}
+                onOperation={setOp}
+                onShowPath={showPathIn}
                 onShowAuthor={showAuthor}
                 github={github}
               />
@@ -626,6 +728,7 @@ export default function App() {
         )}
         {selected &&
           !selected.error &&
+          !projectScope &&
           diffTabs
             .filter((t) => tab === `diff:${t.id}`)
             .map((t) => (

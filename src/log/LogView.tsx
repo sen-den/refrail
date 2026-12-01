@@ -187,6 +187,9 @@ export default function LogView({
   const loadedPath = useRef<string | null>(null);
   const loadedVersion = useRef(version);
   const loadedManual = useRef(manual);
+  // Set at once when a load starts (state would only change on the next render), so a jump
+  // asked for in the same render waits for the view it is meant for.
+  const loadingRef = useRef(false);
   useEffect(() => {
     let cancelled = false;
     const samePath = loadedPath.current === repo.path;
@@ -198,6 +201,7 @@ export default function LogView({
     const top = el ? Math.floor(el.scrollTop / ROW_H) : 0;
     const topOid = samePath && reload ? rowAt(top)?.oid : undefined;
     const topOffset = el ? el.scrollTop - top * ROW_H : 0;
+    loadingRef.current = true;
     setLoading(true);
     setNotice(null);
     // Another repo: show its loading state instead of the old rows.
@@ -230,7 +234,9 @@ export default function LogView({
         setSummary(null);
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (cancelled) return;
+        loadingRef.current = false;
+        setLoading(false);
       });
     return () => {
       cancelled = true;
@@ -360,9 +366,13 @@ export default function LogView({
     [reveal],
   );
 
-  // Jump to a commit picked in the branch tree.
+  // Jump to a commit picked in the branch tree (or a project's Stats, in another repo: that one
+  // waits for the repo's own view).
+  const jumped = useRef(0);
   useEffect(() => {
-    if (!jump || !summary) return;
+    if (!jump || !summary || jump.seq === jumped.current) return;
+    if (loadingRef.current || !summary.key.startsWith(`${repo.path}\n`)) return;
+    jumped.current = jump.seq;
     invoke<(number | null)[]>("graph_find", { key: summary.key, oids: [jump.oid] })
       .then(([row]) => {
         if (row === null || row === undefined) setNotice(`${jump.name} is not in this view.`);
@@ -373,8 +383,8 @@ export default function LogView({
         }
       })
       .catch((e) => setNotice(String(e)));
-    // Only a new jump request moves the selection.
-  }, [jump?.seq]);
+    // Only a new jump request moves the selection, once its repo's view is there.
+  }, [jump?.seq, summary?.key, loading]);
 
   const onRowDown = useCallback(
     (e: React.MouseEvent<HTMLDivElement>, i: number) => {

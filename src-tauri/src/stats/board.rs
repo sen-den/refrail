@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use serde::Serialize;
 
-use super::{is_me, scan, spent};
+use super::{StatsRepo, is_me, scan, spent};
 use crate::git::{self, GitError, git};
 use crate::ops::plans;
 use crate::refs;
@@ -59,6 +59,50 @@ pub struct BoardBranch {
     pub timed: u32,
     /// Own commits read for the hours (at most [`OWN_MAX`]).
     pub own: u32,
+}
+
+/// One repo's board, in a project's Stats or a repo's own.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoBoard {
+    pub id: String,
+    pub name: String,
+    pub board: Option<Board>,
+    /// Why the repo's board could not be read; the others are shown all the same.
+    pub error: Option<String>,
+}
+
+/// The boards of one repo or several (a project), read in parallel. Only when none can be read
+/// is it an error.
+pub fn boards(
+    store: &Store,
+    repos: &[StatsRepo],
+    days: u32,
+    now: i64,
+) -> Result<Vec<RepoBoard>, GitError> {
+    let read = git::parallel_map(repos.iter().collect(), |r| {
+        board(store, &r.id, &r.path, days, now)
+    });
+    if !read.is_empty() && read.iter().all(Result::is_err) {
+        let first = read.into_iter().find_map(Result::err);
+        return Err(first.expect("every board failed"));
+    }
+    Ok(repos
+        .iter()
+        .zip(read)
+        .map(|(r, b)| {
+            let (board, error) = match b {
+                Ok(b) => (Some(b), None),
+                Err(e) => (None, Some(e.to_string())),
+            };
+            RepoBoard {
+                id: r.id.clone(),
+                name: r.name.clone(),
+                board,
+                error,
+            }
+        })
+        .collect())
 }
 
 /// One origin branch as `for-each-ref` lists it.
@@ -336,5 +380,25 @@ mod tests {
         assert_eq!(all.days, 0);
         assert_eq!(all.quiet, 0);
         assert!(all.branches.iter().any(|x| x.name == "old"));
+
+        // Several repos: each board under its repo, an unreadable one named.
+        let repos = [
+            StatsRepo {
+                id: "r".into(),
+                name: "r".into(),
+                path: repo.clone(),
+            },
+            StatsRepo {
+                id: "gone".into(),
+                name: "gone".into(),
+                path: sb.path().join("gone"),
+            },
+        ];
+        let both = boards(&store, &repos, 0, later).unwrap();
+        assert_eq!(both.len(), 2);
+        assert_eq!(both[0].board.as_ref().unwrap().branches.len(), 4);
+        assert!(both[0].error.is_none());
+        assert!(both[1].board.is_none() && both[1].error.is_some());
+        assert!(boards(&store, &repos[1..], 0, later).is_err());
     }
 }

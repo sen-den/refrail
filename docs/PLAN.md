@@ -137,6 +137,24 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
     - The core sends each group's first day as a local date (`YYYY-MM-DD`), so a change of daylight saving time never shifts a label to the day before.
   - **Many authors.** The summary lists the first 100 authors by commits, plus you and anyone with a `time:` line, and sums the rest into one row ("3,251 more authors" on all of django). The Activity grid shows 30 rows and "Show N more".
   - **The board** over all time lists every origin branch, with none left out as quiet.
+- How phase 13 settled projects:
+  - **What a project is.** A name and repos picked by hand, kept in the store as JSON under the app-wide preferences (`projects`), in the user's order.
+    - A repo belongs to one project at most; adding it to another moves it. A project keeps the ids of repos a scan does not find, and a project left with no repo goes.
+    - In the rail a project is a row of its own after the pinned repos, its repos folded under it (pinned ones first). Its badge sums its repos' unread commits when folded. Hidden repos stay under "Hidden" and out of its Stats.
+  - **Making one.**
+    - A repo's menu has "Add to <project>" (or "Move to"), "Remove from <project>" and "New project…".
+    - The dialog starts from the repo. Repos sharing its name prefix (the part before the first `.`, `-` or `_`, when two repos or more share it) are checked, unless another project has them, and the prefix is the name; the author confirms.
+    - The project's own menu has Open its Stats, Fetch its repos now, Edit… (rename, repos) and Delete project.
+  - **Its Stats.** The row opens the Stats tab over all its repos. The Log tab only offers its repos, since the Log stays per repo, and the branch panel and details are empty.
+    - **Summary.** One read over the repos (in parallel), on one calendar from the earliest first commit for all time.
+      - A person is one row across the repos, by the name each repo's `.mailmap` gives. A name's tooltip splits their commits by repo, and the Time total splits the hours.
+      - Each repo has its totals (`repos`), drawn as a "By repo" table in Time. Hotspots carry their repo, in a Repo column; a click opens that repo's log filtered to the path.
+      - A copy in another repo (same author, author time and subject) counts once, as within a repo.
+      - A repo that cannot be read is named above the view and the rest are counted.
+    - **The board.** Each repo's board in one table with a Repo column. A branch name found in several repos is named once, in a cell over its repos' rows ("in 2 repos").
+      - A row shows the branch's tip in that repo's log, opening the repo; the log waits for that repo's view before it selects the commit.
+      - Finalize, rebase, PRs and CI stay in each repo's own Stats.
+  - **Ticket ids** were planned to be grouped across repos too. In the team's repos over a year, commit subjects hold almost none (19 in ksu24.back's 6,055), and the three found in two repos were dependency advisory ids (`PYJWT-2` and alike). So only branch names are grouped. Shared branch names are common, though: 90 between ksu24.back and the two fronts.
 
 ### Operations
 
@@ -450,6 +468,26 @@ Total: about 32–43 agent hours through phase 11, and 21–27 more for phases 1
     - **gamma** (393 commits by 115 authors since 2016): all time fit 132 months in the window's width.
       - The grid showed 30 authors and "Show 72 more" of 102. The other 13 were summed as "13 more authors", in the grid and in the Time table.
 
+- [x] Phase 13: projects, named groups of repos with Stats across them (see Stats, "How phase 13 settled projects").
+  - **Core.** `projects.rs` keeps the list. `stats::summary` and `stats::board::boards` take one repo or several, and a repo that cannot be read is named while the others count.
+  - **UI.** A project's row in the rail, its menu, and the dialog that offers repos by name prefix. Its Stats have a Repo column on the board, hotspots and branches, a "By repo" time table, and per-repo splits in tooltips.
+  - **Measured** with the stats example on a release build, read only, in-memory cache, over five team repos (ksu24.back, ksu24.front-new, ksu24.front-angular, ksu24.fabs_v2, ksu24.docker):
+
+    | Period | Commits | Summary first read | Again | Boards |
+    |---|---|---|---|---|
+    | 90 days | 5,167 | 4.5 s | 1.9 s | 1.8 s (343 branches) |
+    | All time (since 2020-08-09) | 26,682 | 6.7 s | 1.9 s | 3.4 s |
+
+    The 90-day summary is 19 KB of JSON, the all-time one 46 KB with 84 authors.
+  - 140 tests in all. Checked in a release build on throwaway repos with local bare origins: team.back and team.front share a branch, and Olga commits to team.front under another email that its `.mailmap` maps (screenshots in `output/phase13/`, not committed):
+    - "New project…" on team.back offered the name "team" with both team repos checked and the others not. Created, the rail showed "team" with the two repos folded under it, above alpha, beta and gamma.
+    - The board grouped feature-x as one name "in 2 repos", over its rows in team.front and team.back, with solo on its own.
+    - Activity had one Olga row across the repos, its tooltip "team.back 2, team.front 2".
+    - Time listed Olga at 8.0 h ("team.back 5.0 h, team.front 3.0 h"), and its "By repo" table 7.5 h and 4.5 h. Branches showed their repo.
+    - Hotspots named each path's repo. A click on a team.front file opened team.front's log, filtered to it.
+    - A board row opened its repo's log with the branch tip selected, also into a repo left filtered from before (it opens fresh) and into the other repo. A repo's own board still selected its tip.
+    - Renamed to "squad", the project stayed open, also after a reload; deleted, its repos went back to the list.
+
 ## From daily use after M2 (2026-12-01)
 
 What the author noted after a day on refrail, and what came of each point. The author chose the three open questions (the recommended answer each time); phase 10 built the rest.
@@ -489,7 +527,7 @@ The author, after Stats proved useful, asked for three things; the decisions are
 
 1. **Hide a repo** (phase 12, done). "Hide" in a repo's menu in the rail. A hidden repo also leaves the background fetch, the notifications, the unread totals and the tray count, until it is unhidden. "Hidden (N)" at the bottom of the rail unfolds the list, each with "Unhide". Kept in the store (`repo_pref`), since the schedule has to know.
 2. **Longer Stats periods** (phase 12, done): 6 months, 1 year and all time next to 7, 30 and 90 days. The day grid and the commits chart turn into weeks for 6 months and a year, months for all time. The first read of a long history fills the per-commit cache once; it is measured on `django` and `ksu24.back` before the period is offered.
-3. **Projects** (phase 13): a project is a name and repos **picked by hand**.
+3. **Projects** (phase 13, done): a project is a name and repos **picked by hand**.
    - "Add to project" in a repo's menu (an existing project or a new one). Repos sharing a name prefix (`ksu24.*`) are offered as a group; the author confirms.
    - The rail folds a project's repos under its name. The project's row opens Stats across its repos:
      - activity per person (one person across repos, by the mailmapped name);

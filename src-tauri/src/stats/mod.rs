@@ -10,21 +10,32 @@
 //!
 //! The charts group a period's days by day up to three months, by week up to a year, and by
 //! month beyond; the `time:` table by week, month and year in the same steps.
+//!
+//! A project's stats (phase 13) read several repos as one: a person is one row across them by
+//! the name `.mailmap` gives in each, and every count also keeps its split by repo.
 
 pub mod board;
 pub mod scan;
 pub mod spent;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use crate::git::GitError;
+use crate::git::{self, GitError};
 use crate::refs::{self, Identity};
 use crate::store::{StatCommit, Store};
 use crate::unread;
+
+/// A repo the stats read. `id` names it in the store's cache, `name` in what they show.
+#[derive(Debug, Clone, Deserialize)]
+pub struct StatsRepo {
+    pub id: String,
+    pub name: String,
+    pub path: PathBuf,
+}
 
 const DAY: i64 = 86_400;
 /// Longest period in days; 0 asks for all time.
@@ -61,6 +72,8 @@ pub struct Summary {
     pub time_buckets: Vec<String>,
     /// Which refs were counted: "origin's branches" or "local branches".
     pub source: String,
+    /// Per repo read, in the order asked: one for a repo's own stats.
+    pub repos: Vec<RepoTotals>,
     pub commits: u32,
     /// Copies of a commit (rebased or cherry-picked) counted once.
     pub copies: u32,
@@ -103,11 +116,34 @@ pub struct AuthorStats {
     pub timed: u32,
     pub added: u64,
     pub removed: u64,
+    /// Commits and hours per repo of [`Summary::repos`].
+    pub repo_commits: Vec<u32>,
+    pub repo_hours: Vec<f64>,
+}
+
+/// One repo's share of the period.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoTotals {
+    pub id: String,
+    pub name: String,
+    pub commits: u32,
+    pub hours: f64,
+    /// Commits with a readable `time:` line.
+    pub timed: u32,
+    pub added: u64,
+    pub removed: u64,
+    /// Hours per group of [`Summary::time_buckets`].
+    pub per_time: Vec<f64>,
+    /// Why the repo could not be read; the others are counted all the same.
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Hotspot {
+    /// Which repo of [`Summary::repos`] the path is in.
+    pub repo: u32,
     pub path: String,
     /// Commits that changed it (for a folder, anything under it).
     pub commits: u32,
@@ -120,6 +156,8 @@ pub struct Hotspot {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TimeExample {
+    /// Which repo of [`Summary::repos`] the commit is in.
+    pub repo: u32,
     pub oid: String,
     pub author: String,
     pub value: String,
@@ -282,12 +320,34 @@ fn iso(day: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+const ORIGIN: &str = "origin's branches";
+
 /// The refs a repo's stats count, and how to name them.
 fn source(repo: &Path) -> Result<(&'static str, &'static str), GitError> {
     Ok(if unread::origin_tips(repo)?.is_empty() {
         ("--branches", "local branches")
     } else {
-        ("--remotes=origin", "origin's branches")
+        ("--remotes=origin", ORIGIN)
+    })
+}
+
+/// One repo's commits since `since` (seconds; 0 for all), from the cache or git.
+struct RepoRead {
+    source: &'static str,
+    commits: Vec<StatCommit>,
+    scanned: usize,
+    cache_error: Option<String>,
+}
+
+fn read_repo(store: &Store, repo: &StatsRepo, since: i64) -> Result<RepoRead, GitError> {
+    let (refs, source) = source(&repo.path)?;
+    let oids = scan::since(&repo.path, &[refs], since)?;
+    let scanned = scan::commits(store, &repo.id, &repo.path, &oids)?;
+    Ok(RepoRead {
+        source,
+        commits: scanned.commits,
+        scanned: scanned.scanned,
+        cache_error: scanned.cache_error,
     })
 }
 
@@ -297,12 +357,12 @@ fn is_me(me: &Identity, name: &str, email: &str) -> bool {
 }
 
 /// Activity, `time:` totals and hotspots of the last `days` days (all time when `days` is 0),
-/// ending today in a time zone `offset_minutes` east of UTC. `key` names the repo in the
-/// store's cache.
+/// ending today in a time zone `offset_minutes` east of UTC, over one repo or several (a
+/// project). A repo that cannot be read is named in [`Summary::repos`] and the others are
+/// counted; only when none can is it an error.
 pub fn summary(
     store: &Store,
-    key: &str,
-    repo: &Path,
+    repos: &[StatsRepo],
     days: u32,
     offset_minutes: i32,
     now: i64,
@@ -310,39 +370,30 @@ pub fn summary(
     let started = Instant::now();
     let all = days == 0;
     let last_days = (!all).then(|| Calendar::new(days.clamp(1, MAX_DAYS), offset_minutes, now));
-    let (refs, source) = source(repo)?;
-    let oids = scan::since(repo, &[refs], last_days.map_or(0, |c| c.start()))?;
-    let scanned = scan::commits(store, key, repo, &oids)?;
+    let since = last_days.map_or(0, |c| c.start());
+    let reads = git::parallel_map(repos.iter().collect(), |r| read_repo(store, r, since));
+    if !reads.is_empty() && reads.iter().all(Result::is_err) {
+        let first = reads.into_iter().find_map(Result::err);
+        return Err(first.expect("every read failed"));
+    }
     // All time starts on the first commit's day.
     let cal = last_days.unwrap_or_else(|| {
-        let first = scanned.commits.iter().map(|c| c.time).min().unwrap_or(now);
+        let first = reads
+            .iter()
+            .flatten()
+            .flat_map(|r| r.commits.iter().map(|c| c.time))
+            .min()
+            .unwrap_or(now);
         Calendar::since(first, offset_minutes, now)
     });
     let (unit, time_unit) = cal.units();
     let grid = Buckets::new(unit, &cal);
     let spans = Buckets::new(time_unit, &cal);
-
-    // The period's commits, each piece of work once.
-    let mut seen = HashSet::new();
-    let mut copies = 0;
-    let mut commits: Vec<(i64, StatCommit)> = Vec::new();
-    for c in scanned.commits {
-        let Some(day) = cal.day(c.time) else { continue };
-        if !seen.insert((c.author.clone(), c.time, c.subject.clone())) {
-            copies += 1;
-            continue;
-        }
-        commits.push((day, c));
-    }
-
-    let contacts: Vec<&str> = {
-        let set: HashSet<&str> = commits.iter().map(|(_, c)| c.author.as_str()).collect();
-        let mut v: Vec<&str> = set.into_iter().collect();
-        v.sort_unstable();
-        v
+    let sources: BTreeSet<&str> = reads.iter().flatten().map(|r| r.source).collect();
+    let source = match sources.len() {
+        0 | 1 => sources.first().copied().unwrap_or(ORIGIN).to_string(),
+        _ => format!("{ORIGIN} (local branches where a repo has no origin)"),
     };
-    let mapped = scan::mailmap(repo, &contacts);
-    let me = refs::identity(repo).unwrap_or_default();
 
     let mut summary = Summary {
         days: cal.days,
@@ -352,10 +403,25 @@ pub fn summary(
         buckets: grid.dates(),
         time_unit,
         time_buckets: spans.dates(),
-        source: source.to_string(),
-        commits: commits.len() as u32,
-        copies,
-        scanned: scanned.scanned as u32,
+        source,
+        repos: repos
+            .iter()
+            .zip(&reads)
+            .map(|(r, read)| RepoTotals {
+                id: r.id.clone(),
+                name: r.name.clone(),
+                commits: 0,
+                hours: 0.0,
+                timed: 0,
+                added: 0,
+                removed: 0,
+                per_time: vec![0.0; spans.0.len()],
+                error: read.as_ref().err().map(ToString::to_string),
+            })
+            .collect(),
+        commits: 0,
+        copies: 0,
+        scanned: 0,
         authors: Vec::new(),
         others: None,
         other_authors: 0,
@@ -367,36 +433,82 @@ pub fn summary(
         timed: 0,
         unread_times: 0,
         time_examples: Vec::new(),
-        cache_error: scanned.cache_error,
+        cache_error: None,
         elapsed_ms: 0,
     };
+
+    // The period's commits, each piece of work once (a copy in another repo too), with how each
+    // repo's .mailmap names its authors and who "me" is there.
+    let mut seen = HashSet::new();
+    let mut commits: Vec<(usize, i64, StatCommit)> = Vec::new();
+    let mut mapped = Vec::new();
+    let mut mes = Vec::new();
+    for (index, read) in reads.into_iter().enumerate() {
+        let Ok(read) = read else {
+            mapped.push(HashMap::new());
+            mes.push(Identity::default());
+            continue;
+        };
+        summary.scanned += read.scanned as u32;
+        if summary.cache_error.is_none() {
+            summary.cache_error = read.cache_error;
+        }
+        let mut contacts = BTreeSet::new();
+        for c in read.commits {
+            let Some(day) = cal.day(c.time) else { continue };
+            if !seen.insert((c.author.clone(), c.time, c.subject.clone())) {
+                summary.copies += 1;
+                continue;
+            }
+            contacts.insert(c.author.clone());
+            commits.push((index, day, c));
+        }
+        let contacts: Vec<&str> = contacts.iter().map(String::as_str).collect();
+        let path = &repos[index].path;
+        mapped.push(scan::mailmap(path, &contacts));
+        mes.push(refs::identity(path).unwrap_or_default());
+    }
+    summary.commits = commits.len() as u32;
+
     // Authors by their mailmapped name (the email when there is none).
     let mut authors: BTreeMap<String, AuthorStats> = BTreeMap::new();
     let mut files = Spots::default();
     let mut folders = Spots::default();
-    for (day, c) in &commits {
-        let (name, email) = mapped
+    for (repo, day, c) in &commits {
+        let repo = *repo;
+        let (name, email) = mapped[repo]
             .get(&c.author)
             .cloned()
             .unwrap_or_else(|| (c.author.clone(), String::new()));
-        // One person under two emails that .mailmap does not join is still one person.
+        // One person under two emails that .mailmap does not join is still one person, and so
+        // is one person across repos.
         let id = if name.is_empty() {
             email.to_lowercase()
         } else {
             name.to_lowercase()
         };
-        let a = authors.entry(id.clone()).or_insert_with(|| {
-            AuthorStats::empty(&name, &email, is_me(&me, &name, &email), &grid, &spans)
-        });
+        let me = is_me(&mes[repo], &name, &email);
+        let a = authors
+            .entry(id.clone())
+            .or_insert_with(|| AuthorStats::empty(&name, &email, me, &grid, &spans, repos.len()));
+        a.me |= me;
+        let totals = &mut summary.repos[repo];
         let bucket = grid.index(*day);
         a.commits += 1;
         a.per_bucket[bucket] += 1;
+        a.repo_commits[repo] += 1;
+        totals.commits += 1;
         if let Some(spent) = &c.spent {
             let (hours, unread) = spent::total(spent);
             if unread.len() < spent.lines().count() {
+                let span = spans.index(*day);
                 a.timed += 1;
                 a.hours += hours;
-                a.per_time[spans.index(*day)] += hours;
+                a.per_time[span] += hours;
+                a.repo_hours[repo] += hours;
+                totals.timed += 1;
+                totals.hours += hours;
+                totals.per_time[span] += hours;
                 summary.timed += 1;
                 summary.hours += hours;
             }
@@ -404,6 +516,7 @@ pub fn summary(
                 summary.unread_times += 1;
                 if summary.time_examples.len() < TIME_EXAMPLES {
                     summary.time_examples.push(TimeExample {
+                        repo: repo as u32,
                         oid: c.oid.clone(),
                         author: name.clone(),
                         value: value.to_string(),
@@ -419,17 +532,19 @@ pub fn summary(
             );
             a.added += added;
             a.removed += removed;
+            totals.added += added;
+            totals.removed += removed;
             summary.added[bucket] += added;
             summary.removed[bucket] += removed;
-            files.add(&f.path, added, removed, &id);
+            files.add(repo, &f.path, added, removed, &id);
             let parts: Vec<&str> = f.path.split('/').collect();
             for depth in 1..parts.len().min(FOLDER_DEPTH + 1) {
                 let dir = parts[..depth].join("/");
                 // A folder counts a commit once, however many of its files it changed.
                 if dirs.insert(dir.clone()) {
-                    folders.add(&dir, 0, 0, &id);
+                    folders.add(repo, &dir, 0, 0, &id);
                 }
-                folders.lines(&dir, added, removed);
+                folders.lines(repo, &dir, added, removed);
             }
         }
     }
@@ -472,7 +587,14 @@ fn fold_authors(
 }
 
 impl AuthorStats {
-    fn empty(name: &str, email: &str, me: bool, grid: &Buckets, spans: &Buckets) -> AuthorStats {
+    fn empty(
+        name: &str,
+        email: &str,
+        me: bool,
+        grid: &Buckets,
+        spans: &Buckets,
+        repos: usize,
+    ) -> AuthorStats {
         AuthorStats {
             name: name.to_string(),
             email: email.to_string(),
@@ -484,6 +606,8 @@ impl AuthorStats {
             timed: 0,
             added: 0,
             removed: 0,
+            repo_commits: vec![0; repos],
+            repo_hours: vec![0.0; repos],
         }
     }
 
@@ -500,16 +624,25 @@ impl AuthorStats {
         self.timed += other.timed;
         self.added += other.added;
         self.removed += other.removed;
+        for (a, b) in self.repo_commits.iter_mut().zip(&other.repo_commits) {
+            *a += b;
+        }
+        for (a, b) in self.repo_hours.iter_mut().zip(&other.repo_hours) {
+            *a += b;
+        }
     }
 }
 
-/// Hotspot counts being gathered: path → (commits, added, removed, authors).
+/// One path's counts while gathered: commits, lines added and removed, authors.
+type Spot = (u32, u64, u64, HashSet<String>);
+
+/// Hotspot counts being gathered, by (repo, path).
 #[derive(Default)]
-struct Spots(HashMap<String, (u32, u64, u64, HashSet<String>)>);
+struct Spots(HashMap<(usize, String), Spot>);
 
 impl Spots {
-    fn add(&mut self, path: &str, added: u64, removed: u64, author: &str) {
-        let e = self.0.entry(path.to_string()).or_default();
+    fn add(&mut self, repo: usize, path: &str, added: u64, removed: u64, author: &str) {
+        let e = self.0.entry((repo, path.to_string())).or_default();
         e.0 += 1;
         e.1 += added;
         e.2 += removed;
@@ -518,29 +651,33 @@ impl Spots {
         }
     }
 
-    fn lines(&mut self, path: &str, added: u64, removed: u64) {
-        let e = self.0.entry(path.to_string()).or_default();
+    fn lines(&mut self, repo: usize, path: &str, added: u64, removed: u64) {
+        let e = self.0.entry((repo, path.to_string())).or_default();
         e.1 += added;
         e.2 += removed;
     }
 
-    /// The most changed: by commits, then by lines, then by path.
+    /// The most changed: by commits, then by lines, then by repo and path.
     fn top(self, n: usize) -> Vec<Hotspot> {
         let mut spots: Vec<Hotspot> = self
             .0
             .into_iter()
-            .map(|(path, (commits, added, removed, authors))| Hotspot {
-                path,
-                commits,
-                added,
-                removed,
-                authors: authors.len() as u32,
-            })
+            .map(
+                |((repo, path), (commits, added, removed, authors))| Hotspot {
+                    repo: repo as u32,
+                    path,
+                    commits,
+                    added,
+                    removed,
+                    authors: authors.len() as u32,
+                },
+            )
             .collect();
         spots.sort_by(|a, b| {
             b.commits
                 .cmp(&a.commits)
                 .then_with(|| (b.added + b.removed).cmp(&(a.added + a.removed)))
+                .then_with(|| a.repo.cmp(&b.repo))
                 .then_with(|| a.path.cmp(&b.path))
         });
         spots.truncate(n);
@@ -653,6 +790,8 @@ mod tests {
             timed,
             added: 10,
             removed: 1,
+            repo_commits: vec![commits],
+            repo_hours: vec![f64::from(timed)],
         };
         let authors = vec![
             author("a", 9, 0, false),
@@ -704,8 +843,11 @@ mod tests {
             .parse::<i64>()
             .unwrap();
         let store = Store::in_memory();
-        let s = summary(&store, "r", &repo, 7, 0, now).unwrap();
+        let one = [stats_repo("r", &repo)];
+        let s = summary(&store, &one, 7, 0, now).unwrap();
         assert_eq!(s.source, "origin's branches");
+        assert_eq!(s.repos.len(), 1);
+        assert_eq!((s.repos[0].commits, s.repos[0].timed), (4, 2));
         assert_eq!(s.commits, 4, "the initial commit and three more");
         assert_eq!(s.copies, 1);
         assert_eq!(s.scanned, 5);
@@ -730,12 +872,12 @@ mod tests {
         assert_eq!(s.added.iter().sum::<u64>(), 9);
         assert_eq!(s.removed.iter().sum::<u64>(), 2);
 
-        let again = summary(&store, "r", &repo, 7, 0, now).unwrap();
+        let again = summary(&store, &one, 7, 0, now).unwrap();
         assert_eq!(again.scanned, 0, "the second read comes from the cache");
         assert_eq!(again.commits, 4);
 
         // All time starts on the first commit's day: today, for this history.
-        let all = summary(&store, "r", &repo, 0, 0, now).unwrap();
+        let all = summary(&store, &one, 0, 0, now).unwrap();
         assert!(all.all);
         assert_eq!(all.days, 1);
         assert_eq!(all.commits, 4);
@@ -744,5 +886,101 @@ mod tests {
         assert_eq!(all.buckets, std::slice::from_ref(&all.first_day));
         assert_eq!(all.authors[0].per_bucket, [all.authors[0].commits]);
         assert_eq!(all.others.map(|o| o.commits), None);
+    }
+
+    fn stats_repo(name: &str, path: &Path) -> StatsRepo {
+        StatsRepo {
+            id: path.join(".git").to_string_lossy().into_owned(),
+            name: name.into(),
+            path: path.to_path_buf(),
+        }
+    }
+
+    /// A repo with its own bare origin, the commits pushed to it.
+    fn pushed(sb: &Sandbox, name: &str, commits: &[(&str, &str, (&str, &str))]) -> PathBuf {
+        let origin = sb.bare(&format!("{name}.git"));
+        let repo = sb.repo(name);
+        git_ok(
+            &repo,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        for (file, message, who) in commits {
+            sb.commit_by(&repo, file, message, *who);
+        }
+        git_ok(&repo, &["push", "-q", "origin", "main"]);
+        repo
+    }
+
+    #[test]
+    fn a_project_counts_its_repos_as_one_and_keeps_each_share() {
+        let sb = Sandbox::new();
+        let ivan = ("Ivan", "ivan@example.com");
+        let back = pushed(
+            &sb,
+            "back",
+            &[
+                ("api.py", "feat: api\n\ntime: 2h", OLGA),
+                ("api.py", "fix: api", ivan),
+            ],
+        );
+        // Olga commits to front under another email; front's .mailmap joins it to her name.
+        let front = pushed(
+            &sb,
+            "front",
+            &[
+                ("notes.md", "docs: notes", ivan),
+                (
+                    "app.tsx",
+                    "feat: app\n\ntime: 1h",
+                    ("O. P.", "olga@home.example"),
+                ),
+            ],
+        );
+        std::fs::write(
+            front.join(".mailmap"),
+            "Olga <olga@example.com> <olga@home.example>\n",
+        )
+        .unwrap();
+        let now = git_ok(&front, &["log", "-1", "--format=%ct"])
+            .trim()
+            .parse::<i64>()
+            .unwrap();
+        let store = Store::in_memory();
+        let repos = [stats_repo("back", &back), stats_repo("front", &front)];
+        let s = summary(&store, &repos, 7, 0, now).unwrap();
+
+        // Each repo's initial commit, two in back, two in front.
+        assert_eq!(s.commits, 6);
+        assert_eq!(
+            s.repos.iter().map(|r| r.commits).collect::<Vec<_>>(),
+            [3, 3]
+        );
+        assert!((s.repos[0].hours - 2.0).abs() < 1e-9);
+        assert!((s.repos[1].hours - 1.0).abs() < 1e-9);
+        assert_eq!(s.repos[1].per_time.iter().sum::<f64>(), 1.0);
+        let olga = s.authors.iter().find(|a| a.name == "Olga").unwrap();
+        assert_eq!(olga.commits, 2, "one person across the repos");
+        assert_eq!(olga.repo_commits, [1, 1]);
+        assert_eq!(olga.repo_hours, [2.0, 1.0]);
+        let ivan = s.authors.iter().find(|a| a.name == "Ivan").unwrap();
+        assert_eq!(ivan.repo_commits, [1, 1]);
+        // Hotspots say which repo a path is in.
+        let api = s.files.iter().find(|f| f.path == "api.py").unwrap();
+        assert_eq!((api.repo, api.commits), (0, 2));
+        let app = s.files.iter().find(|f| f.path == "app.tsx").unwrap();
+        assert_eq!(app.repo, 1);
+
+        // A repo that cannot be read is named and the rest are counted.
+        let gone = StatsRepo {
+            id: "gone".into(),
+            name: "gone".into(),
+            path: sb.path().join("gone"),
+        };
+        let partial = summary(&store, &[repos[0].clone(), gone.clone()], 7, 0, now).unwrap();
+        assert_eq!(partial.commits, 3);
+        assert!(partial.repos[0].error.is_none());
+        assert!(partial.repos[1].error.is_some());
+        // When none can be, that is the error.
+        assert!(summary(&store, &[gone], 7, 0, now).is_err());
     }
 }

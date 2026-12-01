@@ -14,6 +14,7 @@ import type {
   OpRequest,
   PullRequest,
   Repo,
+  RepoBoard,
   StatsSummary,
   StatsUnit,
 } from "../types";
@@ -122,21 +123,54 @@ type ShowTip = (e: PointerEvent, value: string, label: string) => void;
 
 type Loaded<T> = { key: string; data: T | null; error: string | null };
 
+/** What a Stats tab counts: one repo, or a project's repos. */
+export type StatsScope = {
+  /** Keys what is loaded: the repo's id, or "project:" and the project's name. */
+  id: string;
+  name: string;
+  repos: Repo[];
+  project: boolean;
+};
+
 type Props = {
-  repo: Repo;
-  /** Bumped when the repo's refs move. */
+  scope: StatsScope;
+  /** Bumped when a repo's refs move. */
   version: number;
-  onJump: (oid: string, name: string) => void;
+  /** Shows a commit in a repo's log (another repo's, from a project). */
+  onJump: (repo: Repo, oid: string, name: string) => void;
+  /** Plans an operation in the repo (a repo's own Stats only). */
   onOperation: (request: OpRequest) => void;
-  /** Filters the log to a path and shows it. */
-  onShowPath: (path: string) => void;
-  /** Filters the log to an author and shows it. */
-  onShowAuthor: (name: string) => void;
-  /** The repo on GitHub when connected: the board's PR and CI columns. */
+  /** Filters a repo's log to a path and shows it. */
+  onShowPath: (repo: Repo, path: string) => void;
+  /** Filters the log to an author and shows it; a project has no one log. */
+  onShowAuthor: ((name: string) => void) | null;
+  /** The repo on GitHub when connected: the board's PR and CI columns (a repo's own Stats). */
   github: GithubRepo | null;
 };
 
-export default function StatsView({ repo, version, onJump, onOperation, onShowPath, onShowAuthor, github }: Props) {
+/** Repos a project could not read, from the summary and the boards. */
+function NotRead({ summary, boards }: { summary: StatsSummary | null; boards: RepoBoard[] | null }) {
+  const failed = new Map<string, string>();
+  for (const r of summary?.repos ?? []) if (r.error) failed.set(r.name, r.error);
+  for (const b of boards ?? []) if (b.error) failed.set(b.name, b.error);
+  if (failed.size === 0) return null;
+  return (
+    <div className="stats-section stats-notes">
+      <p className="stats-lead warn">
+        Not counted, as they could not be read (hover for why):{" "}
+        {[...failed].map(([name, error], i) => (
+          <span key={name} title={error}>
+            {i > 0 && ", "}
+            {name}
+          </span>
+        ))}
+        .
+      </p>
+    </div>
+  );
+}
+
+export default function StatsView({ scope, version, onJump, onOperation, onShowPath, onShowAuthor, github }: Props) {
   const [section, setSection] = useState<Section>(() => {
     const saved = localStorage.getItem(SECTION_KEY);
     return (SECTIONS as readonly string[]).includes(saved ?? "") ? (saved as Section) : "Branches";
@@ -145,37 +179,39 @@ export default function StatsView({ repo, version, onJump, onOperation, onShowPa
     const saved = localStorage.getItem(DAYS_KEY);
     return PERIODS.some((p) => String(p.days) === saved) ? Number(saved) : 30;
   });
-  const [board, setBoard] = useState<Loaded<Board> | null>(null);
+  const [board, setBoard] = useState<Loaded<RepoBoard[]> | null>(null);
   const [summary, setSummary] = useState<Loaded<StatsSummary> | null>(null);
   const [tip, setTip] = useState<Tip | null>(null);
 
-  const key = `${repo.id}|${days}|${version}`;
+  // What the core reads: each repo's id (its cache), name and path.
+  const reposJson = JSON.stringify(scope.repos.map((r) => ({ id: r.id, name: r.name, path: r.path })));
+  const key = `${scope.id}|${scope.repos.map((r) => r.id).join(",")}|${days}|${version}`;
   const needBoard = section === "Branches" || section === "Time";
   const needSummary = section !== "Branches";
 
   useEffect(() => {
     if (!needBoard || board?.key === key) return;
     let cancelled = false;
-    invoke<Board>("stats_board", { id: repo.id, path: repo.path, days })
+    invoke<RepoBoard[]>("stats_board", { repos: JSON.parse(reposJson), days })
       .then((data) => !cancelled && setBoard({ key, data, error: null }))
       .catch((e) => !cancelled && setBoard({ key, data: null, error: String(e) }));
     return () => {
       cancelled = true;
     };
     // `board` is read only to skip a load already done, so it is not a dependency.
-  }, [needBoard, key, repo.id, repo.path, days]);
+  }, [needBoard, key, reposJson, days]);
 
   useEffect(() => {
     if (!needSummary || summary?.key === key) return;
     let cancelled = false;
     const offset = -new Date().getTimezoneOffset();
-    invoke<StatsSummary>("stats_summary", { id: repo.id, path: repo.path, days, offset })
+    invoke<StatsSummary>("stats_summary", { repos: JSON.parse(reposJson), days, offset })
       .then((data) => !cancelled && setSummary({ key, data, error: null }))
       .catch((e) => !cancelled && setSummary({ key, data: null, error: String(e) }));
     return () => {
       cancelled = true;
     };
-  }, [needSummary, key, repo.id, repo.path, days]);
+  }, [needSummary, key, reposJson, days]);
 
   const pick = (s: Section) => {
     setTip(null);
@@ -189,11 +225,13 @@ export default function StatsView({ repo, version, onJump, onOperation, onShowPa
   };
   const showTip: ShowTip = (e, value, label) => setTip({ x: e.clientX, y: e.clientY, value, label });
 
-  // What another repo loaded is never shown; another period's stays, dimmed, until this one arrives.
-  const sameRepo = (l: Loaded<unknown> | null) => l !== null && l.key.startsWith(`${repo.id}|`);
-  const shownBoard = sameRepo(board) ? board : null;
-  const shownSummary = sameRepo(summary) ? summary : null;
+  // What another repo or project loaded is never shown; another period's stays, dimmed, until
+  // this one arrives.
+  const sameScope = (l: Loaded<unknown> | null) => l !== null && l.key.startsWith(`${scope.id}|`);
+  const shownBoard = sameScope(board) ? board : null;
+  const shownSummary = sameScope(summary) ? summary : null;
   const loading = (needBoard && board?.key !== key) || (needSummary && summary?.key !== key);
+  const repoOf = (id: string) => scope.repos.find((r) => r.id === id) ?? null;
 
   let body: ReactNode;
   const failed = (needBoard && shownBoard?.error) || (needSummary && shownSummary?.error);
@@ -207,16 +245,33 @@ export default function StatsView({ repo, version, onJump, onOperation, onShowPa
       </div>
     );
   } else if (section === "Branches") {
-    body = <BranchBoard repo={repo} board={shownBoard!.data!} github={github} onJump={onJump} onOperation={onOperation} />;
+    const boards = shownBoard!.data!;
+    body = scope.project ? (
+      <ProjectBoard boards={boards} repoOf={repoOf} onJump={onJump} />
+    ) : (
+      <BranchBoard
+        repo={scope.repos[0]}
+        board={boards[0].board!}
+        github={github}
+        onJump={(oid, name) => onJump(scope.repos[0], oid, name)}
+        onOperation={onOperation}
+      />
+    );
   } else if (section === "Activity") {
-    body = <Activity s={shownSummary!.data!} showTip={showTip} onShowAuthor={onShowAuthor} />;
+    body = <Activity s={shownSummary!.data!} project={scope.project} showTip={showTip} onShowAuthor={onShowAuthor} />;
   } else if (section === "Time") {
-    body = <TimeTotals s={shownSummary!.data!} board={shownBoard!.data!} onJump={onJump} onShowAuthor={onShowAuthor} />;
+    body = <TimeTotals s={shownSummary!.data!} boards={shownBoard!.data!} project={scope.project} repoOf={repoOf} onJump={onJump} onShowAuthor={onShowAuthor} />;
   } else {
-    body = <Hotspots s={shownSummary!.data!} showTip={showTip} onShowPath={onShowPath} />;
+    body = <Hotspots s={shownSummary!.data!} project={scope.project} repoOf={repoOf} showTip={showTip} onShowPath={onShowPath} />;
   }
 
-  const meta = section === "Branches" ? shownBoard?.data : shownSummary?.data;
+  const boardMeta = shownBoard?.data
+    ? {
+        elapsedMs: Math.max(0, ...shownBoard.data.map((b) => b.board?.elapsedMs ?? 0)),
+        cacheError: shownBoard.data.map((b) => b.board?.cacheError).find(Boolean) ?? null,
+      }
+    : null;
+  const meta = section === "Branches" ? boardMeta : shownSummary?.data;
   return (
     <div
       className="stats"
@@ -247,6 +302,7 @@ export default function StatsView({ repo, version, onJump, onOperation, onShowPa
         </span>
       </div>
       <div className={loading ? "stats-body stale" : "stats-body"} aria-busy={loading}>
+        {scope.project && <NotRead summary={needSummary ? (shownSummary?.data ?? null) : null} boards={needBoard ? (shownBoard?.data ?? null) : null} />}
         {body}
       </div>
       {tip && (
@@ -466,10 +522,145 @@ function BoardRow({
   );
 }
 
+/** A branch of a project's board: in which repo, with that repo's board row and trunk. */
+type ProjectRow = { repo: Repo; repoName: string; trunk: string | null; b: BoardBranch };
+
+/** The project's branches by name: one group per name, its repos newest first; groups newest first. */
+function byBranchName(boards: RepoBoard[], repoOf: (id: string) => Repo | null): { name: string; rows: ProjectRow[] }[] {
+  const byName = new Map<string, ProjectRow[]>();
+  for (const rb of boards) {
+    const repo = repoOf(rb.id);
+    if (!rb.board || !repo) continue;
+    for (const b of rb.board.branches) {
+      byName.set(b.name, [...(byName.get(b.name) ?? []), { repo, repoName: rb.name, trunk: rb.board.trunk, b }]);
+    }
+  }
+  return [...byName]
+    .map(([name, rows]) => ({ name, rows: rows.sort((a, b) => b.b.date - a.b.date) }))
+    .sort((a, b) => b.rows[0].b.date - a.rows[0].b.date);
+}
+
+/**
+ * A project's branch board: one table with a Repo column. A branch name found in several of the
+ * repos is named once, its repos under it. Operations stay in each repo's own Stats.
+ */
+function ProjectBoard({
+  boards,
+  repoOf,
+  onJump,
+}: {
+  boards: RepoBoard[];
+  repoOf: (id: string) => Repo | null;
+  onJump: (repo: Repo, oid: string, name: string) => void;
+}) {
+  const [showIn, setShowIn] = useState(false);
+  const groups = byBranchName(boards, repoOf);
+  const open = groups.filter((g) => g.rows.some((r) => r.b.ahead > 0));
+  const contained = groups.filter((g) => g.rows.every((r) => r.b.ahead === 0));
+  const shared = groups.filter((g) => g.rows.length > 1).length;
+  const read = boards.filter((b) => b.board);
+  const days = read[0]?.board?.days ?? 0;
+  const quiet = read.reduce((sum, b) => sum + (b.board?.quiet ?? 0), 0);
+  return (
+    <div className="stats-section">
+      <p className="stats-lead">
+        {plural(open.length, "branch has", "branches have")} commits their repo's trunk does not, across {plural(read.length, "repo", "repos")}
+        {shared > 0 && <>; {plural(shared, "name is", "names are")} in more than one repo, each named once</>}.
+        {days > 0 && <> Branches with no commit in {lastText(days)} ({count(quiet)}) are left out.</>} A row shows the branch in its repo's log; finalize
+        and rebase are in each repo's own Stats.
+      </p>
+      {groups.length === 0 ? (
+        <div className="placeholder">{days > 0 ? `No origin branch has a commit in ${lastText(days)}.` : "No branch besides the trunks."}</div>
+      ) : (
+        <table className="stats-table board project-board">
+          <thead>
+            <tr>
+              <th>Branch</th>
+              <th>Repo</th>
+              <th>Last commit</th>
+              <th className="num" title="Commits the repo's trunk does not have">
+                Ahead
+              </th>
+              <th className="num" title="Commits of the repo's trunk the branch does not have; ✓ means it contains the trunk's tip">
+                Behind trunk
+              </th>
+              <th className="num" title="The time: lines of the branch's own commits">
+                Time
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {open.map((g) => (
+              <ProjectGroup key={g.name} name={g.name} rows={g.rows} onJump={onJump} />
+            ))}
+          </tbody>
+          {contained.length > 0 && (
+            <tbody>
+              <tr className="group-row">
+                <td colSpan={6}>
+                  <button className="link" aria-expanded={showIn} onClick={() => setShowIn((s) => !s)}>
+                    {showIn ? "▾" : "▸"} Already in their trunk ({contained.length})
+                  </button>
+                </td>
+              </tr>
+              {showIn && contained.map((g) => <ProjectGroup key={g.name} name={g.name} rows={g.rows} onJump={onJump} />)}
+            </tbody>
+          )}
+        </table>
+      )}
+    </div>
+  );
+}
+
+function ProjectGroup({ name, rows, onJump }: { name: string; rows: ProjectRow[]; onJump: (repo: Repo, oid: string, name: string) => void }) {
+  return (
+    <>
+      {rows.map((r, i) => (
+        <tr
+          key={r.repo.id}
+          className={i === 0 ? "clickable" : "clickable same-branch"}
+          onClick={() => onJump(r.repo, r.b.tip, `origin/${r.b.name}`)}
+          title={`Show origin/${r.b.name} in ${r.repoName}'s log`}
+        >
+          {i === 0 && (
+            <td className="branch-name" rowSpan={rows.length}>
+              {name}
+              {rows.length > 1 && <div className="muted">in {rows.length} repos</div>}
+            </td>
+          )}
+          <td className="repo-cell">{r.repoName}</td>
+          <td className="last">
+            <span className={r.b.me ? "me" : undefined} title={r.b.email}>
+              {r.b.author}
+            </span>
+            <span className="muted"> · {ago(r.b.date)}</span>
+            <div className="subject">{r.b.subject}</div>
+          </td>
+          <td className="num">{count(r.b.ahead)}</td>
+          <td className="num" title={r.trunk ? `Behind origin/${r.trunk}` : undefined}>
+            {r.b.behind === 0 ? "✓" : count(r.b.behind)}
+          </td>
+          <td className="num">{r.b.timed > 0 ? hours(r.b.hours) : "—"}</td>
+        </tr>
+      ))}
+    </>
+  );
+}
+
 // ---------------------------------------------------------------------------------------------
 // Activity
 
-function Activity({ s, showTip, onShowAuthor }: { s: StatsSummary; showTip: ShowTip; onShowAuthor: (name: string) => void }) {
+function Activity({
+  s,
+  project,
+  showTip,
+  onShowAuthor,
+}: {
+  s: StatsSummary;
+  project: boolean;
+  showTip: ShowTip;
+  onShowAuthor: ((name: string) => void) | null;
+}) {
   const [allRows, setAllRows] = useState(false);
   const dates = useMemo(() => s.buckets.map(parseDay), [s.buckets]);
   const labels = useMemo(() => columnLabels(s.unit, dates), [s.unit, dates]);
@@ -485,12 +676,14 @@ function Activity({ s, showTip, onShowAuthor }: { s: StatsSummary; showTip: Show
   const columns = `minmax(110px, 180px) repeat(${dates.length}, minmax(${dense ? 2 : 3}px, 22px)) 56px`;
   const rows = allRows ? s.authors : s.authors.slice(0, ROWS);
   const authors = s.authors.length + s.otherAuthors;
+  const repoNames = s.repos.map((r) => r.name);
   return (
     <div className="stats-section">
       <p className="stats-lead">
-        {plural(s.commits, "commit", "commits")} by {plural(authors, "author", "authors")} on {s.source} {periodText(s)}, merges left out
+        {plural(s.commits, "commit", "commits")} by {plural(authors, "author", "authors")} on {where(s, project)} {periodText(s)}, merges left out
         {s.unit !== "day" && <>, by {s.unit}</>}.
         {s.copies > 0 && <> {plural(s.copies, "rebased or cherry-picked copy", "rebased or cherry-picked copies")} counted once.</>}
+        {project && <> One row per person across the repos, by the name each repo's .mailmap gives.</>}
       </p>
       {s.commits === 0 ? (
         <div className="placeholder">No commits {periodText(s)}.</div>
@@ -522,7 +715,16 @@ function Activity({ s, showTip, onShowAuthor }: { s: StatsSummary; showTip: Show
           <div className="hm-total muted">Total</div>
 
           {rows.map((a) => (
-            <AuthorRow key={a.name + a.email} a={a} unit={s.unit} dates={dates} max={maxCell} showTip={showTip} onShowAuthor={onShowAuthor} />
+            <AuthorRow
+              key={a.name + a.email}
+              a={a}
+              unit={s.unit}
+              dates={dates}
+              max={maxCell}
+              showTip={showTip}
+              onShowAuthor={onShowAuthor}
+              repoNames={project ? repoNames : undefined}
+            />
           ))}
           {s.authors.length > ROWS && (
             <button className="hm-name link hm-more" onClick={() => setAllRows((v) => !v)}>
@@ -550,11 +752,25 @@ function Activity({ s, showTip, onShowAuthor }: { s: StatsSummary; showTip: Show
             <span key={c} className="swatch" style={{ background: c }} title={`up to ${Math.ceil(maxCell * ((i + 1) / HEAT.length) ** 2)}`} />
           ))}
           <span>{count(maxCell)}</span>
-          <span className="muted"> · click a name to filter the log to it</span>
+          <span className="muted"> · {onShowAuthor ? "click a name to filter the log to it" : "hover a name for its commits per repo"}</span>
         </div>
       )}
     </div>
   );
+}
+
+/** "origin's branches", or for a project "origin's branches of 4 repos". */
+function where(s: StatsSummary, project: boolean): string {
+  return project ? `${s.source} of ${plural(s.repos.length, "repo", "repos")}` : s.source;
+}
+
+/** "back 120, front-new 40": a person's share per repo, the repos with none left out. */
+function perRepo(values: number[], names: string[], format: (n: number) => string): string {
+  return values
+    .map((v, i) => [names[i], v] as const)
+    .filter(([, v]) => v > 0)
+    .map(([n, v]) => `${n} ${format(v)}`)
+    .join(", ");
 }
 
 /** One author's row of the grid; with `label`, the folded row of the authors not listed. */
@@ -566,6 +782,7 @@ function AuthorRow({
   max,
   showTip,
   onShowAuthor,
+  repoNames,
 }: {
   a: AuthorStats;
   label?: string;
@@ -573,18 +790,24 @@ function AuthorRow({
   dates: Date[];
   max: number;
   showTip: ShowTip;
-  onShowAuthor?: (name: string) => void;
+  onShowAuthor?: ((name: string) => void) | null;
+  /** A project's repos: the name's tooltip splits the commits by repo. */
+  repoNames?: string[];
 }) {
   const name = label ?? a.name;
   return (
     <>
-      {onShowAuthor ? (
+      {label ? (
+        <div className="hm-name muted" title="Authors past the first 100 by commits, summed">
+          {name}
+        </div>
+      ) : onShowAuthor ? (
         <button className={a.me ? "hm-name link me" : "hm-name link"} title={`${a.email}\nShow ${a.name}'s commits in the log`} onClick={() => onShowAuthor(a.name)}>
           {a.name}
         </button>
       ) : (
-        <div className="hm-name muted" title="Authors past the first 100 by commits, summed">
-          {name}
+        <div className={a.me ? "hm-name me" : "hm-name"} title={`${a.email}\n${perRepo(a.repoCommits, repoNames ?? [], count)}`}>
+          {a.name}
         </div>
       )}
       {a.perBucket.map((v, i) => (
@@ -606,20 +829,33 @@ function AuthorRow({
 
 function TimeTotals({
   s,
-  board,
+  boards,
+  project,
+  repoOf,
   onJump,
   onShowAuthor,
 }: {
   s: StatsSummary;
-  board: Board;
-  onJump: (oid: string, name: string) => void;
-  onShowAuthor: (name: string) => void;
+  boards: RepoBoard[];
+  project: boolean;
+  repoOf: (id: string) => Repo | null;
+  onJump: (repo: Repo, oid: string, name: string) => void;
+  onShowAuthor: ((name: string) => void) | null;
 }) {
   const authors = [...s.authors].sort((a, b) => b.hours - a.hours || b.commits - a.commits);
   const spans = s.timeBuckets.map(parseDay);
   const first = parseDay(s.firstDay);
   const totals = spans.map((_, i) => [...s.authors, ...(s.others ? [s.others] : [])].reduce((sum, a) => sum + a.perTime[i], 0));
-  const branches = board.branches.filter((b) => b.own > 0).sort((a, b) => b.hours - a.hours || b.date - a.date);
+  const repoNames = s.repos.map((r) => r.name);
+  // Each branch with own commits, in its repo; a project lists the repo beside it.
+  const branches = boards
+    .flatMap((rb) => {
+      const repo = repoOf(rb.id);
+      return rb.board && repo ? rb.board.branches.filter((b) => b.own > 0).map((b) => ({ repo, repoName: rb.name, b })) : [];
+    })
+    .sort((x, y) => y.b.hours - x.b.hours || y.b.date - x.b.date);
+  const board = boards.find((b) => b.board)?.board ?? null;
+  const days = board?.days ?? 0;
   // A first week or month the period starts inside of says from when it counts.
   const spanLabel = (d: Date, i: number) => {
     if (s.timeUnit === "year") return String(d.getFullYear());
@@ -631,10 +867,15 @@ function TimeTotals({
   return (
     <div className="stats-section">
       <p className="stats-lead">
-        {hours(s.hours)} in the <code>time:</code> lines of {count(s.timed)} of {plural(s.commits, "commit", "commits")} on {s.source} {periodText(s)}, by {by}. A
-        day counts as 8 h.
+        {hours(s.hours)} in the <code>time:</code> lines of {count(s.timed)} of {plural(s.commits, "commit", "commits")} on {where(s, project)}{" "}
+        {periodText(s)}, by {by}. A day counts as 8 h.
         {s.unreadTimes > 0 && (
-          <span className="warn" title={s.timeExamples.map((e) => `${e.oid.slice(0, 8)} ${e.author}: time: ${e.value}`).join("\n")}>
+          <span
+            className="warn"
+            title={s.timeExamples
+              .map((e) => `${project ? `${repoNames[e.repo]} ` : ""}${e.oid.slice(0, 8)} ${e.author}: time: ${e.value}`)
+              .join("\n")}
+          >
             {" "}
             {count(s.unreadTimes)} <code>time:</code> {s.unreadTimes === 1 ? "value is" : "values are"} not a duration and not counted (hover for
             them).
@@ -663,16 +904,24 @@ function TimeTotals({
             {authors.map((a) => (
               <tr key={a.name + a.email}>
                 <td>
-                  <button className={a.me ? "link me" : "link"} title={`${a.email}\nShow ${a.name}'s commits in the log`} onClick={() => onShowAuthor(a.name)}>
-                    {a.name}
-                  </button>
+                  {onShowAuthor ? (
+                    <button className={a.me ? "link me" : "link"} title={`${a.email}\nShow ${a.name}'s commits in the log`} onClick={() => onShowAuthor(a.name)}>
+                      {a.name}
+                    </button>
+                  ) : (
+                    <span className={a.me ? "me" : undefined} title={a.email}>
+                      {a.name}
+                    </span>
+                  )}
                 </td>
                 {a.perTime.map((h, i) => (
                   <td key={i} className="num">
                     {h > 0 ? hours(h) : ""}
                   </td>
                 ))}
-                <td className="num strong">{a.hours > 0 ? hours(a.hours) : "—"}</td>
+                <td className="num strong" title={project && a.hours > 0 ? perRepo(a.repoHours, repoNames, hours) : undefined}>
+                  {a.hours > 0 ? hours(a.hours) : "—"}
+                </td>
                 <td className="num muted">
                   {count(a.timed)} of {count(a.commits)}
                 </td>
@@ -706,10 +955,51 @@ function TimeTotals({
         </table>
       )}
 
+      {project && s.commits > 0 && (
+        <>
+          <h3 className="stats-h">By repo</h3>
+          <table className="stats-table time">
+            <thead>
+              <tr>
+                <th>Repo</th>
+                {spans.map((d, i) => (
+                  <th key={s.timeBuckets[i]} className="num">
+                    {spanLabel(d, i)}
+                  </th>
+                ))}
+                <th className="num">Total</th>
+                <th className="num" title="Commits with a time: line, of all its commits">
+                  With time:
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {[...s.repos]
+                .filter((r) => !r.error)
+                .sort((a, b) => b.hours - a.hours || b.commits - a.commits)
+                .map((r) => (
+                  <tr key={r.id}>
+                    <td>{r.name}</td>
+                    {r.perTime.map((h, i) => (
+                      <td key={i} className="num">
+                        {h > 0 ? hours(h) : ""}
+                      </td>
+                    ))}
+                    <td className="num strong">{r.hours > 0 ? hours(r.hours) : "—"}</td>
+                    <td className="num muted">
+                      {count(r.timed)} of {count(r.commits)}
+                    </td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </>
+      )}
+
       <h3 className="stats-h">By branch</h3>
       <p className="stats-lead">
-        The <code>time:</code> lines of each branch's own commits (the ones origin/{board.trunk ?? "dev"} does not have),{" "}
-        {board.days > 0 ? `for branches with a commit in ${lastText(board.days)}.` : "for every branch."}
+        The <code>time:</code> lines of each branch's own commits (the ones {project ? "its repo's trunk" : `origin/${board?.trunk ?? "dev"}`} does not have),{" "}
+        {days > 0 ? `for branches with a commit in ${lastText(days)}.` : "for every branch."}
       </p>
       {branches.length === 0 ? (
         <div className="placeholder">No open branch.</div>
@@ -718,15 +1008,22 @@ function TimeTotals({
           <thead>
             <tr>
               <th>Branch</th>
+              {project && <th>Repo</th>}
               <th>Last commit by</th>
               <th className="num">Time</th>
               <th className="num">With time:</th>
             </tr>
           </thead>
           <tbody>
-            {branches.map((b) => (
-              <tr key={b.name} className="clickable" onClick={() => onJump(b.tip, `origin/${b.name}`)} title={`Show origin/${b.name} in the log`}>
+            {branches.map(({ repo, repoName, b }) => (
+              <tr
+                key={`${repo.id}|${b.name}`}
+                className="clickable"
+                onClick={() => onJump(repo, b.tip, `origin/${b.name}`)}
+                title={`Show origin/${b.name} in ${project ? `${repoName}'s` : "the"} log`}
+              >
                 <td className="branch-name">{b.name}</td>
+                {project && <td className="repo-cell">{repoName}</td>}
                 <td className={b.me ? "me" : undefined}>{b.author}</td>
                 <td className="num strong">{b.timed > 0 ? hours(b.hours) : "—"}</td>
                 <td className="num muted">
@@ -744,7 +1041,19 @@ function TimeTotals({
 // ---------------------------------------------------------------------------------------------
 // Hotspots
 
-function Hotspots({ s, showTip, onShowPath }: { s: StatsSummary; showTip: ShowTip; onShowPath: (path: string) => void }) {
+function Hotspots({
+  s,
+  project,
+  repoOf,
+  showTip,
+  onShowPath,
+}: {
+  s: StatsSummary;
+  project: boolean;
+  repoOf: (id: string) => Repo | null;
+  showTip: ShowTip;
+  onShowPath: (repo: Repo, path: string) => void;
+}) {
   const [kind, setKind] = useState<"files" | "folders">("files");
   const dates = useMemo(() => s.buckets.map(parseDay), [s.buckets]);
   const added = s.added.reduce((a, b) => a + b, 0);
@@ -761,7 +1070,7 @@ function Hotspots({ s, showTip, onShowPath }: { s: StatsSummary; showTip: ShowTi
   return (
     <div className="stats-section">
       <p className="stats-lead">
-        {count(added)} lines added and {count(removed)} removed by {plural(s.commits, "commit", "commits")} on {s.source} {periodText(s)}. Binary files
+        {count(added)} lines added and {count(removed)} removed by {plural(s.commits, "commit", "commits")} on {where(s, project)} {periodText(s)}. Binary files
         count as changed with no lines.
       </p>
       {s.commits > 0 && (
@@ -813,7 +1122,9 @@ function Hotspots({ s, showTip, onShowPath }: { s: StatsSummary; showTip: ShowTi
             Folders
           </button>
         </div>
-        <span className="muted">by the commits that changed them{kind === "folders" ? " (two levels deep)" : ""}; click one to filter the log to it</span>
+        <span className="muted">
+          by the commits that changed them{kind === "folders" ? " (two levels deep)" : ""}; click one to filter {project ? "its repo's" : "the"} log to it
+        </span>
       </div>
       {spots.length === 0 ? (
         <div className="placeholder">Nothing changed {periodText(s)}.</div>
@@ -822,6 +1133,7 @@ function Hotspots({ s, showTip, onShowPath }: { s: StatsSummary; showTip: ShowTi
           <thead>
             <tr>
               <th>{kind === "files" ? "File" : "Folder"}</th>
+              {project && <th>Repo</th>}
               <th className="num">Commits</th>
               <th className="num">Added</th>
               <th className="num">Removed</th>
@@ -829,18 +1141,28 @@ function Hotspots({ s, showTip, onShowPath }: { s: StatsSummary; showTip: ShowTi
             </tr>
           </thead>
           <tbody>
-            {spots.map((h) => (
-              <tr key={h.path} className="clickable" onClick={() => onShowPath(h.path)} title={`Show the commits that changed ${displayPath(h.path)}`}>
-                <td className="path">{displayPath(h.path)}</td>
-                <td className="num bar-cell">
-                  <span className="inline-bar" style={{ width: `${(h.commits / maxCommits) * 100}%` }} />
-                  <span>{count(h.commits)}</span>
-                </td>
-                <td className="num">{h.added > 0 ? `+${count(h.added)}` : "0"}</td>
-                <td className="num">{h.removed > 0 ? `−${count(h.removed)}` : "0"}</td>
-                <td className="num">{count(h.authors)}</td>
-              </tr>
-            ))}
+            {spots.map((h) => {
+              const totals = s.repos[h.repo];
+              const repo = totals ? repoOf(totals.id) : null;
+              return (
+                <tr
+                  key={`${h.repo}|${h.path}`}
+                  className={repo ? "clickable" : undefined}
+                  onClick={() => repo && onShowPath(repo, h.path)}
+                  title={`Show the commits that changed ${displayPath(h.path)}${project && totals ? ` in ${totals.name}` : ""}`}
+                >
+                  <td className="path">{displayPath(h.path)}</td>
+                  {project && <td className="repo-cell">{totals?.name}</td>}
+                  <td className="num bar-cell">
+                    <span className="inline-bar" style={{ width: `${(h.commits / maxCommits) * 100}%` }} />
+                    <span>{count(h.commits)}</span>
+                  </td>
+                  <td className="num">{h.added > 0 ? `+${count(h.added)}` : "0"}</td>
+                  <td className="num">{h.removed > 0 ? `−${count(h.removed)}` : "0"}</td>
+                  <td className="num">{count(h.authors)}</td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       )}
