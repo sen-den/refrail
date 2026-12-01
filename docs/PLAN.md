@@ -33,12 +33,36 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
 - Opening a repo stores a snapshot of all `refs/remotes/origin/*` tips.
 - The rail badge counts commits reachable from the current origin tips and not from the snapshot (`git rev-list --count <tips> --not <snapshot>`), plus new, deleted and force-pushed branches (a force-push is an old tip that is not an ancestor of the new one).
 - Unseen commits carry a "new" dot in the graph until the next open.
+- How phase 4 settled it:
+  - Snapshots live in the SQLite store (`snapshot`, `snapshot_tip`). A repo seen for the first time gets a snapshot of its current tips, so its badge starts at zero and counts what arrives from then on.
+  - "Opening" is choosing the repo in the rail, the window coming back on it, or clicking it again. "Mark as read" in the rail's context menu takes a snapshot without opening.
+  - The open repo's "new" commits are `git rev-list <origin tips> --not <previous snapshot>`. Commits fetched while it is open get their dot at once and count on its badge until the next open.
+  - The tips and snapshot go to `rev-list --stdin --ignore-missing`: a team repo has hundreds of branches (Windows allows 32 K characters of command line), and a snapshot tip pruned after a force-push is skipped instead of failing the count.
+  - The badge shows the commit count. When only branches changed it shows `⎇N` in outline. Its tooltip names the created, deleted and force-pushed branches.
 
 ### Fetching and notifications
 
 - refrail lives in the tray. Closing the window destroys the webview and keeps the Rust core running.
 - Background `git fetch --prune` every N minutes (default 10), 4 repos at a time. Phase 1 has one app-wide limit of 4 git processes; background fetch gets its own limiter so a slow remote never holds up the log.
 - OS notifications by rule: `origin/dev` moved; someone else pushed to a branch you authored or have locally; someone force-pushed your branch; CI failed on your branch.
+- How phase 4 settled it:
+  - **Tray.** The menu has Open refrail, Fetch all repos now and Quit; a left click opens the window. Only one refrail runs, so launching it again brings its window back. Closing the window also drops the laid-out graphs; what stays is the watcher, the counts and the schedule.
+  - **Fetch.**
+    - The command is `git fetch --prune origin`, naming origin: a bare `git fetch` follows the current branch's upstream remote, and unread counts only origin. A repo without an `origin` remote is skipped and says so.
+    - Rounds: the first runs 10 s after the scan, then every 10 minutes (`REFRAIL_FETCH_MINUTES`).
+    - Limits: at most 4 fetches at once, under git.rs's network limiter (`Git::network`, 120 s timeout), apart from the 4 local processes.
+    - By hand: the rail's ⇣ fetches every repo, right-click → Fetch now fetches one, or the tray menu.
+  - **Sign-in failures.**
+    - What counts as one: git's or Git Credential Manager's own words ("Authentication failed", "could not read Username", "terminal prompts disabled", "Permission denied (publickey)", 401/403, "Repository not found").
+    - What happens: the repo gets a red ⚠ with git's message and is paused. Background rounds skip it until a fetch started by hand succeeds, and the pause survives restarts, since it is kept in SQLite. Other failures, such as no network, get an amber ⚠ and are tried again in the next round.
+    - No dialog, ever: git.rs removes `GIT_ASKPASS` and `SSH_ASKPASS` and sets `SSH_ASKPASS_REQUIRE=never` on top of the no-prompt variables.
+  - **Notifications.**
+    - When they fire: after any ref move (a fetch, the watcher), the origin tips are compared with the previous read. Each repo gets one notification of at most 4 lines.
+    - The trunk is the first of `dev`, `main`, `master` that origin has. "Someone else" is judged by author for pushes and by the new tip's committer for force-pushes, `.mailmap` applied, against the "me" identity.
+    - "A branch you authored" means you wrote a commit of its old tip that the trunk does not have; "have locally" means a local branch of that name, or one tracking it.
+    - Limits: only moves seen while refrail runs notify; what moved before it started shows on the badges. The CI rule waits for phase 7.
+    - On Windows an unbundled build's toasts come under PowerShell's app id, because tauri-plugin-notification uses the app's identifier only for an installed app.
+  - **Console tab.** It lists every fetch with git's output (background ones marked), the notifications sent, and each round's summary. The last 500 lines are kept in memory.
 
 ### Log: the JetBrains look
 
@@ -57,7 +81,7 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
   - Branches and paths go to the graph's own `git log` (`--parents`, so git rewrites parents past commits that miss the paths). Users, dates and text are matched by a second `git log --format=%H` over the same refs and paths, and the view is narrowed in Rust: git leaves the parents of `--author`/`--grep` results dangling (measured on ksu24.front-new: 18 of 40), so each shown commit links to its nearest shown ancestors by a dotted edge. A hex text of 4+ digits also matches commit ids.
   - "Collapse linear branches" hides the middle of every linear run (one parent, one child, no ref, not HEAD) and joins its ends by a dotted edge; clicking a dotted edge expands all of them (JetBrains expands one fragment).
   - The app keeps up to 4 laid-out views (the full history and filtered ones) keyed by repo and filter; a `repo-changed` event drops all views of that repo and the open one reloads, keeping the selection and the top row by commit id.
-- Branch tree: click shows the branch's commit in the log, double-click filters the log to it (JetBrains checks out on double-click; refrail never does). Favorites are kept in the webview's local storage per repo until the SQLite store exists; `master`, `main`, `dev` and their `origin/` copies start starred.
+- Branch tree: click shows the branch's commit in the log, double-click filters the log to it (JetBrains checks out on double-click; refrail never does). Favorites are kept in the webview's local storage per repo (the SQLite store from phase 4 does not hold them yet); `master`, `main`, `dev` and their `origin/` copies start starred.
 - Details: the changed files of the selection as one tree (up to 100 commits, folded oldest first, merges against their first parent, single-folder chains compacted as `src\shared\components`), messages of up to 10 commits, and "In N branches" for up to 3.
 - Multi-select and keyboard navigation.
 - A CI check column from GitHub. Phase 2 leaves a 24 px empty column for it.
@@ -116,8 +140,9 @@ All three run the headless `claude -p` CLI in the repo with the user's own Claud
 
 ```
 src-tauri/src/
-  git.rs       the only place git is spawned: no prompts, no console window, no optional
-               locks, timeouts that kill the process tree, at most 4 git processes at once
+  git.rs       the only place git is spawned: no prompts or askpass, no console window, no
+               optional locks, timeouts that kill the process tree, at most 4 local git
+               processes at once plus 4 that talk to a remote
   discovery    roots -> repos + worktrees
   watch        HEAD / refs / packed-refs watcher
   graph        log stream -> filters -> lanes -> visible rows
@@ -125,12 +150,14 @@ src-tauri/src/
   commit       messages, dates and changed files of selected commits
   settings     root folders, scan depth, trunk order (hard-coded until a settings screen)
   unread       snapshots, counts, force-push detection
-  schedule     background fetch, notification rules
+  schedule     status worker (counts, notifications), background fetch; rules: who moved what
+  console      the Console tab's log
+  tray         tray icon, the window built again on demand
   ops          preflight -> planned commands -> run -> Console log
   github       PRs, checks
   claude       claude -p runner
-  store        SQLite
-src/           React: rail, branch tree, log (src/log: view, canvas painter, toolbar), details, tabs, console
+  store        SQLite: snapshots, fetch state
+src/           React: rail, branch tree, log (src/log: view, canvas painter, toolbar), details, diff tabs, console
 ```
 
 ## Phases
@@ -163,6 +190,19 @@ Total: about 26–34 agent hours. Phases 6, 7 and 8 do not depend on each other 
 
 - [x] Phase 3: diffs as tabs: a file in one commit, a combined chain or per-commit sections for a selection with gaps, and a branch against `origin/dev` from the merge-base as a file tree, with line numbers and in-line change marks. Rust `diff_files` and `diff_file` (68 tests in all). Checked in the release build on ksu24.front-new (screenshots in `output/phase3/`): a two-commit chain diffs as one, adding a commit with a gap gives three sections oldest first, `origin/dev...origin/chat-notification` lists the 9 files git lists, a branch already merged into `origin/dev` shows none, and the 5,842-line lockfile diff of `28e56ce4` is on screen in 185 ms, all of it in another 51 ms, scrolling at the display rate. **M1: PyCharm is no longer needed for reading.**
 
+- [x] Phase 4: unread snapshots in SQLite with rail badges and "new" dots, background fetch with its own limiter, sign-in failures that pause a repo quietly, notification rules, the tray, one instance, and a Console tab. New Rust modules `store`, `unread`, `schedule` (with `rules`), `console`, `tray`; commands `repo_statuses`, `schedule_info`, `unread_open`, `unread_mark_read`, `fetch_repos`, `console_entries`; events `repo-status`, `schedule`, `console-entry`. 85 tests in all, the fetch and notification ones on throwaway repos with a local bare origin. Checked in the release build (screenshots in `output/phase4/`):
+  - Sandbox: `REFRAIL_ROOTS` pointed at throwaway clones of a local bare origin, plus a repo whose origin is a local server answering 401.
+    - Sign-in failure: the first background round ran 10 s after start. It fetched 2 repos and gave the 401 repo a red ⚠ with "could not read Username … terminal prompts disabled", with no dialog. Later background rounds skipped that repo; the server saw no new requests.
+    - Someone else pushing: another identity pushed 2 commits to `dev`, 1 to a branch the clone tracks locally, a new branch, and a deletion. After a fetch the badges read 5 (4 commits, plus a branch created and one deleted). The toasts "origin/dev moved: 2 commits by Olga" and "Olga pushed 1 commit to feature-x" are in Windows' notification history.
+    - Opening and marking: opening the repo put dots on the 5 commits and cleared its badge. A commit fetched while it was open got its dot at once, and the badge counted it. "Mark as read" cleared another repo.
+    - Tray: closing the window took the app from 98 MB to 8.2 MB while it kept running. Launching it again brought the window back on the same repo, with only the newer commit dotted.
+  - `C:\dev` (25 repos, a scratch store via `REFRAIL_DATA`):
+    - The first background round fetched 22 repos in 9.2 s; the slowest were `django` at 3.3 s and ComfyUI at 2.7 s.
+    - One Azure DevOps repo failed to sign in and was paused, with no prompt.
+    - The notices included a real forced update of `ksu24.reports`'s `dev`, which git's own output confirms.
+    - Memory: 94 MB with the window open; 11.2 MB in the tray with every repo watched.
+  - Targets: under 40 MB in the tray, and a fetch of all the repos well under 30 s.
+
 ## Targets
 
 - The `django` repo (51.6k commits) draws its first graph screen in under 1 s and scrolls smoothly.
@@ -173,7 +213,7 @@ Total: about 26–34 agent hours. Phases 6, 7 and 8 do not depend on each other 
 
 - **Graph fidelity.** JetBrains lane colors and long-edge arrows are the hardest part; phase 2 ended with a side-by-side comparison (see Progress) whose remaining differences are cosmetic.
 - **WebView2 memory.** The renderer keeps 35–45 MB more after a long scroll than when a log is first opened, whatever the app holds and however it scrolls (the cache plateaus); software compositing and a lean V8 keep the total near the target. If a teammate's machine scrolls poorly without GPU compositing, drop `--disable-gpu` from `tauri.conf.json` (it costs about 60 MB).
-- **Expired credentials in background fetch** must fail quietly (invariant 3) and show on the repo, never pop a dialog.
+- **Expired credentials in background fetch** must fail quietly (invariant 3) and show on the repo, never pop a dialog. Phase 4 checked this against a local server that answers 401 and against an Azure DevOps repo whose sign-in fails: both failed in about a second with git's message, no dialog, and later rounds left them alone. A credential helper other than Git Credential Manager that ignores `GCM_INTERACTIVE` could still open a window; none is in use here.
 - **`git replay`** is still marked experimental and does not replay merge commits; such branches get "rebase manually".
 - **Teammates' git versions:** 2.44+ is needed for the replay operations.
 - **Unsigned builds:** each teammate clicks through one OS prompt on first launch (SmartScreen "Run anyway", macOS "Open anyway"). Tauri's updater signs updates with its own keys, so auto-update works without paid OS code signing.
