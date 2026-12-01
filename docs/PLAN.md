@@ -231,6 +231,18 @@ All three run the headless `claude -p` CLI in the repo with the user's own Claud
     - Claude Code then opens interactively in a terminal window in that worktree (or the repo), starting on the prompt. The person drives it, with their own permission settings.
     - How the window opens: on Windows through `start` (the line is quoted; a quote, a percent sign or a line break in the prompt is replaced), on macOS through Terminal, on Linux through `x-terminal-emulator`.
 
+### Releases
+
+- How phase 9 settled it:
+  - **Where.** A public GitHub repository, `sen-den/refrail`, under the MIT license. The author chose to publish the history as it is, after seeing every mention of the team's private repositories in it (repo and branch names, sizes and timings, two lines about their code; no teammate is named).
+  - **Builds.** A `v*` tag starts the Release workflow (`tauri-action`), which builds Windows (NSIS and MSI), macOS (Apple silicon and Intel) and Linux (AppImage, deb, rpm) into a draft release. Builds are not code-signed; docs/INSTALL.md says what to click on first launch.
+  - **Self-update.**
+    - The Tauri updater reads `latest.json` from the latest published release, so a draft reaches nobody until it is published.
+    - Updates are signed with a key the author generated; its password and private half stay with the author and in two repository secrets (docs/RELEASING.md). The public half is in tauri.conf.json.
+    - refrail looks at start and every six hours. "Update x.y.z ready" in the status bar opens a dialog that downloads, checks the signature, installs (the NSIS installer, passive) and restarts.
+  - **Root folders.** A team build cannot assume `C:\dev`: the rail's ⚙ sets the folders, kept in the store. `REFRAIL_ROOTS` still wins when set; the default stays `C:\dev` or `~/dev`.
+  - **CI on pull requests from forks** stays on: GitHub gives them no secrets and asks before running a first-time contributor's workflows. Releases run only on tags.
+
 ## Stack
 
 - **Tauri 2:** a Rust core and a React 19 + TypeScript UI on the system webview (WebView2, WKWebView, WebKitGTK).
@@ -413,8 +425,8 @@ What the author noted after a day on refrail, and what came of each point. The a
 - **Teammates' git versions:** 2.44+ is needed for the replay operations.
 - **Claude Code's flags move between versions.** The headless runs rely on `--restricted`, `--permission-prompts` and `--json-schema` (Claude Code 2.1). A version without them fails the run with Claude Code's own message, shown where the digest or review would be.
 - **Unsigned builds:** each teammate clicks through one OS prompt on first launch (SmartScreen "Run anyway", macOS "Open anyway"). Tauri's updater signs updates with its own keys, so auto-update works without paid OS code signing.
+- **The update key** is the one thing that cannot be replaced quietly: losing it or its password means a new key in a new version that everyone installs by hand once.
 
 ## Before the first public push
 
-- Pick a license.
-- Decide whether CI should also run on pull requests from forks.
+Settled in phase 9: the MIT license, CI on fork pull requests kept (see Releases), and the history published as it is.
