@@ -1,5 +1,6 @@
-//! The SQLite store in the app data directory. Phase 4 keeps the unread snapshots and the
-//! background-fetch state there; the stats, CI and digest caches come later.
+//! The SQLite store in the app data directory: the unread snapshots and the background-fetch
+//! state (phase 4), and the per-commit stats cache (phase 6). The CI and digest caches come
+//! later.
 //!
 //! A failure to write is reported and otherwise ignored: losing a snapshot only makes a badge
 //! count from an older one.
@@ -35,7 +36,7 @@ pub struct FetchRecord {
     pub auth_failed: bool,
 }
 
-const SCHEMA_VERSION: i32 = 1;
+const SCHEMA_VERSION: i32 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS snapshot (
@@ -55,7 +56,51 @@ CREATE TABLE IF NOT EXISTS fetch_state (
     error       TEXT,
     auth_failed INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS stat_commit (
+    repo    TEXT NOT NULL,
+    oid     TEXT NOT NULL,
+    author  TEXT NOT NULL,
+    time    INTEGER NOT NULL,
+    subject TEXT NOT NULL,
+    spent   TEXT,
+    PRIMARY KEY (repo, oid)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS stat_file (
+    repo    TEXT NOT NULL,
+    oid     TEXT NOT NULL,
+    path    TEXT NOT NULL,
+    added   INTEGER,
+    removed INTEGER,
+    PRIMARY KEY (repo, oid, path)
+) WITHOUT ROWID;
 ";
+
+/// One commit as the stats read it. A commit never changes, so once scanned it is cached by
+/// its id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatCommit {
+    pub oid: String,
+    /// `Name <email>` as committed: `.mailmap` is applied when the stats are read, so an edit
+    /// to it counts at once.
+    pub author: String,
+    /// Author time, seconds since the epoch.
+    pub time: i64,
+    pub subject: String,
+    /// The values of its `time:` lines, one per line, as written; None when it has none. They
+    /// are parsed when read, so a better parser applies to commits already cached.
+    pub spent: Option<String>,
+    /// By path.
+    pub files: Vec<StatFile>,
+}
+
+/// One path a commit changed (the new path of a rename).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatFile {
+    pub path: String,
+    /// Lines added and removed; None for a binary file.
+    pub added: Option<u32>,
+    pub removed: Option<u32>,
+}
 
 pub struct Store {
     conn: Mutex<Connection>,
@@ -148,6 +193,79 @@ impl Store {
         .collect()
     }
 
+    /// The cached commits among `oids`, by id; the ones not scanned yet are missing.
+    pub fn stat_commits(
+        &self,
+        repo: &str,
+        oids: &[String],
+    ) -> rusqlite::Result<HashMap<String, StatCommit>> {
+        let conn = self.conn();
+        let mut commit = conn.prepare_cached(
+            "SELECT author, time, subject, spent FROM stat_commit WHERE repo = ?1 AND oid = ?2",
+        )?;
+        let mut files = conn.prepare_cached(
+            "SELECT path, added, removed FROM stat_file WHERE repo = ?1 AND oid = ?2 ORDER BY path",
+        )?;
+        let mut found = HashMap::new();
+        for oid in oids {
+            let row = commit
+                .query_row(params![repo, oid], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })
+                .optional()?;
+            let Some((author, time, subject, spent)) = row else {
+                continue;
+            };
+            let files = files
+                .query_map(params![repo, oid], |r| {
+                    Ok(StatFile {
+                        path: r.get(0)?,
+                        added: r.get(1)?,
+                        removed: r.get(2)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            found.insert(
+                oid.clone(),
+                StatCommit {
+                    oid: oid.clone(),
+                    author,
+                    time,
+                    subject,
+                    spent,
+                    files,
+                },
+            );
+        }
+        Ok(found)
+    }
+
+    /// Adds scanned commits to the cache; one already there is left as it is.
+    pub fn save_stat_commits(&self, repo: &str, commits: &[StatCommit]) -> rusqlite::Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        {
+            let mut commit = tx.prepare(
+                "INSERT OR IGNORE INTO stat_commit (repo, oid, author, time, subject, spent)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            let mut file = tx.prepare(
+                "INSERT OR IGNORE INTO stat_file (repo, oid, path, added, removed)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for c in commits {
+                if commit.execute(params![repo, c.oid, c.author, c.time, c.subject, c.spent])? == 0
+                {
+                    continue;
+                }
+                for f in &c.files {
+                    file.execute(params![repo, c.oid, f.path, f.added, f.removed])?;
+                }
+            }
+        }
+        tx.commit()
+    }
+
     pub fn save_fetch(&self, repo: &str, record: &FetchRecord) -> rusqlite::Result<()> {
         self.conn().execute(
             "INSERT INTO fetch_state (repo, last_ok, last_try, error, auth_failed)
@@ -206,6 +324,42 @@ mod tests {
         store.save_snapshot("a", &second).unwrap();
         assert_eq!(store.snapshot("a").unwrap(), Some(second));
         assert_eq!(store.snapshot("b").unwrap().unwrap().tips, Tips::new());
+    }
+
+    #[test]
+    fn caches_stat_commits_once() {
+        let store = Store::in_memory();
+        let commit = StatCommit {
+            oid: "a".repeat(40),
+            author: "Olga <olga@example.com>".into(),
+            time: 1_700_000_000,
+            subject: "feat: x".into(),
+            spent: Some("0.5h".into()),
+            files: vec![
+                StatFile {
+                    path: "logo.png".into(),
+                    added: None,
+                    removed: None,
+                },
+                StatFile {
+                    path: "src/a.rs".into(),
+                    added: Some(3),
+                    removed: Some(1),
+                },
+            ],
+        };
+        store
+            .save_stat_commits("r", std::slice::from_ref(&commit))
+            .unwrap();
+        // Saving it again (another view scanned it at the same time) changes nothing.
+        let mut other = commit.clone();
+        other.subject = "changed".into();
+        store.save_stat_commits("r", &[other]).unwrap();
+        let ids = vec![commit.oid.clone(), "b".repeat(40)];
+        let found = store.stat_commits("r", &ids).unwrap();
+        assert_eq!(found.len(), 1, "only the scanned commit is cached");
+        assert_eq!(found[&commit.oid], commit);
+        assert!(store.stat_commits("other", &ids).unwrap().is_empty());
     }
 
     #[test]

@@ -202,7 +202,7 @@ pub struct Schedule {
 
 struct Shared {
     sink: Box<dyn Sink>,
-    store: Store,
+    store: Arc<Store>,
     console: Arc<Console>,
     options: Options,
     targets: Mutex<Vec<Target>>,
@@ -224,7 +224,7 @@ impl Schedule {
     /// Starts the status worker and the fetch loop.
     pub fn start(
         sink: Box<dyn Sink>,
-        store: Store,
+        store: Arc<Store>,
         console: Arc<Console>,
         options: Options,
     ) -> Self {
@@ -337,7 +337,7 @@ impl Schedule {
 impl Shared {
     fn new(
         sink: Box<dyn Sink>,
-        store: Store,
+        store: Arc<Store>,
         console: Arc<Console>,
         options: Options,
     ) -> (Arc<Shared>, Receiver<Job>, Receiver<Wake>) {
@@ -853,7 +853,7 @@ mod tests {
             let console = Arc::new(Console::new(Box::new(|_| {})));
             let (shared, jobs, wake) = Shared::new(
                 Box::new(Recorder(Arc::clone(&seen))),
-                Store::in_memory(),
+                Arc::new(Store::in_memory()),
                 Arc::clone(&console),
                 Options {
                     every: None,

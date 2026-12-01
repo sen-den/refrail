@@ -8,6 +8,7 @@ pub mod ops;
 pub mod refs;
 pub mod schedule;
 pub mod settings;
+pub mod stats;
 pub mod store;
 pub mod tray;
 pub mod unread;
@@ -33,6 +34,8 @@ use crate::ops::{Ops, Plan, Request, RunResult};
 use crate::refs::{Identity, Refs};
 use crate::schedule::{RepoStatus, Schedule, ScheduleInfo, Sink, Target, Totals};
 use crate::settings::Settings;
+use crate::stats::Summary;
+use crate::stats::board::Board;
 use crate::store::Store;
 use crate::watch::RefWatcher;
 
@@ -58,6 +61,7 @@ struct AppState {
     schedule: Schedule,
     console: Arc<Console>,
     ops: Ops,
+    store: Arc<Store>,
 }
 
 /// The schedule reports to the webview (events), the tray (tooltip) and the OS (notifications).
@@ -484,6 +488,42 @@ async fn op_run(app: AppHandle, id: String, path: String, plan: u64) -> Result<R
     .await
 }
 
+/// Seconds since the epoch.
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Activity, `time:` totals and hotspots of the last `days` days, ending today in the
+/// viewer's time zone (`offset` minutes east of UTC). `id` keys the repo's stats cache.
+#[tauri::command]
+async fn stats_summary(
+    app: AppHandle,
+    id: String,
+    path: String,
+    days: u32,
+    offset: i32,
+) -> Result<Summary, String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        stats::summary(&state.store, &id, Path::new(&path), days, offset, now())
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// The branch board: origin's branches with a commit in the last `days` days.
+#[tauri::command]
+async fn stats_board(app: AppHandle, id: String, path: String, days: u32) -> Result<Board, String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        stats::board::board(&state.store, &id, Path::new(&path), days, now())
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
 /// Opens the store, falling back to one in memory (snapshots then last until quit).
 fn open_store(app: &AppHandle, settings: &Settings, console: &Console) -> Store {
     let dir = settings
@@ -525,12 +565,12 @@ pub fn run() {
             let console = Arc::new(Console::new(Box::new(move |entry| {
                 let _ = emitter.emit(CONSOLE_ENTRY, entry);
             })));
-            let store = open_store(&handle, &settings, &console);
+            let store = Arc::new(open_store(&handle, &settings, &console));
             let schedule = Schedule::start(
                 Box::new(AppSink {
                     app: handle.clone(),
                 }),
-                store,
+                Arc::clone(&store),
                 Arc::clone(&console),
                 schedule::Options {
                     every: settings.fetch_every,
@@ -551,6 +591,7 @@ pub fn run() {
                 schedule,
                 console,
                 ops: Ops::default(),
+                store,
             });
             Ok(())
         })
@@ -576,7 +617,9 @@ pub fn run() {
             fetch_repos,
             console_entries,
             op_plan,
-            op_run
+            op_run,
+            stats_summary,
+            stats_board
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

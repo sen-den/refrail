@@ -1,0 +1,326 @@
+//! The branch board: origin's branches with a commit in the last N days, how far each is
+//! from the trunk, and the `time:` hours of its own commits. Each row's finalize button opens
+//! the finalize plan, which checks everything again (see `ops`).
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::Instant;
+
+use serde::Serialize;
+
+use super::{is_me, scan, spent};
+use crate::git::{self, GitError, git};
+use crate::ops::plans;
+use crate::refs;
+use crate::schedule::rules::TRUNKS;
+use crate::store::Store;
+
+/// Own commits read per branch for its hours; a branch further from the trunk shows the hours
+/// of its newest ones.
+const OWN_MAX: usize = 1000;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Board {
+    pub days: u32,
+    /// The first of dev, main, master that origin has, and its tip.
+    pub trunk: Option<String>,
+    pub trunk_tip: Option<String>,
+    /// When the trunk's tip was committed, milliseconds since the epoch.
+    pub trunk_date: Option<i64>,
+    /// Newest first.
+    pub branches: Vec<BoardBranch>,
+    /// Origin branches with no commit in the period, left off the board.
+    pub quiet: u32,
+    pub cache_error: Option<String>,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardBranch {
+    /// Without `origin/`.
+    pub name: String,
+    pub tip: String,
+    /// The tip's author, as `.mailmap` gives them.
+    pub author: String,
+    pub email: String,
+    pub me: bool,
+    /// When the tip was committed, milliseconds since the epoch.
+    pub date: i64,
+    pub subject: String,
+    /// Commits the trunk does not have, and trunk commits the branch does not have. Behind 0
+    /// means the branch contains the trunk's tip; with ahead above 0 it can be finalized.
+    pub ahead: u32,
+    pub behind: u32,
+    /// `time:` hours of the branch's own commits (merges left out), and how many of them have a
+    /// readable `time:` line.
+    pub hours: f64,
+    pub timed: u32,
+    /// Own commits read for the hours (at most [`OWN_MAX`]).
+    pub own: u32,
+}
+
+/// One origin branch as `for-each-ref` lists it.
+struct Listed {
+    name: String,
+    tip: String,
+    date: i64,
+    author: String,
+    subject: String,
+    ahead_behind: Option<(u32, u32)>,
+}
+
+/// The board of the last `days` days; `key` names the repo in the store's stats cache.
+pub fn board(
+    store: &Store,
+    key: &str,
+    repo: &Path,
+    days: u32,
+    now: i64,
+) -> Result<Board, GitError> {
+    let started = Instant::now();
+    let days = days.clamp(1, super::MAX_DAYS);
+    let trunk = plans::trunk(repo)?;
+    let trunk_ref = trunk
+        .as_ref()
+        .map(|(t, _)| format!("refs/remotes/origin/{t}"));
+    let listed = match list(repo, trunk_ref.as_deref()) {
+        Ok(listed) => listed,
+        // A git before 2.41 has no ahead-behind atom; count per branch instead.
+        Err(_) if trunk_ref.is_some() => list(repo, None)?,
+        Err(e) => return Err(e),
+    };
+    let since = now - i64::from(days) * 86_400;
+    let trunk_date = trunk
+        .as_ref()
+        .and_then(|(t, _)| listed.iter().find(|l| &l.name == t))
+        .map(|l| l.date * 1000);
+    let (active, quiet): (Vec<Listed>, Vec<Listed>) = listed
+        .into_iter()
+        .filter(|l| l.name != "HEAD" && !TRUNKS.contains(&l.name.as_str()))
+        .partition(|l| l.date >= since);
+
+    let trunk_tip = trunk.as_ref().map(|(_, oid)| oid.clone());
+    // Ahead and behind where for-each-ref could not say, and each branch's own commits.
+    let counted = git::parallel_map(active.iter().collect(), |l| {
+        let Some(base) = &trunk_tip else {
+            return Ok((l.ahead_behind.unwrap_or((0, 0)), Vec::new()));
+        };
+        let ahead_behind = match l.ahead_behind {
+            Some(ab) => ab,
+            None => ahead_behind(repo, &l.tip, base)?,
+        };
+        let own = if ahead_behind.0 > 0 {
+            own_commits(repo, &l.tip, base)?
+        } else {
+            Vec::new()
+        };
+        Ok::<_, GitError>((ahead_behind, own))
+    });
+    let counted = counted.into_iter().collect::<Result<Vec<_>, _>>()?;
+
+    let all_own: Vec<String> = counted.iter().flat_map(|(_, own)| own.clone()).collect();
+    let scanned = scan::commits(store, key, repo, &all_own)?;
+    let hours: HashMap<&str, Option<f64>> = scanned
+        .commits
+        .iter()
+        .map(|c| {
+            let h = c.spent.as_deref().and_then(|s| {
+                let (h, unread) = spent::total(s);
+                (unread.len() < s.lines().count()).then_some(h)
+            });
+            (c.oid.as_str(), h)
+        })
+        .collect();
+
+    let contacts: Vec<&str> = active.iter().map(|l| l.author.as_str()).collect();
+    let mapped = scan::mailmap(repo, &contacts);
+    let me = refs::identity(repo).unwrap_or_default();
+    let mut branches: Vec<BoardBranch> = active
+        .iter()
+        .zip(&counted)
+        .map(|(l, ((ahead, behind), own))| {
+            let (author, email) = mapped
+                .get(&l.author)
+                .cloned()
+                .unwrap_or_else(|| (l.author.clone(), String::new()));
+            let times: Vec<f64> = own
+                .iter()
+                .filter_map(|o| hours.get(o.as_str()).copied().flatten())
+                .collect();
+            BoardBranch {
+                name: l.name.clone(),
+                tip: l.tip.clone(),
+                me: is_me(&me, &author, &email),
+                author,
+                email,
+                date: l.date * 1000,
+                subject: l.subject.clone(),
+                ahead: *ahead,
+                behind: *behind,
+                // Summed from +0.0: an empty f64 sum is -0.0.
+                hours: times.iter().fold(0.0, |sum, h| sum + h),
+                timed: times.len() as u32,
+                own: own.len() as u32,
+            }
+        })
+        .collect();
+    branches.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| a.name.cmp(&b.name)));
+    Ok(Board {
+        days,
+        trunk: trunk.as_ref().map(|(t, _)| t.clone()),
+        trunk_tip,
+        trunk_date,
+        branches,
+        quiet: quiet.len() as u32,
+        cache_error: scanned.cache_error,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+    })
+}
+
+/// Origin's branches, with ahead and behind the trunk when `trunk` is given (git 2.41+).
+fn list(repo: &Path, trunk: Option<&str>) -> Result<Vec<Listed>, GitError> {
+    let mut format = String::from(
+        "--format=%(refname:lstrip=3)%00%(objectname)%00%(committerdate:unix)%00\
+         %(authorname) %(authoremail)%00%(subject)",
+    );
+    if let Some(t) = trunk {
+        format.push_str(&format!("%00%(ahead-behind:{t})"));
+    }
+    let text = git(["for-each-ref", &format, "refs/remotes/origin/"])
+        .cwd(repo)
+        .text()?;
+    Ok(text.lines().filter_map(parse_line).collect())
+}
+
+fn parse_line(line: &str) -> Option<Listed> {
+    let mut f = line.split('\0');
+    let (name, tip, date, author, subject) =
+        (f.next()?, f.next()?, f.next()?, f.next()?, f.next()?);
+    let ahead_behind = f.next().and_then(|ab| {
+        let (a, b) = ab.split_once(' ')?;
+        Some((a.parse().ok()?, b.parse().ok()?))
+    });
+    Some(Listed {
+        name: name.to_string(),
+        tip: tip.to_string(),
+        date: date.parse().unwrap_or(0),
+        author: author.to_string(),
+        subject: subject.to_string(),
+        ahead_behind,
+    })
+}
+
+fn ahead_behind(repo: &Path, tip: &str, base: &str) -> Result<(u32, u32), GitError> {
+    // Full commit ids from git, so neither can be read as an option.
+    let range = format!("{tip}...{base}");
+    let command = git(["rev-list", "--left-right", "--count", &range]).cwd(repo);
+    let describe = command.describe();
+    let text = command.text()?;
+    let mut counts = text.split_whitespace().map(str::parse::<u32>);
+    match (counts.next(), counts.next()) {
+        (Some(Ok(a)), Some(Ok(b))) => Ok((a, b)),
+        _ => Err(GitError::Output {
+            command: describe,
+            message: format!("expected two counts, got {text:?}"),
+        }),
+    }
+}
+
+/// The branch's own non-merge commits: on its tip, not on the trunk's.
+fn own_commits(repo: &Path, tip: &str, base: &str) -> Result<Vec<String>, GitError> {
+    let max = format!("--max-count={OWN_MAX}");
+    let not = format!("^{base}");
+    let text = git(["rev-list", "--no-merges", &max, tip, &not])
+        .cwd(repo)
+        .timeout(git::SLOW)
+        .text()?;
+    Ok(text.lines().map(str::to_string).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::{Sandbox, git_ok};
+
+    const OLGA: (&str, &str) = ("Olga", "olga@example.com");
+
+    #[test]
+    fn parses_for_each_ref_lines() {
+        let line = "feature/x\0abc\x001700000000\0Olga <olga@x>\0feat: x\x003 1";
+        let l = parse_line(line).unwrap();
+        assert_eq!(l.name, "feature/x");
+        assert_eq!(l.author, "Olga <olga@x>");
+        assert_eq!(l.ahead_behind, Some((3, 1)));
+        let without = parse_line("b\0abc\x001\0A <a@x>\0s").unwrap();
+        assert_eq!(without.ahead_behind, None);
+    }
+
+    #[test]
+    fn lists_active_branches_against_the_trunk() {
+        let sb = Sandbox::new();
+        let origin = sb.bare("origin.git");
+        let repo = sb.repo("r");
+        git_ok(&repo, &["config", "user.name", "Test"]);
+        git_ok(&repo, &["config", "user.email", "test@example.com"]);
+        git_ok(
+            &repo,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        git_ok(&repo, &["branch", "dev"]);
+        // An old branch, then a ready one, a stale one and one already in dev.
+        git_ok(&repo, &["checkout", "-q", "-b", "old"]);
+        sb.commit(&repo, "old.txt", "feat: old");
+        git_ok(&repo, &["checkout", "-q", "-b", "ready", "dev"]);
+        sb.commit(&repo, "r1.txt", "feat: r1\n\ntime: 0.5h");
+        sb.commit_by(&repo, "r2.txt", "feat: r2\n\ntime: 1h", OLGA);
+        git_ok(&repo, &["checkout", "-q", "-b", "stale", "dev"]);
+        sb.commit(&repo, "s.txt", "feat: s");
+        git_ok(&repo, &["checkout", "-q", "-b", "merged", "dev"]);
+        git_ok(&repo, &["checkout", "-q", "dev"]);
+        sb.commit(&repo, "d.txt", "feat: dev moves");
+        git_ok(&repo, &["branch", "-f", "merged", "dev"]);
+        git_ok(
+            &repo,
+            &[
+                "push", "-q", "origin", "dev", "old", "ready", "stale", "merged",
+            ],
+        );
+        let ready_tip = git_ok(&repo, &["rev-parse", "ready"]).trim().to_string();
+        let now = git_ok(&repo, &["log", "-1", "--format=%ct", "dev"])
+            .trim()
+            .parse::<i64>()
+            .unwrap();
+
+        let store = Store::in_memory();
+        let b = board(&store, "r", &repo, 7, now).unwrap();
+        assert_eq!(b.trunk.as_deref(), Some("dev"));
+        let names: Vec<&str> = b.branches.iter().map(|x| x.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["merged", "stale", "ready", "old"],
+            "newest first"
+        );
+        let ready = &b.branches[2];
+        assert_eq!(ready.tip, ready_tip);
+        assert_eq!((ready.ahead, ready.behind), (2, 1));
+        assert_eq!(ready.author, "Olga");
+        assert!(!ready.me);
+        assert!((ready.hours - 1.5).abs() < 1e-9);
+        assert_eq!((ready.own, ready.timed), (2, 2));
+        let stale = &b.branches[1];
+        assert_eq!((stale.ahead, stale.behind), (1, 1));
+        assert!(stale.me);
+        assert_eq!(stale.timed, 0);
+        let merged = &b.branches[0];
+        assert_eq!((merged.ahead, merged.behind), (0, 0));
+
+        // Seen from 7 days and a bit after "old" was committed, only the newer ones are left.
+        let old_date = b.branches[3].date / 1000;
+        let later = old_date + 7 * 86_400 + 1;
+        let b = board(&store, "r", &repo, 7, later).unwrap();
+        assert!(b.branches.iter().all(|x| x.name != "old"));
+        assert_eq!(b.quiet, 1);
+    }
+}

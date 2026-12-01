@@ -123,7 +123,7 @@ fn authors(repo: &Path, from: &str, to: &str) -> Result<String, GitError> {
 }
 
 /// The first of dev, main, master that origin has.
-fn trunk(repo: &Path) -> Result<Option<(String, String)>, GitError> {
+pub fn trunk(repo: &Path) -> Result<Option<(String, String)>, GitError> {
     for t in TRUNKS {
         if let Some(oid) = rev(repo, &format!("refs/remotes/origin/{t}"))? {
             return Ok(Some((t.to_string(), oid)));
