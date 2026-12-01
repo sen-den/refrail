@@ -15,7 +15,7 @@ A lightweight cross-platform git viewer in the spirit of the JetBrains Git log, 
 - `npm run tauri dev`: run the app with hot reload.
 - `npm run build`: type-check and build the UI into `dist/` (the Rust crate needs `dist/` to compile).
 - `cargo test --manifest-path src-tauri/Cargo.toml` and `cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings`.
-- Read-only checks against real repos: `cargo run --release --manifest-path src-tauri/Cargo.toml --example graph_perf -- <repo>` (log, parse and layout timings) and `--example discover -- <root>` (the repo tree the rail would show).
+- Read-only checks against real repos: `cargo run --release --manifest-path src-tauri/Cargo.toml --example graph_perf -- <repo>` (log, parse and layout timings), `--example discover -- <root>` (the repo tree the rail would show) and `--example stats -- <repo> [days]` (the Stats tab's summary cold and warm, and the branch board, with an in-memory cache).
 - `REFRAIL_ROOTS` (a PATH-style list) overrides the hard-coded root folders (`C:\dev` on Windows, `~/dev` elsewhere).
 - `REFRAIL_FETCH_MINUTES` sets the background fetch period (default 10, `0` turns it off); `REFRAIL_DATA` puts the SQLite store (`refrail.db`) in another folder than the app data directory. Together with `REFRAIL_ROOTS` they let a check run on throwaway repos with a local bare origin without touching your own unread state.
 - refrail lives in the tray: closing the window leaves it running, and only one instance runs (launching it again shows the window). Quit from the tray menu, or stop `refrail.exe`, before a release build, which needs to overwrite the exe.

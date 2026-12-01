@@ -104,6 +104,29 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
 - **`time:` totals:** the team ends commit messages with a line like `time: 0.2h`. Sum it per author per week and per branch (git trailer parsing, with a body-line fallback).
 - **Hotspots:** most-changed paths, lines added and removed per period.
 - Computed incrementally and cached per commit in SQLite.
+- How phase 6 settled it:
+  - **Which commits.**
+    - The commits counted are on origin's branches (a repo without origin uses its local branches), merges left out, authored on one of the period's days: 7, 30 or 90 days ending today, in the viewer's time zone.
+    - A rebased or cherry-picked commit keeps its author, author time and subject, so copies with all three equal count once. In ksu24.back's last 90 days, 844 of the 3,219 commits on origin were such copies.
+  - **Cache.**
+    - Tables `stat_commit` and `stat_file` in the SQLite store, per repo and commit: the author as committed, the author time, the subject, the `time:` values as written, and each file's lines added and removed (a rename under its new path).
+    - `.mailmap` and the `time:` parser are applied when the stats are read, so a change to either needs no new scan.
+    - A period costs one `git rev-list`; commits not cached yet are read by `git log --numstat`, 1,000 per call, 4 calls at a time.
+    - Measured on a release build, read only, 90 days: ksu24.back 1.7 s the first time and 0.3 s after; ksu24.front-new 2.8 s the first time (large translation diffs) and 0.27 s after.
+  - **Authors.** Names and emails go through `.mailmap`, then authors are grouped by name, so someone committing under two emails with no `.mailmap` entry is one row. "Me" is bold, as in the log; clicking an author filters the log to them.
+  - **`time:`.**
+    - Read from every line of the message that starts with `time:` (any case), not only git's trailer block.
+    - Forms read: `0.5h`, `1h 30m`, `90m`, a bare number (hours), `1 day` and `~0.2d` (a day counts as 8 h), a decimal comma, and `год`/`хв`. In the team repos over 180 days the forms were `Nh` (nearly all), a bare number, `N day` and `~Nd`.
+    - A value that is not a duration is left out of the totals; the Time view says how many there are and lists them in a tooltip.
+    - Totals: per author per week (weeks start on Monday), and per branch over the branch's own commits (at most its newest 1,000).
+  - **Hotspots.** Files and folders (two levels deep) ranked by the commits that changed them, with lines added and removed and the number of authors. Lines added and removed per day are drawn on one scale. Clicking a path filters the log to it.
+  - **Branch board.**
+    - Rows: origin's branches whose tip was committed in the period, except `dev`, `main` and `master`.
+    - Ahead and behind the trunk come from one `git for-each-ref` with `%(ahead-behind:…)` (git 2.41 and newer; older git counts per branch).
+    - Order: branches with commits the trunk lacks come first, newest first. Branches the trunk already contains are folded under "Already in origin/dev".
+    - Each open row's button opens the finalize plan: "Finalize" when the branch contains the trunk's tip, "Behind N" when it must be rebased first (the plan then offers the message for its author). Clicking a row shows its tip in the log.
+    - PR numbers and CI status wait for phase 7.
+  - **Layout.** The Stats tab takes the details column, as a Diff tab does. It has four views (Branches, Activity, Time, Hotspots) and a period of 7, 30 or 90 days, both remembered. Reloading after a ref moved keeps the previous view on screen, dimmed.
 
 ### Operations
 
@@ -137,7 +160,7 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
   - **Where they live.**
     - Branch tree: each branch's context menu offers Finalize, Rebase, Delete and New branch here; the two buttons over the tree are Sync and Clean up.
     - Log: a row's context menu offers a new branch or tag at that commit.
-    - Phase 6 moves finalize onto the branch board.
+    - Stats → Branches: each open branch's row has the finalize button (phase 6).
 
 ### GitHub
 
@@ -179,10 +202,12 @@ src-tauri/src/
   console      the Console tab's log
   tray         tray icon, the window built again on demand
   ops          preflight -> planned commands -> run -> Console log
+  stats        a period's commits cached per commit -> activity, time: totals, hotspots;
+               the branch board
   github       PRs, checks
   claude       claude -p runner
-  store        SQLite: snapshots, fetch state
-src/           React: rail, branch tree, log (src/log: view, canvas painter, toolbar), details, diff tabs, console
+  store        SQLite: snapshots, fetch state, the stats cache
+src/           React: rail, branch tree, log (src/log: view, canvas painter, toolbar), details, diff tabs, stats, console
 ```
 
 ## Phases
@@ -201,8 +226,9 @@ Estimates are agent hours: the code is written by an agent from a prompt.
 | 7 | GitHub: token discovery, PRs, check column, CI gate on finalize | 2–3 | |
 | 8 | Claude hooks: digest, hand-off, pre-finalize review | 2 | **M3: dashboard** |
 | 9 | Team release: updater keys, release workflow, install notes, first team build | 2 | **M4: team** |
+| 10 | From daily use: the log flicker fix, pinned repos, branch order and colors, the branch panel's place, highlight/collapse/hide a branch from the graph, per-repo notification levels, a shorter "In N branches" | 4–6 | |
 
-Total: about 26–34 agent hours. Phases 6, 7 and 8 do not depend on each other once phase 5 lands, so they can run as parallel sessions.
+Total: about 30–40 agent hours with phase 10. Phases 6, 7 and 8 do not depend on each other once phase 5 lands, so they can run as parallel sessions.
 
 ### Progress
 
@@ -236,6 +262,44 @@ Total: about 26–34 agent hours. Phases 6, 7 and 8 do not depend on each other 
     - The cleanup offered `origin/merged-a` and `origin/fresh-start` and deleted both with leases.
     - From a log row's menu, a tag `v0.3.0` was created and pushed.
     - The Console logged every step with git's output.
+
+- [x] Phase 6: the Stats tab. A branch board with a finalize button per branch, commits per author per day, `time:` totals per author per week and per branch, and hotspots of files and folders with lines added and removed per day. Rust module `stats` (`scan`, `spent`, `board`), the stats cache in the store (schema 2), commands `stats_summary` and `stats_board`, and an example `stats` for read-only timings on a real repo. 106 tests in all. Checked in a release build run beside the user's own refrail under another app identifier (screenshots in `output/phase6/`):
+  - **Sandbox.** Three authors over 60 days, every `time:` form, a `.mailmap` alias, a cherry-picked copy, and ready, stale, merged and old branches.
+    - Board: it listed 5 open branches, 3 of them ready, and folded the one already in dev. "Behind 5" opened the blocked plan with the message for the author.
+    - Finalize: on `feature-ready` it pushed the branch to origin's dev. The board reloaded by itself, with `feature-ready` under "Already in origin/dev" and the rest now behind 2.
+    - Activity counted 40 commits by 3 authors, the copy once and the old-email commits under one name. Time showed 34.9 h and flagged the unreadable `time: soon`. Clicking the top hotspot filtered the log to its 17 commits.
+  - **ksu24.back, 90 days, read only.**
+    - Counts: 2,204 commits by 9 authors, with 844 rebased or cherry-picked copies counted once; 3,149 h in 2,121 commits with a `time:` line; 29 open branches, 2 ready to finalize, and 83 quiet ones left out.
+    - Speed: the first open took 1.7–2.7 s (summary and board), later ones 0.3–0.7 s.
+    - Two days of more than 57,936 lines (one of 143,140) are drawn cut off, so the other days stay readable.
+    - Memory: 114 MB with the Stats tab open.
+
+## From daily use after M2 (2026-12-01)
+
+What the author noted after a day on refrail, and where each point goes. Phase 10 collects the work; it does not depend on phases 7–9.
+
+1. **Pin repos to the top of the rail.** Planned (phase 10). "Pin to top" in the rail's context menu, pins kept in the SQLite store, pinned repos in pin order above the rest.
+2. **Per-repo notifications ("new commits in X").** To discuss; a proposal for phase 10. Today the rules notify about the trunk, your branches and force-pushes in every repo. A watch level per repo in the rail's menu would add to that: **Rules** (the default, as now), **Everything** (one toast per fetch that brought anything: "ksu24.back: 12 new commits on 4 branches"), **Off**.
+3. **A count of new commits since you last looked, across all origin branches.** Already there since phase 4: the blue number on the rail. The orange dot is something else: a worktree with uncommitted changes.
+4. **Branch order and colors.**
+   - Order: planned (phase 10). The branch tree and every branch list will use one order: HEAD, `master`, `main`, `dev`, favorites, your own branches, then the rest by last commit.
+   - Colors: to discuss. Branches already get a color from their name (the JetBrains `13 × hashCode`), but folded onto 12 lane colors, and only the graph shows it.
+   - The proposal follows django-model2puml (`app_name_to_colour`: md5 of the name → a hue): a hue from a hash of the name, at a lightness and chroma fixed for the dark theme. It would show as a dot beside every branch in the tree, on its ref labels and on its lane.
+   - The cost: many more distinct hues than 12, though two branches can still come out close. The trunk keeps a fixed color.
+5. **The branch tree panel steals attention from commits.** To discuss before phase 10.
+   - The proposal: collapse the panel to a narrow strip by default (a toggle brings it back, remembered).
+   - Its actions move to where the commits are: right-click a ref label in the log for the branch menu, Sync and Clean up in the log toolbar, and finalize on the board.
+   - Clicking a branch highlights its commits in place instead of jumping away.
+6. **Act on a branch from the graph.** Planned (phase 10).
+   - Hovering an edge highlights that branch's segment up and down the graph, as JetBrains does.
+   - Clicking the highlighted segment collapses its commits, keeping the last one.
+   - A ref label's menu gets "Hide branch"; hidden branches leave the log until unhidden from a chip in the toolbar ("3 hidden").
+7. **Rows below a commit flicker deep in a long history, until a commit is clicked.** A bug, to fix first.
+   - Cause: once the log's row cache is full (30 chunks of 200 rows), `LogView` drops the chunk farthest from the chunk that just arrived. It should drop the one farthest from the viewport.
+   - So with the selection near the top and the view deep in the history, loading the view's chunk evicts the selection's chunk, and re-fetching that evicts the view's bottom chunk, over and over.
+   - Clicking a commit in view moves the selection there and ends the loop.
+   - The fix: evict only chunks neither the viewport nor the selection needs.
+8. **"In 307 branches: …" lists every one.** Planned (phase 10). The details pane will list branches in the same order as item 4 and show the first 8, with "and 299 more" to expand.
 
 ## Targets
 
