@@ -320,6 +320,14 @@ impl Schedule {
             .map(|u| Arc::clone(&u.commits))
     }
 
+    /// refrail itself just moved this repo's origin refs (an operation pushed or fetched): take
+    /// them as known, so the notification rules do not report the user's own push back to them.
+    pub fn absorb(&self, id: &str, path: &Path) {
+        if let Ok(tips) = unread::origin_tips(path) {
+            lock(&self.shared.known).insert(id.to_string(), tips);
+        }
+    }
+
     /// The window closed: no repo is open any more.
     pub fn close(&self) {
         *lock(&self.shared.unseen) = None;

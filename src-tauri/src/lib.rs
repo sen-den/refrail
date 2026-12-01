@@ -4,6 +4,7 @@ pub mod diff;
 pub mod discovery;
 pub mod git;
 pub mod graph;
+pub mod ops;
 pub mod refs;
 pub mod schedule;
 pub mod settings;
@@ -28,6 +29,7 @@ use crate::console::{Console, ConsoleEntry, EntryKind};
 use crate::diff::{DiffSpec, FileDiff};
 use crate::discovery::Repo;
 use crate::graph::{Author, Graph, GraphSummary, LogFilter, Row};
+use crate::ops::{Ops, Plan, Request, RunResult};
 use crate::refs::{Identity, Refs};
 use crate::schedule::{RepoStatus, Schedule, ScheduleInfo, Sink, Target, Totals};
 use crate::settings::Settings;
@@ -42,6 +44,8 @@ const REPO_STATUS: &str = "repo-status";
 const SCHEDULE: &str = "schedule";
 /// Event with a new Console line.
 const CONSOLE_ENTRY: &str = "console-entry";
+/// Event with the progress of an operation's step.
+const OP_STEP: &str = "op-step";
 
 /// Graphs kept in memory (the full history and filtered views alike); loading another drops
 /// the least recently used one.
@@ -53,6 +57,7 @@ struct AppState {
     watcher: RefWatcher,
     schedule: Schedule,
     console: Arc<Console>,
+    ops: Ops,
 }
 
 /// The schedule reports to the webview (events), the tray (tooltip) and the OS (notifications).
@@ -440,6 +445,45 @@ async fn console_entries(app: AppHandle) -> Vec<ConsoleEntry> {
     app.state::<AppState>().console.entries()
 }
 
+/// Plans an operation: what it would do, the exact git commands, or why it cannot run. Only
+/// read-only git runs here.
+#[tauri::command]
+async fn op_plan(
+    app: AppHandle,
+    name: String,
+    path: String,
+    request: Request,
+) -> Result<Plan, String> {
+    blocking(move || {
+        app.state::<AppState>()
+            .ops
+            .plan(Path::new(&path), &name, &request)
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// Runs a plan the user confirmed, step by step (`op-step` events), logging each command to
+/// the Console. `id` names the repo, so its own pushes do not come back as notifications.
+#[tauri::command]
+async fn op_run(app: AppHandle, id: String, path: String, plan: u64) -> Result<RunResult, String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let emitter = app.clone();
+        let result = state.ops.run(plan, &state.console, |event| {
+            let _ = emitter.emit(OP_STEP, event);
+        });
+        // What the operation pushed is the user's own: no notification about it, and once it
+        // succeeded, nothing on the badge either.
+        state.schedule.absorb(&id, Path::new(&path));
+        if matches!(&result, Ok(r) if r.ok) {
+            let _ = state.schedule.mark_read(&id, Path::new(&path));
+        }
+        result
+    })
+    .await
+}
+
 /// Opens the store, falling back to one in memory (snapshots then last until quit).
 fn open_store(app: &AppHandle, settings: &Settings, console: &Console) -> Store {
     let dir = settings
@@ -506,6 +550,7 @@ pub fn run() {
                 watcher,
                 schedule,
                 console,
+                ops: Ops::default(),
             });
             Ok(())
         })
@@ -529,7 +574,9 @@ pub fn run() {
             unread_open,
             unread_mark_read,
             fetch_repos,
-            console_entries
+            console_entries,
+            op_plan,
+            op_run
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
