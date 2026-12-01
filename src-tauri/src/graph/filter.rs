@@ -38,6 +38,12 @@ pub struct LogFilter {
     pub hidden: Vec<String>,
     /// Commits whose linear runs are collapsed (a click on a branch's edge in the graph).
     pub collapse_runs: Vec<String>,
+    /// Gaps shown again in a collapsed view: the commits at the two ends of a dotted edge that
+    /// was clicked, whose hidden run comes back while the rest stays collapsed.
+    pub expanded: Vec<[String; 2]>,
+    /// Commits in date order (`git log --date-order`) instead of the topological order that
+    /// keeps each branch's commits together, the JetBrains log's IntelliSort.
+    pub date_order: bool,
 }
 
 impl LogFilter {
@@ -47,6 +53,7 @@ impl LogFilter {
             branches: self.branches.clone(),
             paths: self.paths.clone(),
             hidden: self.hidden.clone(),
+            date_order: self.date_order,
             ..Default::default()
         }
     }
@@ -67,7 +74,11 @@ impl LogFilter {
 
     /// Rejects values that could be read as options or that no ref or path can have.
     pub fn validate(&self) -> Result<(), String> {
-        for oid in &self.collapse_runs {
+        for oid in self
+            .collapse_runs
+            .iter()
+            .chain(self.expanded.iter().flatten())
+        {
             if oid.len() < 4 || oid.len() > 64 || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(format!("not a commit: {oid:?}"));
             }
@@ -215,6 +226,50 @@ mod tests {
         assert!(filter.structural().users.is_empty());
         assert!(!filter.is_structural());
         assert!(filter.structural().is_structural());
+
+        // The order is read by git, so it belongs to the history; opened gaps do not.
+        let filter = LogFilter {
+            date_order: true,
+            collapse_linear: true,
+            expanded: vec![["a".repeat(40), "b".repeat(40)]],
+            ..Default::default()
+        };
+        assert!(filter.structural().date_order);
+        assert!(filter.structural().expanded.is_empty());
+        assert!(filter.validate().is_ok());
+        let bad = LogFilter {
+            expanded: vec![["--all".into(), "b".repeat(40)]],
+            ..Default::default()
+        };
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn date_order_interleaves_what_intellisort_keeps_together() {
+        let sb = Sandbox::new();
+        let repo = sb.repo("repo");
+        git_ok(&repo, &["branch", "feature"]);
+        sb.commit(&repo, "m.txt", "M1");
+        git_ok(&repo, &["switch", "-q", "feature"]);
+        sb.commit(&repo, "f.txt", "F1");
+        git_ok(&repo, &["switch", "-q", "main"]);
+        sb.commit(&repo, "m.txt", "M2");
+        git_ok(&repo, &["switch", "-q", "feature"]);
+        sb.commit(&repo, "f.txt", "F2");
+
+        let by_date = view(
+            &repo,
+            &LogFilter {
+                date_order: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(subjects(&by_date), ["F2", "M2", "F1", "M1", "initial"]);
+        let sorted = view(&repo, &LogFilter::default());
+        let s = subjects(&sorted);
+        let at = |name: &str| s.iter().position(|x| *x == name).unwrap();
+        assert_eq!(at("F1"), at("F2") + 1, "{s:?}");
+        assert_eq!(at("M1"), at("M2") + 1, "{s:?}");
     }
 
     #[test]

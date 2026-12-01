@@ -17,6 +17,7 @@ import UpdateItem from "./Updater";
 import RootsDialog from "./RootsDialog";
 import { colorId, type BranchActions } from "./branches";
 import { fileName } from "./FileTree";
+import { savedDateOrder } from "./log/ViewMenu";
 import {
   NO_FILTER,
   type BranchRef,
@@ -198,7 +199,7 @@ export default function App() {
   const [version, setVersion] = useState(0);
   const [filter, setFilter] = useState<LogFilter>(() => {
     const last = localStorage.getItem(LAST_REPO);
-    return last ? { ...NO_FILTER, hidden: loadHidden(last) } : NO_FILTER;
+    return { ...NO_FILTER, hidden: last ? loadHidden(last) : [], dateOrder: savedDateOrder() };
   });
   const [refs, setRefs] = useState<Refs | null>(null);
   const [refsError, setRefsError] = useState<string | null>(null);
@@ -405,7 +406,7 @@ export default function App() {
     localStorage.setItem(LAST_REPO, repo.id);
     setSelectedId(repo.id);
     setOp(null);
-    setFilter({ ...NO_FILTER, hidden: loadHidden(repo.id) });
+    setFilter({ ...NO_FILTER, hidden: loadHidden(repo.id), dateOrder: savedDateOrder() });
     setHighlight(null);
     setRefs(null);
     setSelection([]);

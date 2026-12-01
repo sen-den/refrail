@@ -297,8 +297,9 @@ Estimates are agent hours: the code is written by an agent from a prompt.
 | 8 | Claude hooks: digest, hand-off, pre-finalize review | 2 | **M3: dashboard** |
 | 9 | Team release: updater keys, release workflow, install notes, first team build | 2 | **M4: team** |
 | 10 | From daily use: pinned repos, branch order and colors, the branch panel's place, highlight/collapse/hide a branch from the graph, per-repo notification levels, a shorter "In N branches" | 4–6 | |
+| 11 | What phase 2 left of the JetBrains log: the view menu (sort, long edges, labels, highlights, columns), one collapsed fragment opened per click, file-type icons | 2–3 | |
 
-Total: about 30–40 agent hours with phase 10. Phases 6, 7 and 8 do not depend on each other once phase 5 lands, so they can run as parallel sessions.
+Total: about 32–43 agent hours with phase 11. Phases 6, 7 and 8 do not depend on each other once phase 5 lands, so they can run as parallel sessions.
 
 ### Progress
 
@@ -386,6 +387,23 @@ Total: about 30–40 agent hours with phase 10. Phases 6, 7 and 8 do not depend 
     - Every signature is by the key whose public half is in the app (key id `c13b24954dbaa1f7`), checked against `latest.json`.
   - CI on the public `main`: the rebase test failed on the Linux and Windows runners, which have no git identity of their own (git replay writes commits). The test's clone got a name and email, and a replay without an identity now says so with the commands that fix it. Then all three systems passed.
   - Not yet tried: an update from one published release to the next, which needs the next release.
+
+- [x] Phase 11: what phase 2 left of the JetBrains log, released after `v0.1.1` (the release that tries the self-update).
+  - **The view menu** (the eye at the right of the log toolbar), as the JetBrains log's:
+    - Sort: IntelliSort (the default, `git log --topo-order`: a branch's commits stay together below the merge that brought them in) or By date (`--date-order`). The order is part of the filter, since git reads it, and is kept for every repo.
+    - Show long edges (the toolbar button it replaces), Show tag names, Compact references (only the first label named), References on the left.
+    - Highlight: my commits in bold, the current branch tinted.
+    - Columns: Author, Date, Hash (new, off by default), CI.
+    - Everything but the order is a drawing choice kept in the webview's storage.
+  - **One fragment at a time.** With linear branches collapsed, a click on a dotted edge opens only that gap; the others stay collapsed, as in JetBrains. A collapsed run of one branch (a click on its edge) opens the same way instead of all of them. The filter keeps the opened gaps by their two commits (`expanded`); `graph_gap` names a dotted edge's commits and the collapsed runs on it.
+  - **File-type icons** in the changed-files trees (details pane and Diff tabs): a page with a short colored tag for the kinds the team's repos hold.
+  - Left out: JetBrains' "Linear" sort (it redraws merged branches as if rebased), "Show changes from parents", and the commit-timestamp switch (rows carry the author time only). Cherry-pick stays out by invariant 1.
+  - The rail's +N says what it counts in its tooltip (the repo's other worktrees, under the chevron).
+  - 133 tests in all. Checked in a release build on the sandbox repo (54 commits, screenshots in `output/phase11/`, not committed):
+    - By date moved "feat: an idea" below "fix(topic): two", which IntelliSort keeps after its own branch. Hash, references on the left, tag names off and the tint off all drew as asked, and stayed after a reload.
+    - Collapsed, the log showed 27 commits behind two dotted edges. A click on the trunk's edge opened its 24 commits (51 shown, still collapsed), and a click on the other opened the rest (54).
+    - A branch collapsed by a click on its edge (49 shown, "1 collapsed") opened again from its dotted edge (54, no chip).
+    - A 27-commit selection listed `.md`, `.py`, `.tsx`, `.mailmap` and `.txt` files, each with its icon.
 
 ## From daily use after M2 (2026-12-01)
 

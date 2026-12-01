@@ -570,6 +570,26 @@ textarea {
   font-weight: 700;
 }
 
+.c-hash {
+  overflow: hidden;
+  padding-right: 8px;
+  color: var(--muted);
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 12px;
+}
+
+/* "References on the left": the labels come before the subject. */
+.c-subject.refs-left .refs {
+  order: -1;
+  margin-left: 0;
+  padding-left: 0;
+  margin-right: 8px;
+}
+
+.c-subject.refs-left .unseen-dot {
+  order: -2;
+}
+
 .log-message {
   position: absolute;
   top: 40%;
@@ -820,13 +840,8 @@ textarea {
   border-radius: 1.5px 1.5px 0 0;
 }
 
-.ft-file-icon {
+.file-icon {
   flex: none;
-  width: 10px;
-  height: 12px;
-  border: 1.2px solid currentColor;
-  border-radius: 1.5px;
-  opacity: 0.7;
 }
 
 .ft-dir {
@@ -2501,4 +2516,43 @@ textarea {
 
 .status-button.update-ready {
   color: var(--link);
+}
+
+/* The view menu (the eye in the log toolbar) */
+
+.popup.right {
+  left: auto;
+  right: 0;
+}
+
+.view-menu {
+  min-width: 220px;
+  padding: 4px;
+}
+
+.menu-heading {
+  padding: 4px 6px 2px;
+  color: var(--faint);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.menu-item.check {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.check-mark {
+  display: inline-block;
+  width: 14px;
+  flex: none;
+  text-align: center;
+  color: #8fb3ef;
+}
+
+.tool-icon svg {
+  display: block;
+  margin: auto;
 }

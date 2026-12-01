@@ -319,6 +319,68 @@ impl Commits {
         hide
     }
 
+    /// Shows again the hidden rows of each gap `(up, down)`: the hidden run that leads from
+    /// the `up` row through one of its parents down to the `down` row. Hidden rows are linear,
+    /// so the run follows first parents.
+    pub fn open_gaps(&self, hidden: &mut [bool], gaps: &[(usize, usize)]) {
+        for &(up, down) in gaps {
+            for edge in self.parents(up) {
+                let mut run = Vec::new();
+                let mut r = edge.down;
+                while r != NONE && hidden[r as usize] {
+                    run.push(r as usize);
+                    r = self.parents(r as usize).first().map_or(NONE, |e| e.down);
+                }
+                if r != NONE && r as usize == down {
+                    for row in run {
+                        hidden[row] = false;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Rows reachable from `from` through parents without going below `last`.
+    fn reach(&self, from: usize, last: usize) -> Vec<bool> {
+        let mut seen = vec![false; last + 1];
+        let mut stack = vec![from];
+        while let Some(r) = stack.pop() {
+            if r > last || seen[r] {
+                continue;
+            }
+            seen[r] = true;
+            stack.extend(
+                self.parents(r)
+                    .iter()
+                    .filter(|e| e.down != NONE)
+                    .map(|e| e.down as usize),
+            );
+        }
+        seen
+    }
+
+    /// Which of `runs` (commits that started a collapsed run) lie on the gap from commit `up`
+    /// down to commit `down`: `up` itself, or a commit between them that leads to `down`.
+    pub fn on_gap(&self, up: &str, down: &str, runs: &[String]) -> Vec<String> {
+        let (Some(u), Some(d)) = (self.find(up), self.find(down)) else {
+            return Vec::new();
+        };
+        let (u, d) = (u as usize, d as usize);
+        if d <= u {
+            return Vec::new();
+        }
+        let below_up = self.reach(u, d);
+        runs.iter()
+            .filter(|oid| {
+                self.find(oid).is_some_and(|r| {
+                    let r = r as usize;
+                    r == u || (r < d && below_up[r] && self.reach(r, d)[d])
+                })
+            })
+            .cloned()
+            .collect()
+    }
+
     pub fn oid(&self, row: usize) -> &str {
         &self.oids[row * self.hex_len..(row + 1) * self.hex_len]
     }
@@ -683,11 +745,19 @@ pub fn narrow(
         .filter_map(|oid| narrowed.find(oid).map(|r| r as usize))
         .collect();
     if filter.collapse_linear || !runs.is_empty() {
-        let hidden = if filter.collapse_linear {
+        let mut hidden = if filter.collapse_linear {
             narrowed.linear_interior()
         } else {
             narrowed.run_rows(&runs)
         };
+        let gaps: Vec<(usize, usize)> = filter
+            .expanded
+            .iter()
+            .filter_map(|[up, down]| {
+                Some((narrowed.find(up)? as usize, narrowed.find(down)? as usize))
+            })
+            .collect();
+        narrowed.open_gaps(&mut hidden, &gaps);
         let keep: Vec<bool> = hidden.iter().map(|h| !h).collect();
         narrowed = narrowed.subset(&keep);
         source = source
@@ -879,6 +949,80 @@ mod tests {
             links(&s),
             [vec![(1, false)], vec![(2, true)], vec![(3, false)], vec![]]
         );
+    }
+
+    /// main: C9 (main) C8 C7 C6 C5 (tag) C4 C3 C2 C1 C0. Collapsed, C7 and C3..C2 hide behind
+    /// two dotted edges, C8 -> C6 and C4 -> C1.
+    fn two_runs() -> Commits {
+        let names = ["C9", "C8", "C7", "C6", "C5", "C4", "C3", "C2", "C1", "C0"];
+        let history: Vec<(&str, Vec<&str>)> = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (*n, names.get(i + 1).into_iter().copied().collect()))
+            .collect();
+        let history: Vec<(&str, &[&str])> =
+            history.iter().map(|(n, p)| (*n, p.as_slice())).collect();
+        synthetic::commits(
+            &history,
+            &[
+                ("C9", "HEAD -> refs/heads/main"),
+                ("C5", "tag: refs/tags/t"),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_clicked_gap_opens_while_the_other_stays_collapsed() {
+        let c = two_runs();
+        let name = |r: usize| c.subject(r).to_string();
+        let mut hidden = c.linear_interior();
+        let hid = |h: &[bool]| (0..c.len()).filter(|&r| h[r]).map(name).collect::<Vec<_>>();
+        assert_eq!(hid(&hidden), ["C7", "C3", "C2"]);
+        // The gap C4 -> C1 (rows 5 and 8) opens; C7 stays hidden.
+        c.open_gaps(&mut hidden, &[(5, 8)]);
+        assert_eq!(hid(&hidden), ["C7"]);
+        // A pair that is no gap of hidden commits opens nothing.
+        let mut again = c.linear_interior();
+        c.open_gaps(&mut again, &[(0, 1), (1, 4)]);
+        assert_eq!(hid(&again), ["C7", "C3", "C2"]);
+
+        // Through narrow, by commit ids, as the UI asks for it.
+        let graph = Graph::new(two_runs(), &LayoutOptions::default());
+        let filter = LogFilter {
+            collapse_linear: true,
+            expanded: vec![[c.oid(5).to_string(), c.oid(8).to_string()]],
+            ..Default::default()
+        };
+        let (view, _) = narrow(&graph, Path::new("."), &filter, &LayoutOptions::default()).unwrap();
+        let shown: Vec<&str> = (0..view.commits.len())
+            .map(|r| view.commits.subject(r))
+            .collect();
+        assert_eq!(
+            shown,
+            ["C9", "C8", "C6", "C5", "C4", "C3", "C2", "C1", "C0"]
+        );
+        // The remaining dotted edge carries its two rows for the click.
+        let rows = view.rows(0, 3, false);
+        assert!(rows[1].lines.iter().any(|l| l.gap == Some([1, 2])));
+    }
+
+    #[test]
+    fn finds_the_collapsed_runs_on_a_gap() {
+        let c = two_runs();
+        let runs: Vec<String> = ["C7", "C3", "C8", "C0"]
+            .iter()
+            .map(|n| {
+                c.oid((0..c.len()).find(|&r| c.subject(r) == *n).unwrap())
+                    .to_string()
+            })
+            .collect();
+        // The gap C8 -> C6 holds C7, and C8 is its upper end; C3 and C0 lie elsewhere.
+        assert_eq!(
+            c.on_gap(c.oid(1), c.oid(3), &runs),
+            [runs[0].clone(), runs[2].clone()]
+        );
+        assert_eq!(c.on_gap(c.oid(5), c.oid(8), &runs), [runs[1].clone()]);
+        assert!(c.on_gap(c.oid(3), c.oid(1), &runs).is_empty());
     }
 
     #[test]

@@ -4,6 +4,7 @@ import Dropdown from "./Dropdown";
 import { isoDate } from "../format";
 import type { Author, GraphSummary, Identity, LogFilter, OpRequest, Refs, Repo } from "../types";
 import { laneColor } from "../branches";
+import ViewMenu, { saveDateOrder, type ViewOptions } from "./ViewMenu";
 
 // The JetBrains log toolbar: a text-or-hash search with regex (.*) and case (Cc) toggles, then
 // Branch, User, Date and Paths filters, and the view toggles on the right.
@@ -16,8 +17,8 @@ type Props = {
   me: Identity | null;
   summary: GraphSummary | null;
   loading: boolean;
-  showLongEdges: boolean;
-  onShowLongEdges: (show: boolean) => void;
+  view: ViewOptions;
+  onView: (view: ViewOptions) => void;
   onRefresh: () => void;
   /** Sync and Clean up (moved here from the branch panel). */
   onOperation: (request: OpRequest) => void;
@@ -89,17 +90,19 @@ export default memo(function Toolbar(props: Props) {
       <button
         className={filter.collapseLinear ? "tool-icon on" : "tool-icon"}
         title={filter.collapseLinear ? "Expand linear branches" : "Collapse linear branches"}
-        onClick={() => onFilter({ ...filter, collapseLinear: !filter.collapseLinear })}
+        onClick={() => onFilter({ ...filter, collapseLinear: !filter.collapseLinear, expanded: [] })}
       >
         {filter.collapseLinear ? "⇳" : "⇕"}
       </button>
-      <button
-        className={props.showLongEdges ? "tool-icon on" : "tool-icon"}
-        title={props.showLongEdges ? "Collapse long edges into arrows" : "Show long edges"}
-        onClick={() => props.onShowLongEdges(!props.showLongEdges)}
-      >
-        ⤓
-      </button>
+      <ViewMenu
+        view={props.view}
+        onView={props.onView}
+        dateOrder={filter.dateOrder}
+        onDateOrder={(on) => {
+          saveDateOrder(on);
+          if (on !== filter.dateOrder) onFilter({ ...filter, dateOrder: on });
+        }}
+      />
     </div>
   );
 });
@@ -239,7 +242,7 @@ function UserFilter({ repo, filter, onFilter, me }: Props) {
     if (requested.current === repo.path) return;
     requested.current = repo.path;
     // The authors of the whole history for these branches and paths, not just the matches.
-    invoke<GraphSummary>("graph_load", { path: repo.path, filter: { ...filter, users: [], since: null, until: null, text: null, collapseLinear: false } })
+    invoke<GraphSummary>("graph_load", { path: repo.path, filter: { ...filter, users: [], since: null, until: null, text: null, collapseLinear: false, expanded: [] } })
       .then((s) => invoke<Author[]>("graph_authors", { key: s.key }))
       .then(setAuthors)
       .catch(() => setAuthors([]));

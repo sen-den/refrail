@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 
 import { invoke } from "@tauri-apps/api/core";
 import Toolbar from "./Toolbar";
 import RefLabels from "./RefLabels";
+import { loadView, rowColumns, saveView, type ViewOptions } from "./ViewMenu";
 import { ROW_H, arrowAt, colorAt, graphWidth, laneX, paintGraph } from "./paint";
 import { BranchMenu, type BranchActions } from "../branches";
 import { logDate } from "../format";
@@ -9,6 +10,7 @@ import { CiMark } from "../github";
 import {
   NO_FILTER,
   type Ci,
+  type Gap,
   type GithubRepo,
   type GraphRow,
   type GraphSummary,
@@ -99,7 +101,7 @@ export default function LogView({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [showLongEdges, setShowLongEdges] = useState(() => localStorage.getItem("refrail.longEdges") === "1");
+  const [view, setView] = useState<ViewOptions>(loadView);
   const [sel, setSel] = useState<Selection>(NOTHING);
   const [viewport, setViewport] = useState({ first: 0, height: 600 });
   const [, setTick] = useState(0);
@@ -118,8 +120,8 @@ export default function LogView({
   summaryRef.current = summary;
   const filterRef = useRef(filter);
   filterRef.current = filter;
-  const showLongEdgesRef = useRef(showLongEdges);
-  showLongEdgesRef.current = showLongEdges;
+  const showLongEdgesRef = useRef(view.longEdges);
+  showLongEdgesRef.current = view.longEdges;
   /** The rows rendered now (set further down, once the viewport is known). */
   const windowRef = useRef({ from: 0, to: 0 });
   /** The check column: each commit's CI as GitHub told it (null: none). */
@@ -235,11 +237,12 @@ export default function LogView({
     };
   }, [repo.path, filterJson, version, manual, resetCache, rowAt, selectedOids]);
 
-  const toggleLongEdges = useCallback(
-    (show: boolean) => {
-      localStorage.setItem("refrail.longEdges", show ? "1" : "0");
-      setShowLongEdges(show);
-      if (summaryRef.current) resetCache(summaryRef.current.key, show);
+  const changeView = useCallback(
+    (next: ViewOptions) => {
+      saveView(next);
+      setView(next);
+      // Long edges change the rows Rust draws; the other options only change their painting.
+      if (next.longEdges !== showLongEdgesRef.current && summaryRef.current) resetCache(summaryRef.current.key, next.longEdges);
       setTick((t) => t + 1);
     },
     [resetCache],
@@ -387,8 +390,20 @@ export default function LogView({
       }
       const f = filterRef.current;
       const collapsed = f.collapseLinear || f.collapseRuns.length > 0;
-      if (row && collapsed && row.lines.some((l) => l.dotted && Math.abs(x - laneX(l.from)) <= 4 && (l.up ? y < ROW_H / 2 : y > ROW_H / 2))) {
-        onFilter({ ...f, collapseLinear: false, collapseRuns: [] });
+      const gap = row && collapsed ? row.lines.find((l) => l.gap && Math.abs(x - laneX(l.from)) <= 4 && (l.up ? y < ROW_H / 2 : y > ROW_H / 2))?.gap : undefined;
+      const shown = summaryRef.current;
+      if (gap && shown) {
+        // Open just this gap, as JetBrains expands one collapsed fragment per click.
+        invoke<Gap>("graph_gap", { key: shown.key, up: gap[0], down: gap[1], runs: f.collapseRuns })
+          .then((g) => {
+            const runs = f.collapseRuns.filter((r) => !g.runs.includes(r));
+            if (!f.collapseLinear && runs.length === f.collapseRuns.length) {
+              setNotice("This dotted edge stands for commits the filters hide, not a collapsed branch.");
+              return;
+            }
+            onFilter({ ...f, collapseRuns: runs, expanded: f.collapseLinear ? [...f.expanded, [g.up, g.down]] : f.expanded });
+          })
+          .catch((e) => setNotice(String(e)));
         return;
       }
       const hit = row && x < graphWidth(row) ? colorAt(row, x, y) : null;
@@ -467,7 +482,7 @@ export default function LogView({
           ? "The parent is not in the log"
           : `Jump to the other end of this edge (row ${(arrow.target + 1).toLocaleString()})`
         : hit?.edge
-          ? "Click to collapse this branch's commits into a dotted edge (click the dotted edge to expand)"
+          ? "Click to collapse this branch's commits into a dotted edge (a click on a dotted edge opens it)"
           : "";
     },
     [rowAt],
@@ -564,11 +579,12 @@ export default function LogView({
     if (!g) return;
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, w, h);
-    paintGraph(g, windowRows, 0, (row) => (sel.rows.has(row.row) ? SELECTED_BG : row.inHead ? CURRENT_BG : BG), hover ?? highlight?.color ?? null);
+    paintGraph(g, windowRows, 0, (row) => (sel.rows.has(row.row) ? SELECTED_BG : row.inHead && view.tintCurrent ? CURRENT_BG : BG), hover ?? highlight?.color ?? null);
   });
 
   const isMine = (row: GraphRow) =>
-    !!me && (me.emails.includes(row.email.toLowerCase()) || me.names.includes(row.author));
+    view.boldMine && !!me && (me.emails.includes(row.email.toLowerCase()) || me.names.includes(row.author));
+  const columns = rowColumns(view);
 
   return (
     <div className="log">
@@ -580,8 +596,8 @@ export default function LogView({
         me={me}
         summary={summary}
         loading={loading}
-        showLongEdges={showLongEdges}
-        onShowLongEdges={toggleLongEdges}
+        view={view}
+        onView={changeView}
         onRefresh={refresh}
         onOperation={onOperation}
         compareBase={actions.compareBase}
@@ -605,6 +621,8 @@ export default function LogView({
                   mine={row ? isMine(row) : false}
                   ci={row ? ci.current.get(row.oid) : undefined}
                   github={github}
+                  view={view}
+                  columns={columns}
                   onRefMenu={onRefMenu}
                   onDown={onRowDown}
                   onMove={onRowMove}
@@ -616,7 +634,7 @@ export default function LogView({
         </div>
         {error && <div className="log-message warn">{error}</div>}
         {!error && summary && total === 0 && (
-          <div className="log-message">{filterJson === JSON.stringify(NO_FILTER) ? "No commits yet." : "No commits match the filters."}</div>
+          <div className="log-message">{JSON.stringify({ ...filter, dateOrder: false }) === JSON.stringify(NO_FILTER) ? "No commits yet." : "No commits match the filters."}</div>
         )}
         {!error && !summary && loading && <div className="log-message">Reading the history of {repo.name}…</div>}
         {notice && (
@@ -680,31 +698,34 @@ type RowProps = {
   mine: boolean;
   ci: Ci | null | undefined;
   github: GithubRepo | null;
+  view: ViewOptions;
+  columns: string;
   onRefMenu: (e: React.MouseEvent, refs: RefLabel[]) => void;
   onDown: (e: React.MouseEvent<HTMLDivElement>, index: number) => void;
   onMove: (e: React.MouseEvent<HTMLDivElement>, index: number) => void;
   onMenu: (e: React.MouseEvent<HTMLDivElement>, index: number) => void;
 };
 
-const LogRow = memo(function LogRow({ index, row, selected, mine, ci, github, onRefMenu, onDown, onMove, onMenu }: RowProps) {
-  const cls = selected ? "lrow selected" : row?.inHead ? "lrow current" : "lrow";
+const LogRow = memo(function LogRow({ index, row, selected, mine, ci, github, view, columns, onRefMenu, onDown, onMove, onMenu }: RowProps) {
+  const cls = selected ? "lrow selected" : row?.inHead && view.tintCurrent ? "lrow current" : "lrow";
   return (
     <div
       className={cls}
-      style={{ top: index * ROW_H }}
+      style={{ top: index * ROW_H, gridTemplateColumns: columns }}
       onMouseDown={(e) => onDown(e, index)}
       onMouseMove={(e) => onMove(e, index)}
       onContextMenu={(e) => onMenu(e, index)}
     >
       {/* The same cells whether or not the row has arrived, so a recycled element keeps them. */}
-      <div className="c-subject" style={{ paddingLeft: row ? graphWidth(row) : 0 }}>
+      <div className={view.refsLeft ? "c-subject refs-left" : "c-subject"} style={{ paddingLeft: row ? graphWidth(row) : 0 }}>
         {row?.unseen && <span className="unseen-dot" title="New on origin since you last opened this repo" />}
         <span className="subject-text">{row?.subject}</span>
-        {row && <RefLabels refs={row.refs} onMenu={onRefMenu} />}
+        {row && <RefLabels refs={row.refs} onMenu={onRefMenu} tagNames={view.tagNames} compact={view.compactRefs} />}
       </div>
-      <div className={mine ? "c-author mine" : "c-author"}>{row?.author}</div>
-      <div className="c-date">{row && logDate(row.time)}</div>
-      <div className="c-ci">{row && ci && github && <CiMark ci={ci} repo={github} oid={row.oid} />}</div>
+      {view.author && <div className={mine ? "c-author mine" : "c-author"}>{row?.author}</div>}
+      {view.date && <div className="c-date">{row && logDate(row.time)}</div>}
+      {view.hash && <div className="c-hash">{row?.oid.slice(0, 8)}</div>}
+      {view.ci && <div className="c-ci">{row && ci && github && <CiMark ci={ci} repo={github} oid={row.oid} />}</div>}
     </div>
   );
 });

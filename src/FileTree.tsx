@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { displayPath, isWindows } from "./format";
 import type { FileChange } from "./types";
+import FileIcon from "./FileIcon";
 
 // Changed files as a folder tree, as the JetBrains changes view shows them: folders that only
 // hold one folder are folded into it ("src\shared\components"), each folder says how many files
@@ -125,7 +126,7 @@ export default function FileTree({ files, selected, onSelect, onOpen }: Props) {
           onClick={() => onSelect?.(f)}
           onDoubleClick={() => onOpen?.(f)}
         >
-          <span className="ft-file-icon" />
+          <FileIcon name={fileName(f.path)} />
           {fileName(f.path)}
           {f.oldPath && fileName(f.oldPath) !== fileName(f.path) && <span className="ft-count">← {fileName(f.oldPath)}</span>}
         </li>,

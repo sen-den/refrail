@@ -9,6 +9,8 @@ import type { RefKind, RefLabel } from "../types";
 type Group = { text: string; icons: RefKind[]; title: string; current: boolean; refs: RefLabel[] };
 
 const MAX_GROUPS = 3;
+/** Labels shown in the compact view, where most are only icons. */
+const MAX_COMPACT = 8;
 
 export function groupRefs(refs: RefLabel[]): Group[] {
   const groups: Group[] = [];
@@ -52,18 +54,26 @@ export function RefIcon({ kind }: { kind: RefKind }) {
 export default function RefLabels({
   refs,
   onMenu,
+  tagNames = true,
+  compact = false,
 }: {
   refs: RefLabel[];
   /** A right-click on a label: its refs, the branch first. */
   onMenu?: (e: React.MouseEvent, refs: RefLabel[]) => void;
+  /** Tags with their names (else the icon, the name on hover). */
+  tagNames?: boolean;
+  /** Only the first label with its name, the others as icons. */
+  compact?: boolean;
 }) {
   if (refs.length === 0) return null;
   const groups = groupRefs(refs);
-  const shown = groups.length > MAX_GROUPS ? groups.slice(0, MAX_GROUPS - 1) : groups;
+  const most = compact ? MAX_COMPACT : MAX_GROUPS;
+  const shown = groups.length > most ? groups.slice(0, most - 1) : groups;
+  const named = (g: Group, i: number) => !(compact && i > 0) && (tagNames || g.icons[0] !== "tag");
   const hidden = groups.slice(shown.length);
   return (
     <span className="refs">
-      {shown.map((g) => (
+      {shown.map((g, i) => (
         <span
           key={g.title}
           className={g.current ? "ref current" : "ref"}
@@ -82,7 +92,7 @@ export default function RefLabels({
               <RefIcon key={i} kind={k} />
             ))}
           </span>
-          <span className="ref-text">{g.text}</span>
+          {named(g, i) && <span className="ref-text">{g.text}</span>}
         </span>
       ))}
       {hidden.length > 0 && (

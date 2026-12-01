@@ -57,6 +57,10 @@ export type LogFilter = {
   hidden: string[];
   /** Commits whose linear runs are collapsed (a click on a branch's edge). */
   collapseRuns: string[];
+  /** Gaps opened again in a collapsed view: the commits at the ends of a clicked dotted edge. */
+  expanded: [string, string][];
+  /** Date order (git log --date-order) instead of IntelliSort (--topo-order). */
+  dateOrder: boolean;
 };
 
 export const NO_FILTER: LogFilter = {
@@ -71,6 +75,8 @@ export const NO_FILTER: LogFilter = {
   collapseLinear: false,
   hidden: [],
   collapseRuns: [],
+  expanded: [],
+  dateOrder: false,
 };
 
 export type GraphSummary = {
@@ -93,7 +99,18 @@ export type RefLabel = {
   current: boolean;
 };
 
-export type Line = { from: number; to: number; up: boolean; color: number; dotted?: boolean };
+export type Line = {
+  from: number;
+  to: number;
+  up: boolean;
+  color: number;
+  dotted?: boolean;
+  /** A dotted edge's two rows, to open just this gap. */
+  gap?: [number, number];
+};
+
+/** A dotted edge's commits, and which collapsed runs lie on it (graph_gap). */
+export type Gap = { up: string; down: string; runs: string[] };
 export type Arrow = { lane: number; up: boolean; color: number; target: number | null };
 
 export type GraphRow = {

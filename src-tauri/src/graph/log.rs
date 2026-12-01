@@ -21,16 +21,20 @@ pub(super) const EXCLUDED: [&str; 6] = [
     "refs/bisect/*",
 ];
 
-/// `git log --topo-order` with NUL-separated fields over the filter's branches and paths;
-/// with no branches it is `--all`, which includes the HEAD of every worktree, so detached
-/// agent worktrees show up.
+/// `git log --topo-order` (or `--date-order` when the filter asks) with NUL-separated fields over
+/// the filter's branches and paths; with no branches it is `--all`, which includes the HEAD of
+/// every worktree, so detached agent worktrees show up.
 pub fn log_command(filter: &LogFilter) -> Git {
     let mut args: Vec<String> = ["-c", "log.showSignature=false", "log"]
         .map(String::from)
         .to_vec();
     args.extend(
         [
-            "--topo-order",
+            if filter.date_order {
+                "--date-order"
+            } else {
+                "--topo-order"
+            },
             "-z",
             "--decorate=full",
             "--no-color",

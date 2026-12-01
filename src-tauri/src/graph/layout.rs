@@ -111,6 +111,9 @@ pub struct Line {
     /// The edge stands for hidden commits (a filter or a collapsed linear branch).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub dotted: bool,
+    /// A dotted edge's two ends (rows of this view), so a click can open just this gap.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gap: Option<[u32; 2]>,
 }
 
 /// The visible end of a cut edge in lane `lane`, pointing up or down towards its hidden part.
@@ -352,6 +355,7 @@ impl Layout {
                             up: false,
                             color,
                             dotted: commits.is_dotted(edge_id),
+                            gap: commits.is_dotted(edge_id).then_some([edge.up, edge.down]),
                         }),
                         None => down_arrows[i].push(Arrow {
                             lane,
@@ -382,6 +386,7 @@ impl Layout {
                         up: true,
                         color: l.color,
                         dotted: l.dotted,
+                        gap: l.gap,
                     }));
                 }
                 for (lane, &elem) in order[i].iter().enumerate() {
@@ -715,6 +720,7 @@ mod tests {
                 up: false,
                 color: main,
                 dotted: false,
+                gap: None,
             }]
         );
         assert_eq!(rows[1].lines.len(), 2);
@@ -726,6 +732,7 @@ mod tests {
                 up: true,
                 color: main,
                 dotted: false,
+                gap: None,
             }]
         );
         assert!(rows.iter().all(|r| r.arrows.is_empty()));
@@ -776,6 +783,7 @@ mod tests {
                     up: false,
                     color: main,
                     dotted: false,
+                    gap: None,
                 },
                 Line {
                     from: 0,
@@ -783,6 +791,7 @@ mod tests {
                     up: false,
                     color: 2,
                     dotted: false,
+                    gap: None,
                 }
             ]
         );
@@ -793,6 +802,7 @@ mod tests {
             up: false,
             color: 2,
             dotted: false,
+            gap: None,
         }));
         assert!(rows[4].lines.contains(&Line {
             from: 0,
@@ -800,6 +810,7 @@ mod tests {
             up: true,
             color: 2,
             dotted: false,
+            gap: None,
         }));
     }
 
@@ -823,6 +834,7 @@ mod tests {
                 up: false,
                 color: java_hash("feature").wrapping_mul(13),
                 dotted: false,
+                gap: None,
             }]
         );
     }
@@ -1079,6 +1091,7 @@ mod tests {
                         up: !line.up,
                         color: line.color,
                         dotted: line.dotted,
+                        gap: line.gap,
                     };
                     assert!(
                         other.lines.contains(&mirror),

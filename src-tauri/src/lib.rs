@@ -408,6 +408,49 @@ async fn graph_find(
     .await
 }
 
+/// A dotted edge of a collapsed view, as a click on it opens it: its two commits, and which of
+/// the collapsed runs (`collapse_runs`) lie on it.
+#[derive(Serialize)]
+struct Gap {
+    up: String,
+    down: String,
+    runs: Vec<String>,
+}
+
+/// The gap between rows `up` and `down` of a view. The runs are looked up in the view's full
+/// history (its branches and paths), where the hidden commits still are.
+#[tauri::command]
+async fn graph_gap(
+    app: AppHandle,
+    key: String,
+    up: u32,
+    down: u32,
+    runs: Vec<String>,
+) -> Result<Gap, String> {
+    blocking(move || {
+        let view = loaded(&app, &key)?;
+        let rows = view.commits.len();
+        if up as usize >= rows || down as usize >= rows {
+            return Err("that edge is no longer in the view".into());
+        }
+        let up = view.commits.oid(up as usize).to_string();
+        let down = view.commits.oid(down as usize).to_string();
+        let (path, filter) = key.split_once('\n').ok_or("not a view key")?;
+        let filter: LogFilter = serde_json::from_str(filter).map_err(|e| e.to_string())?;
+        let state = app.state::<AppState>();
+        let base = load_view(
+            &state.graphs,
+            path,
+            &filter.structural(),
+            false,
+            &state.settings.layout,
+        )?;
+        let runs = loaded(&app, &base.key)?.commits.on_gap(&up, &down, &runs);
+        Ok(Gap { up, down, runs })
+    })
+    .await
+}
+
 /// Authors of a view with their commit counts, for the User filter.
 #[tauri::command]
 async fn graph_authors(app: AppHandle, key: String) -> Result<Vec<Author>, String> {
@@ -926,6 +969,7 @@ pub fn run() {
             graph_load,
             graph_rows,
             graph_find,
+            graph_gap,
             graph_authors,
             repo_refs,
             repo_identity,
