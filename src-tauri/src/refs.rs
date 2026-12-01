@@ -25,6 +25,10 @@ pub struct BranchRef {
     pub upstream: Option<String>,
     /// Folder of the worktree that has this branch checked out, if any.
     pub worktree: Option<String>,
+    /// When its commit (or tag) was made, seconds since the epoch: the branch order.
+    pub date: i64,
+    /// Who wrote its commit (lower case), to put your own branches first.
+    pub author_email: String,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -37,7 +41,7 @@ pub struct Refs {
     pub refs: Vec<BranchRef>,
 }
 
-const REF_FORMAT: &str = "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(HEAD)%00%(upstream:short)%00%(worktreepath)";
+const REF_FORMAT: &str = "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(HEAD)%00%(upstream:short)%00%(worktreepath)%00%(creatordate:unix)%00%(authoremail:trim)";
 
 /// Local and remote branches and tags, as the branch tree shows them.
 pub fn list(repo: &Path) -> Result<Refs, GitError> {
@@ -80,7 +84,7 @@ fn parse_refs(text: &str) -> Vec<BranchRef> {
     let mut refs = Vec::new();
     for line in text.lines() {
         let fields: Vec<&str> = line.split('\0').collect();
-        let [full, oid, peeled, head, upstream, worktree] = fields[..] else {
+        let [full, oid, peeled, head, upstream, worktree, date, email] = fields[..] else {
             continue;
         };
         let (name, kind) = if let Some(name) = full.strip_prefix("refs/heads/") {
@@ -104,6 +108,8 @@ fn parse_refs(text: &str) -> Vec<BranchRef> {
             current: head == "*",
             upstream: some(upstream),
             worktree: some(worktree),
+            date: date.parse().unwrap_or(0),
+            author_email: email.to_lowercase(),
         });
     }
     refs
@@ -219,10 +225,10 @@ mod tests {
         let a = "a".repeat(40);
         let t = "c".repeat(40);
         let text = format!(
-            "refs/heads/main\0{a}\0\0*\0origin/main\0C:/dev/x\n\
-             refs/remotes/origin/HEAD\0{a}\0\0 \0\0\n\
-             refs/remotes/origin/main\0{a}\0\0 \0\0\n\
-             refs/tags/v1\0{}\0{t}\0 \0\0\n",
+            "refs/heads/main\0{a}\0\0*\0origin/main\0C:/dev/x\x001700000000\0Me@X\n\
+             refs/remotes/origin/HEAD\0{a}\0\0 \0\0\x000\0\n\
+             refs/remotes/origin/main\0{a}\0\0 \0\0\x001700000000\0me@x\n\
+             refs/tags/v1\0{}\0{t}\0 \0\0\x001600000000\0\n",
             "b".repeat(40)
         );
         let refs = parse_refs(&text);
@@ -231,6 +237,8 @@ mod tests {
         assert!(refs[0].current);
         assert_eq!(refs[0].upstream.as_deref(), Some("origin/main"));
         assert_eq!(refs[0].worktree.as_deref(), Some("C:/dev/x"));
+        assert_eq!(refs[0].date, 1_700_000_000);
+        assert_eq!(refs[0].author_email, "me@x");
         assert_eq!(refs[1].kind, RefKind::Remote);
         assert!(!refs[1].current);
         assert_eq!(refs[2].oid, t, "an annotated tag is peeled to its commit");

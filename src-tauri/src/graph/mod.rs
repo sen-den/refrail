@@ -255,13 +255,26 @@ impl Commits {
     /// refs, not HEAD) whose neighbours are inside the run too. Each run keeps its two ends,
     /// joined by a dotted edge, as the JetBrains log collapses linear branches.
     pub fn linear_interior(&self) -> Vec<bool> {
+        let (linear, child_of) = self.linear();
+        (0..self.len())
+            .map(|r| {
+                linear[r]
+                    && linear[self.parents(r)[0].down as usize]
+                    && linear[child_of[r] as usize]
+            })
+            .collect()
+    }
+
+    /// Rows that are linear (one parent, one child, no refs, not HEAD), and each row's child
+    /// (one of them, for a row with several).
+    fn linear(&self) -> (Vec<bool>, Vec<u32>) {
         let n = self.len();
         let children = self.child_counts();
         let mut child_of = vec![NONE; n];
         for e in self.edges.iter().filter(|e| e.down != NONE) {
             child_of[e.down as usize] = e.up;
         }
-        let linear: Vec<bool> = (0..n)
+        let linear = (0..n)
             .map(|r| {
                 let parents = self.parents(r);
                 parents.len() == 1
@@ -271,13 +284,39 @@ impl Commits {
                     && self.head_row != r as u32
             })
             .collect();
-        (0..n)
-            .map(|r| {
-                linear[r]
-                    && linear[self.parents(r)[0].down as usize]
-                    && linear[child_of[r] as usize]
-            })
-            .collect()
+        (linear, child_of)
+    }
+
+    /// The rows of the linear runs that go through `starts` or begin next to them. A click on
+    /// a branch collapses its whole run: what stays is the commit above it (the branch tip)
+    /// and the one below (where it forked), joined by a dotted edge.
+    pub fn run_rows(&self, starts: &[usize]) -> Vec<bool> {
+        let (linear, child_of) = self.linear();
+        let mut hide = vec![false; self.len()];
+        for &s in starts {
+            hide[s] |= linear[s];
+            // Down the first parents, then up the children, while the chain stays linear.
+            let mut r = s;
+            while let Some(p) = self
+                .parents(r)
+                .first()
+                .map(|e| e.down)
+                .filter(|&p| p != NONE)
+            {
+                let p = p as usize;
+                if !linear[p] {
+                    break;
+                }
+                hide[p] = true;
+                r = p;
+            }
+            let mut r = s;
+            while child_of[r] != NONE && linear[child_of[r] as usize] {
+                r = child_of[r] as usize;
+                hide[r] = true;
+            }
+        }
+        hide
     }
 
     pub fn oid(&self, row: usize) -> &str {
@@ -638,8 +677,17 @@ pub fn narrow(
     let mut narrowed = commits.subset(&keep);
     // The rows of the full history each shown row comes from, to keep their colors.
     let mut source: Vec<usize> = (0..commits.len()).filter(|&r| keep[r]).collect();
-    if filter.collapse_linear {
-        let hidden = narrowed.linear_interior();
+    let runs: Vec<usize> = filter
+        .collapse_runs
+        .iter()
+        .filter_map(|oid| narrowed.find(oid).map(|r| r as usize))
+        .collect();
+    if filter.collapse_linear || !runs.is_empty() {
+        let hidden = if filter.collapse_linear {
+            narrowed.linear_interior()
+        } else {
+            narrowed.run_rows(&runs)
+        };
         let keep: Vec<bool> = hidden.iter().map(|h| !h).collect();
         narrowed = narrowed.subset(&keep);
         source = source

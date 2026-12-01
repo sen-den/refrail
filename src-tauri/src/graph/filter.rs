@@ -33,6 +33,11 @@ pub struct LogFilter {
     pub match_case: bool,
     /// Hide the middle of linear runs, as the JetBrains log's "Collapse linear branches".
     pub collapse_linear: bool,
+    /// Full ref names left out of the log ("Hide branch"); their commits stay when another
+    /// ref reaches them.
+    pub hidden: Vec<String>,
+    /// Commits whose linear runs are collapsed (a click on a branch's edge in the graph).
+    pub collapse_runs: Vec<String>,
 }
 
 impl LogFilter {
@@ -41,6 +46,7 @@ impl LogFilter {
         LogFilter {
             branches: self.branches.clone(),
             paths: self.paths.clone(),
+            hidden: self.hidden.clone(),
             ..Default::default()
         }
     }
@@ -61,6 +67,21 @@ impl LogFilter {
 
     /// Rejects values that could be read as options or that no ref or path can have.
     pub fn validate(&self) -> Result<(), String> {
+        for oid in &self.collapse_runs {
+            if oid.len() < 4 || oid.len() > 64 || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(format!("not a commit: {oid:?}"));
+            }
+        }
+        for hidden in &self.hidden {
+            let ok = hidden.starts_with("refs/")
+                && !hidden.contains("..")
+                && !hidden
+                    .bytes()
+                    .any(|b| b.is_ascii_control() || b == b' ' || b == b'*');
+            if !ok {
+                return Err(format!("not a ref: {hidden:?}"));
+            }
+        }
         for branch in &self.branches {
             let ok = (branch == "HEAD" || branch.starts_with("refs/"))
                 && !branch.contains("..")
@@ -107,6 +128,7 @@ impl LogFilter {
                     .iter()
                     .map(|r| format!("--exclude={r}")),
             );
+            args.extend(self.hidden.iter().map(|r| format!("--exclude={r}")));
             args.push("--all".into());
         }
         if !self.paths.is_empty() {
@@ -426,5 +448,77 @@ mod tests {
             },
         );
         assert_eq!(collapsed.len(), 3, "nothing linear enough to hide");
+    }
+
+    #[test]
+    fn collapses_the_clicked_run_and_hides_branches() {
+        let sb = Sandbox::new();
+        let repo = sb.repo("repo");
+        // main: initial, m1..m4 (a linear run); long: l1..l4 off m1 (another run).
+        sb.commit(&repo, "m.txt", "m1");
+        git_ok(&repo, &["switch", "-q", "-c", "long"]);
+        for i in 1..=4 {
+            sb.commit(&repo, "l.txt", &format!("l{i}"));
+        }
+        git_ok(&repo, &["switch", "-q", "main"]);
+        for i in 2..=4 {
+            sb.commit(&repo, "m.txt", &format!("m{i}"));
+        }
+        let all = view(&repo, &LogFilter::default());
+        assert_eq!(all.len(), 9);
+        let row = |g: &Graph, s: &str| (0..g.len()).find(|&r| g.commits.subject(r) == s).unwrap();
+        let tip = all.commits.oid(row(&all, "l4")).to_string();
+
+        let collapsed = view(
+            &repo,
+            &LogFilter {
+                collapse_runs: vec![tip.clone()],
+                ..Default::default()
+            },
+        );
+        let shown = subjects(&collapsed);
+        assert!(shown.contains(&"l4"), "the tip stays: {shown:?}");
+        assert!(shown.contains(&"m1"), "the fork point stays: {shown:?}");
+        assert!(
+            !shown.contains(&"l1") && !shown.contains(&"l2") && !shown.contains(&"l3"),
+            "the run between them goes: {shown:?}"
+        );
+        let tip_row = row(&collapsed, "l4");
+        assert!(
+            collapsed
+                .commits
+                .parents(tip_row)
+                .iter()
+                .any(|e| e.down as usize == row(&collapsed, "m1")),
+            "joined to the fork point"
+        );
+        assert!(
+            shown.contains(&"m3"),
+            "the other run is left alone: {shown:?}"
+        );
+
+        let hidden = view(
+            &repo,
+            &LogFilter {
+                hidden: vec!["refs/heads/long".into()],
+                ..Default::default()
+            },
+        );
+        assert!(
+            !subjects(&hidden).contains(&"l4"),
+            "a hidden branch leaves the log"
+        );
+        assert!(
+            subjects(&hidden).contains(&"m1"),
+            "commits other refs reach stay"
+        );
+        assert!(
+            LogFilter {
+                hidden: vec!["--all".into()],
+                ..Default::default()
+            }
+            .validate()
+            .is_err()
+        );
     }
 }

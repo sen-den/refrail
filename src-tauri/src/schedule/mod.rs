@@ -55,10 +55,44 @@ pub struct FetchState {
     pub no_origin: bool,
 }
 
+/// Which moves on origin a repo notifies about.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Notify {
+    /// The rules: the trunk moved by someone else, pushes to your branches, force-pushes, CI
+    /// failing on your branch.
+    #[default]
+    Rules,
+    /// The rules, and a line for anything new at all.
+    Everything,
+    /// Nothing; the badge still counts.
+    Off,
+}
+
+impl Notify {
+    fn key(self) -> &'static str {
+        match self {
+            Notify::Rules => "rules",
+            Notify::Everything => "everything",
+            Notify::Off => "off",
+        }
+    }
+
+    fn parse(s: &str) -> Notify {
+        match s {
+            "everything" => Notify::Everything,
+            "off" => Notify::Off,
+            _ => Notify::Rules,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RepoStatus {
     pub id: String,
+    /// Which moves on origin notify.
+    pub notify: Notify,
     /// None until counted.
     pub unread: Option<Unread>,
     /// Why the unread count could not be read.
@@ -70,6 +104,7 @@ impl RepoStatus {
     fn new(id: &str) -> Self {
         RepoStatus {
             id: id.to_string(),
+            notify: Notify::Rules,
             unread: None,
             unread_error: None,
             fetch: FetchState::default(),
@@ -196,6 +231,43 @@ pub fn is_auth_failure(stderr: &str) -> bool {
     SIGNS.iter().any(|s| text.contains(s))
 }
 
+/// For a repo that notifies about everything: "In all: 12 new commits on dev, feature-x and 2
+/// more; 1 branch deleted." None when nothing new arrived.
+fn everything_line(repo: &Path, before: &Tips, after: &Tips) -> Result<Option<String>, GitError> {
+    let m = unread::moves(before, after);
+    let commits = unread::count_unseen(repo, after, before.values().map(String::as_str))?;
+    let mut branches: Vec<&str> = m
+        .moved
+        .iter()
+        .map(|(b, _, _)| b.as_str())
+        .chain(m.created.iter().map(|(b, _)| b.as_str()))
+        .collect();
+    branches.sort_unstable();
+    if commits == 0 && m.deleted.is_empty() && branches.is_empty() {
+        return Ok(None);
+    }
+    let named = match branches.len() {
+        0 => String::new(),
+        1 => format!(" on {}", branches[0]),
+        2 => format!(" on {} and {}", branches[0], branches[1]),
+        n => format!(" on {}, {} and {} more", branches[0], branches[1], n - 2),
+    };
+    let mut line = format!(
+        "In all: {} new {}{named}",
+        commits,
+        if commits == 1 { "commit" } else { "commits" }
+    );
+    if !m.deleted.is_empty() {
+        let n = m.deleted.len();
+        line.push_str(&format!(
+            "; {n} {} deleted",
+            if n == 1 { "branch" } else { "branches" }
+        ));
+    }
+    line.push('.');
+    Ok(Some(line))
+}
+
 fn notice_body(lines: &[String]) -> String {
     let mut body = lines[..lines.len().min(NOTICE_LINES)].join("\n");
     if lines.len() > NOTICE_LINES {
@@ -255,8 +327,24 @@ impl Schedule {
 
     /// The repos to look after from now on (after a scan). Their unread counts are read again,
     /// and the first background round is scheduled if it was not.
+    /// Sets which moves on a repo notify, and keeps it in the store.
+    pub fn set_notify(&self, id: &str, level: Notify) {
+        let s = &self.shared;
+        if let Err(e) = s.store.save_pref(id, "notify", level.key()) {
+            s.report(None, "Could not store the notification level", &e);
+        }
+        s.update(id, |st| st.notify = level);
+    }
+
     pub fn set_repos(&self, targets: Vec<Target>) {
         let s = &self.shared;
+        let levels = s.store.prefs("notify").unwrap_or_default();
+        for t in &targets {
+            if let Some(level) = levels.get(&t.id) {
+                let level = Notify::parse(level);
+                s.update(&t.id, |st| st.notify = level);
+            }
+        }
         let records = s.store.fetch_states().unwrap_or_else(|e| {
             s.console.push(
                 ConsoleEntry::new(EntryKind::Info, None, "Could not read the fetch state")
@@ -510,6 +598,28 @@ impl Shared {
         }
     }
 
+    fn notify_level(&self, id: &str) -> Notify {
+        lock(&self.status)
+            .get(id)
+            .map_or(Notify::Rules, |s| s.notify)
+    }
+
+    /// Sends a notification (unless the repo's notifications are off) and logs it.
+    fn tell(&self, t: &Target, level: Notify, lines: &[String]) {
+        let body = notice_body(lines);
+        if level == Notify::Off {
+            self.console.push(ConsoleEntry::new(
+                EntryKind::Notice,
+                Some(&t.name),
+                format!("{body}\n(not shown: notifications are off for this repo)"),
+            ));
+            return;
+        }
+        self.sink.notify(&t.name, &body);
+        self.console
+            .push(ConsoleEntry::new(EntryKind::Notice, Some(&t.name), body));
+    }
+
     fn identity(&self, t: &Target) -> Result<Identity, GitError> {
         if let Some(me) = lock(&self.identities).get(&t.id) {
             return Ok(me.clone());
@@ -524,17 +634,19 @@ impl Shared {
         let Some(before) = before.filter(|b| b != tips) else {
             return;
         };
+        let level = self.notify_level(&t.id);
         let lines = self
             .identity(t)
-            .and_then(|me| rules::evaluate(&t.path, &before, tips, &me, &self.ancestry));
+            .and_then(|me| rules::evaluate(&t.path, &before, tips, &me, &self.ancestry))
+            .and_then(|mut lines| {
+                if level == Notify::Everything {
+                    lines.extend(everything_line(&t.path, &before, tips)?);
+                }
+                Ok(lines)
+            });
         match lines {
             Ok(lines) if lines.is_empty() => {}
-            Ok(lines) => {
-                let body = notice_body(&lines);
-                self.sink.notify(&t.name, &body);
-                self.console
-                    .push(ConsoleEntry::new(EntryKind::Notice, Some(&t.name), body));
-            }
+            Ok(lines) => self.tell(t, level, &lines),
             Err(e) => self.report(Some(&t.name), "Could not tell what moved on origin", &e),
         }
     }
@@ -736,10 +848,7 @@ impl Shared {
             }
         }
         if !lines.is_empty() {
-            let body = notice_body(&lines);
-            self.sink.notify(&t.name, &body);
-            self.console
-                .push(ConsoleEntry::new(EntryKind::Notice, Some(&t.name), body));
+            self.tell(t, self.notify_level(&t.id), &lines);
         }
     }
 
@@ -1172,5 +1281,44 @@ mod tests {
             )],
             "once, and only for your branch"
         );
+    }
+
+    #[test]
+    fn a_repo_notifies_about_everything_or_nothing_as_set() {
+        let s = Setup::new();
+        let schedule = Schedule {
+            shared: Arc::clone(&s.shared),
+        };
+        s.shared.observe(&s.target);
+
+        schedule.set_notify(&s.target.id, Notify::Everything);
+        assert_eq!(s.status().notify, Notify::Everything);
+        s.push_by(OLGA, &["a.txt", "b.txt"]);
+        s.shared.fetch_one(&s.target, false);
+        s.shared.observe(&s.target);
+        assert_eq!(
+            lock(&s.seen).notices,
+            vec![(
+                "mine".to_string(),
+                "origin/dev moved: 2 commits by Olga
+In all: 2 new commits on dev."
+                    .to_string()
+            )]
+        );
+
+        schedule.set_notify(&s.target.id, Notify::Off);
+        s.push_by(OLGA, &["c.txt"]);
+        s.shared.fetch_one(&s.target, false);
+        s.shared.observe(&s.target);
+        assert_eq!(lock(&s.seen).notices.len(), 1, "off: no new notification");
+        assert!(
+            s.console
+                .entries()
+                .iter()
+                .any(|e| e.text.contains("notifications are off for this repo")),
+            "it still shows in the Console"
+        );
+        // The level is kept for the next run.
+        assert_eq!(s.shared.store.prefs("notify").unwrap()[&s.target.id], "off");
     }
 }

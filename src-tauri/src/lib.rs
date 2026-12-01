@@ -445,6 +445,12 @@ async fn unread_mark_read(app: AppHandle, id: String, path: String) -> Result<Re
     .await
 }
 
+/// Which moves on origin a repo notifies about: rules, everything, or off.
+#[tauri::command]
+async fn set_notify(app: AppHandle, id: String, level: schedule::Notify) {
+    app.state::<AppState>().schedule.set_notify(&id, level);
+}
+
 /// Fetches these repos now, or every repo with None (`git fetch --prune origin` in each).
 #[tauri::command]
 async fn fetch_repos(app: AppHandle, ids: Option<Vec<String>>) {
@@ -835,6 +841,7 @@ pub fn run() {
             unread_open,
             unread_mark_read,
             fetch_repos,
+            set_notify,
             console_entries,
             op_plan,
             op_run,

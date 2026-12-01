@@ -36,7 +36,7 @@ pub struct FetchRecord {
     pub auth_failed: bool,
 }
 
-const SCHEMA_VERSION: i32 = 4;
+const SCHEMA_VERSION: i32 = 5;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS snapshot (
@@ -87,6 +87,12 @@ CREATE TABLE IF NOT EXISTS claude_answer (
     key    TEXT NOT NULL,
     answer TEXT NOT NULL,
     PRIMARY KEY (repo, kind, key)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS repo_pref (
+    repo  TEXT NOT NULL,
+    key   TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (repo, key)
 ) WITHOUT ROWID;
 ";
 
@@ -371,6 +377,23 @@ impl Store {
         Ok(())
     }
 
+    /// A per-repo preference (the notification level) of every repo that has one.
+    pub fn prefs(&self, key: &str) -> rusqlite::Result<HashMap<String, String>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT repo, value FROM repo_pref WHERE key = ?1")?;
+        stmt.query_map(params![key], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect()
+    }
+
+    pub fn save_pref(&self, repo: &str, key: &str, value: &str) -> rusqlite::Result<()> {
+        self.conn().execute(
+            "INSERT INTO repo_pref (repo, key, value) VALUES (?1, ?2, ?3)
+             ON CONFLICT (repo, key) DO UPDATE SET value = excluded.value",
+            params![repo, key, value],
+        )?;
+        Ok(())
+    }
+
     pub fn save_fetch(&self, repo: &str, record: &FetchRecord) -> rusqlite::Result<()> {
         self.conn().execute(
             "INSERT INTO fetch_state (repo, last_ok, last_try, error, auth_failed)
@@ -519,6 +542,18 @@ mod tests {
             store.claude_answer("r", "review", "k").unwrap().as_deref(),
             Some("{\"b\":2}")
         );
+    }
+
+    #[test]
+    fn keeps_repo_preferences() {
+        let store = Store::in_memory();
+        store.save_pref("a", "notify", "off").unwrap();
+        store.save_pref("b", "notify", "everything").unwrap();
+        store.save_pref("a", "notify", "rules").unwrap();
+        let prefs = store.prefs("notify").unwrap();
+        assert_eq!(prefs.len(), 2);
+        assert_eq!(prefs["a"], "rules");
+        assert!(store.prefs("other").unwrap().is_empty());
     }
 
     #[test]

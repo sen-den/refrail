@@ -13,7 +13,11 @@
 //! 3. **Colors.** The first-parent chain of a head takes the color of its branch: a hash of the
 //!    branch name, with the remote prefix dropped so `feature` and `origin/feature` match and a
 //!    lane keeps its color across fetches and refreshes. Side fragments are colored by their
-//!    layout index. An edge takes the color of its end with the larger index.
+//!    layout index. An edge takes the color of its end with the larger index. Unlike JetBrains,
+//!    a trunk (`dev`, `main`, `master`) keeps its own color from its tip down its line even
+//!    when a branch grows from the tip (the tip is then no head, and its line would take that
+//!    branch's color): the UI shows the same color for a branch in the tree, on its labels and
+//!    on its lane. Only colors change; the lanes are as the walk laid them out.
 //! 4. **Long edges.** If more than 10% of the first 20,000 rows' edges span 30+ rows, edges of 30+
 //!    rows are cut to one row at each end; otherwise only edges of 1,000+ rows are cut, keeping 250
 //!    rows at each end. A cut edge takes no lane in between and ends in an arrow that knows the
@@ -202,14 +206,52 @@ impl Layout {
             advance(commits, &mut active, row);
         }
 
-        Layout {
+        let mut layout = Layout {
             layout_index,
             head_start,
             head_color,
             long,
             checkpoints,
             row_colors: None,
+        };
+        layout.color_trunks(commits, &options.trunk);
+        layout
+    }
+
+    /// Gives each trunk's line, from its tip down its first parents while the walk kept it in one
+    /// fragment, the trunk's own color. Lower trunks first, so where they share history the
+    /// higher one (master, then main, then dev) wins.
+    fn color_trunks(&mut self, commits: &Commits, trunk: &[String]) {
+        let mut tips: Vec<(usize, usize)> = (0..commits.len())
+            .filter_map(|r| {
+                let rank = commits
+                    .refs(r)
+                    .iter()
+                    .map(|(_, l)| trunk_rank(l, trunk))
+                    .min()?;
+                (rank != usize::MAX).then_some((rank, r))
+            })
+            .collect();
+        if tips.is_empty() {
+            return;
         }
+        tips.sort_by_key(|t| std::cmp::Reverse(t.0));
+        let mut colors: Vec<i32> = (0..commits.len())
+            .map(|r| self.color(self.layout_index[r]))
+            .collect();
+        for (_, tip) in tips {
+            let color = branch_color(commits.refs(tip), trunk);
+            let line = self.layout_index[tip];
+            let mut r = tip;
+            loop {
+                colors[r] = color;
+                match commits.parents(r).first().map(|e| e.down) {
+                    Some(p) if p != NONE && self.layout_index[p as usize] == line => r = p as usize,
+                    _ => break,
+                }
+            }
+        }
+        self.row_colors = Some(colors);
     }
 
     pub fn long_edges(&self) -> LongEdges {
@@ -637,6 +679,21 @@ mod tests {
         assert_eq!(java_hash("a"), 97);
         assert_eq!(java_hash("master"), -1_081_267_614);
         assert_eq!(java_hash("hello world"), 1_794_106_052);
+    }
+
+    #[test]
+    fn a_trunk_keeps_its_color_where_a_branch_grows_from_it() {
+        // feature grows from dev: dev is no head, and its line would take feature's color.
+        let g = synthetic::graph(
+            &[("F", &["D"]), ("D", &["B"]), ("B", &["A"]), ("A", &[])],
+            &[("F", "refs/heads/feature"), ("D", "refs/heads/dev")],
+        );
+        let rows = g.rows(0, 10, false);
+        assert_eq!(lanes(&rows), [0, 0, 0, 0], "the lanes are unchanged");
+        let feature = java_hash("feature").wrapping_mul(13);
+        let dev = java_hash("dev").wrapping_mul(13);
+        let colors: Vec<i32> = rows.iter().map(|r| r.color).collect();
+        assert_eq!(colors, [feature, dev, dev, dev]);
     }
 
     #[test]
