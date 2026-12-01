@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { detailDate, displayPath, isWindows } from "./format";
+import FileTree from "./FileTree";
+import { detailDate } from "./format";
 import type { CommitDetails, FileChange, Repo } from "./types";
 
 // The details pane under the JetBrains log: the files the selection changes as a folder tree,
@@ -11,71 +12,34 @@ import type { CommitDetails, FileChange, Repo } from "./types";
 const SHOWN_COMMITS = 10;
 /** Commits whose containing branches are looked up. */
 const BRANCH_LOOKUPS = 3;
-/** Above this many files, folders start collapsed. */
-const EXPAND_UP_TO = 30;
 const DELAY = 120;
 
-type Props = { repo: Repo; oids: string[] };
-
-type Dir = { key: string; name: string; dirs: Map<string, Dir>; files: FileChange[]; count: number };
-
-function buildTree(files: FileChange[]): Dir {
-  const root: Dir = { key: "", name: "", dirs: new Map(), files: [], count: 0 };
-  for (const f of files) {
-    const parts = f.path.split("/");
-    let node = root;
-    node.count++;
-    for (const part of parts.slice(0, -1)) {
-      let next = node.dirs.get(part);
-      if (!next) {
-        next = { key: `${node.key}/${part}`, name: part, dirs: new Map(), files: [], count: 0 };
-        node.dirs.set(part, next);
-      }
-      node = next;
-      node.count++;
-    }
-    node.files.push(f);
-  }
-  return compact(root);
-}
-
-/** Folds folders that only hold one folder into it: "src\shared\components". */
-function compact(dir: Dir): Dir {
-  for (const [name, child] of dir.dirs) dir.dirs.set(name, compact(child));
-  if (dir.key !== "" && dir.files.length === 0 && dir.dirs.size === 1) {
-    const only = [...dir.dirs.values()][0];
-    return { ...only, name: `${dir.name}${isWindows ? "\\" : "/"}${only.name}` };
-  }
-  return dir;
-}
-
-const STATUS_TEXT: Record<FileChange["status"], string> = {
-  A: "added",
-  M: "modified",
-  D: "deleted",
-  R: "renamed",
-  C: "copied",
-  T: "type changed",
+type Props = {
+  repo: Repo;
+  oids: string[];
+  /** Opens a file of the selection in a Diff tab. */
+  onOpenDiff: (file: FileChange, label: string) => void;
 };
 
-function fileName(path: string) {
-  return path.slice(path.lastIndexOf("/") + 1);
+/** What a Diff tab of this selection compares: "4654de16 subject" or "3 commits, a1b2c3d4…e5f6a7b8". */
+function selectionLabel(oids: string[], details: CommitDetails[] | null): string {
+  if (oids.length === 1) {
+    const subject = details?.find((d) => d.oid === oids[0])?.message.split("\n")[0];
+    return subject ? `${oids[0].slice(0, 8)} ${subject}` : oids[0].slice(0, 8);
+  }
+  return `${oids.length} commits, ${oids[oids.length - 1].slice(0, 8)}…${oids[0].slice(0, 8)}`;
 }
 
-export default function Details({ repo, oids }: Props) {
+export default function Details({ repo, oids, onOpenDiff }: Props) {
   const [files, setFiles] = useState<FileChange[] | null>(null);
   const [details, setDetails] = useState<CommitDetails[] | null>(null);
   const [branches, setBranches] = useState<Record<string, string[] | null>>({});
   const [error, setError] = useState<string | null>(null);
-  const [closed, setClosed] = useState<Set<string>>(new Set());
-  const [opened, setOpened] = useState<Set<string>>(new Set());
 
   const joined = oids.join(",");
   useEffect(() => {
     let cancelled = false;
     setError(null);
-    setClosed(new Set());
-    setOpened(new Set());
     if (oids.length === 0) {
       setFiles(null);
       setDetails(null);
@@ -105,52 +69,6 @@ export default function Details({ repo, oids }: Props) {
     // oids is compared by value through `joined`.
   }, [repo.path, joined]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const root = useMemo(() => (files ? buildTree(files) : null), [files]);
-  const expandAll = (files?.length ?? 0) <= EXPAND_UP_TO;
-  const isOpen = (key: string) => (expandAll ? !closed.has(key) : opened.has(key));
-  const toggle = (key: string) => {
-    const flip = (set: Set<string>) => {
-      const next = new Set(set);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    };
-    if (expandAll) setClosed(flip);
-    else setOpened(flip);
-  };
-
-  const renderDir = (dir: Dir, depth: number): React.ReactNode[] => {
-    const out: React.ReactNode[] = [];
-    for (const child of [...dir.dirs.values()].sort((a, b) => a.name.localeCompare(b.name))) {
-      out.push(
-        <li key={`d${child.key}`} className="ft-row" style={{ paddingLeft: 4 + depth * 16 }} onClick={() => toggle(child.key)}>
-          <span className="bt-chevron">{isOpen(child.key) ? "⌄" : "›"}</span>
-          <span className="ft-folder-icon" />
-          <span className="ft-dir">{child.name}</span>
-          <span className="ft-count">
-            {child.count} {child.count === 1 ? "file" : "files"}
-          </span>
-        </li>,
-      );
-      if (isOpen(child.key)) out.push(...renderDir(child, depth + 1));
-    }
-    for (const f of [...dir.files].sort((a, b) => a.path.localeCompare(b.path))) {
-      out.push(
-        <li
-          key={`f${f.path}`}
-          className={`ft-row ft-file s-${f.status}`}
-          style={{ paddingLeft: 4 + depth * 16 + 14 }}
-          title={`${displayPath(f.path)} (${STATUS_TEXT[f.status]}${f.oldPath ? ` from ${displayPath(f.oldPath)}` : ""})`}
-        >
-          <span className="ft-file-icon" />
-          {fileName(f.path)}
-          {f.oldPath && fileName(f.oldPath) !== fileName(f.path) && <span className="ft-count">← {fileName(f.oldPath)}</span>}
-        </li>,
-      );
-    }
-    return out;
-  };
-
   if (oids.length === 0) {
     return (
       <aside className="pane details">
@@ -163,12 +81,7 @@ export default function Details({ repo, oids }: Props) {
     <aside className="pane details">
       <div className="details-files">
         {error && <p className="placeholder warn">{error}</p>}
-        {root && (
-          <ul className="ft">
-            {files && files.length === 0 && <li className="placeholder">No changed files.</li>}
-            {renderDir(root, 0)}
-          </ul>
-        )}
+        {files && <FileTree files={files} onOpen={(f) => onOpenDiff(f, selectionLabel(oids, details))} />}
       </div>
       <div className="details-commits">
         {details?.map((d) => {

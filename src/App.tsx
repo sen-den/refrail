@@ -6,10 +6,33 @@ import RepoRail from "./RepoRail";
 import BranchTree from "./BranchTree";
 import LogView from "./log/LogView";
 import Details from "./Details";
-import { NO_FILTER, type Discovery, type GitInfo, type Identity, type LogFilter, type Refs, type Repo } from "./types";
+import DiffView, { type DiffTab } from "./diff/DiffView";
+import { fileName } from "./FileTree";
+import {
+  NO_FILTER,
+  type BranchRef,
+  type DiffSpec,
+  type Discovery,
+  type FileChange,
+  type GitInfo,
+  type Identity,
+  type LogFilter,
+  type Refs,
+  type Repo,
+} from "./types";
 
 const TABS = ["Log", "Stats"] as const;
-type Tab = (typeof TABS)[number];
+/** "Log", "Stats", or a Diff tab as `diff:<id>`. */
+type Tab = (typeof TABS)[number] | `diff:${number}`;
+/** Diff tabs kept open at most; opening another closes the oldest. */
+const MAX_DIFF_TABS = 10;
+/** Bases a branch is compared with, the first one the repo has. */
+const COMPARE_BASES = ["refs/remotes/origin/dev", "refs/remotes/origin/main", "refs/remotes/origin/master"];
+
+function diffTabTitle(t: DiffTab): string {
+  if (t.spec.kind === "compare") return t.label;
+  return t.file ? `Diff: ${fileName(t.file.path)}` : "Diff";
+}
 
 const LAST_REPO = "refrail.lastRepo";
 
@@ -71,6 +94,8 @@ function Splitter({ width, onWidth, invert = false }: { width: number; onWidth: 
 
 export default function App() {
   const [tab, setTab] = useState<Tab>("Log");
+  const [diffTabs, setDiffTabs] = useState<DiffTab[]>([]);
+  const diffTabId = useRef(0);
   const [discovery, setDiscovery] = useState<Discovery | null>(null);
   const [repos, setRepos] = useState<Repo[] | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
@@ -167,7 +192,43 @@ export default function App() {
     setRefs(null);
     setSelection([]);
     setJump(null);
+    // Diffs belong to the repo they were opened in.
+    setDiffTabs([]);
+    setTab("Log");
   };
+
+  const openDiff = useCallback((spec: DiffSpec, file: FileChange | null, label: string) => {
+    const key = JSON.stringify(spec);
+    setDiffTabs((tabs) => {
+      const same = tabs.find((t) => JSON.stringify(t.spec) === key);
+      if (same) {
+        setTab(`diff:${same.id}`);
+        return tabs.map((t) => (t.id === same.id ? { ...t, file: file ?? t.file } : t));
+      }
+      const id = ++diffTabId.current;
+      setTab(`diff:${id}`);
+      return [...tabs, { id, spec, file, label }].slice(-MAX_DIFF_TABS);
+    });
+  }, []);
+
+  const closeDiff = (id: number) => {
+    setDiffTabs((tabs) => tabs.filter((t) => t.id !== id));
+    if (tab === `diff:${id}`) setTab("Log");
+  };
+
+  const setDiffFile = useCallback((id: number, file: FileChange) => {
+    setDiffTabs((tabs) => tabs.map((t) => (t.id === id ? { ...t, file } : t)));
+  }, []);
+
+  const diffActive = tab.startsWith("diff:");
+  const compareBase = COMPARE_BASES.map((b) => refs?.refs.find((r) => r.full === b)).find((r) => r !== undefined) ?? null;
+  const onCompare = useCallback(
+    (head: BranchRef) => {
+      if (!compareBase) return;
+      openDiff({ kind: "compare", base: compareBase.full, head: head.full }, null, `${compareBase.name}...${head.name}`);
+    },
+    [compareBase, openDiff],
+  );
 
   const onJump = useCallback((oid: string, name: string) => {
     setTab("Log");
@@ -177,7 +238,12 @@ export default function App() {
   return (
     <div
       className="app"
-      style={{ gridTemplateColumns: `${railWidth}px 4px ${treeWidth}px 4px 1fr 4px ${detailsWidth}px` }}
+      style={{
+        // A Diff tab takes the details column too: the details describe the log's selection.
+        gridTemplateColumns: diffActive
+          ? `${railWidth}px 4px ${treeWidth}px 4px 1fr`
+          : `${railWidth}px 4px ${treeWidth}px 4px 1fr 4px ${detailsWidth}px`,
+      }}
     >
       <RepoRail repos={repos} error={scanError} selectedId={selectedId} onSelect={open} onRescan={scan} />
       <Splitter width={railWidth} onWidth={setRailWidth} />
@@ -190,6 +256,8 @@ export default function App() {
           filtered={filter.branches}
           onJump={onJump}
           onFilterBranch={(full) => setFilter((f) => ({ ...f, branches: [full] }))}
+          compareBase={compareBase?.name ?? null}
+          onCompare={onCompare}
         />
       ) : (
         <section className="pane branches" />
@@ -202,6 +270,16 @@ export default function App() {
             <button key={t} className={t === tab ? "tab active" : "tab"} onClick={() => setTab(t)}>
               {t}
             </button>
+          ))}
+          {diffTabs.map((t) => (
+            <span key={t.id} className={tab === `diff:${t.id}` ? "tab diff active" : "tab diff"} title={t.label}>
+              <button className="tab-name" onClick={() => setTab(`diff:${t.id}`)}>
+                {diffTabTitle(t)}
+              </button>
+              <button className="tab-close" title="Close" onClick={() => closeDiff(t.id)}>
+                ×
+              </button>
+            </span>
           ))}
         </nav>
         {selected && !selected.error ? (
@@ -223,11 +301,24 @@ export default function App() {
         {tab === "Stats" && (
           <div className="placeholder">Branch board, activity, time totals and hotspots arrive in phase 6.</div>
         )}
+        {selected &&
+          !selected.error &&
+          diffTabs
+            .filter((t) => tab === `diff:${t.id}`)
+            .map((t) => (
+              <div key={t.id} className="tab-body">
+                <DiffView repo={selected} tab={t} onFile={(f) => setDiffFile(t.id, f)} />
+              </div>
+            ))}
       </main>
-      <Splitter width={detailsWidth} onWidth={setDetailsWidth} invert />
+      {!diffActive && <Splitter width={detailsWidth} onWidth={setDetailsWidth} invert />}
 
-      {selected && !selected.error ? (
-        <Details repo={selected} oids={selection} />
+      {diffActive ? null : selected && !selected.error ? (
+        <Details
+          repo={selected}
+          oids={selection}
+          onOpenDiff={(file, label) => openDiff({ kind: "commits", oids: selection }, file, label)}
+        />
       ) : (
         <aside className="pane details" />
       )}

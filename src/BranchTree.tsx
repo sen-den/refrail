@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { RefIcon } from "./log/RefLabels";
 import type { BranchRef, Refs, Repo } from "./types";
 
@@ -14,6 +14,9 @@ type Props = {
   filtered: string[];
   onJump: (oid: string, name: string) => void;
   onFilterBranch: (full: string) => void;
+  /** The branch others are compared with ("origin/dev"), if the repo has one. */
+  compareBase: string | null;
+  onCompare: (head: BranchRef) => void;
 };
 
 type Node = { key: string; name: string; dirs: Map<string, Node>; refs: BranchRef[] };
@@ -59,7 +62,21 @@ function leafName(ref: BranchRef) {
   return ref.name.slice(ref.name.lastIndexOf("/") + 1);
 }
 
-export default function BranchTree({ repo, refs, error, filtered, onJump, onFilterBranch }: Props) {
+export default function BranchTree({ repo, refs, error, filtered, onJump, onFilterBranch, compareBase, onCompare }: Props) {
+  const [menu, setMenu] = useState<{ x: number; y: number; ref: BranchRef } | null>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const escape = (e: KeyboardEvent) => e.key === "Escape" && close();
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", escape);
+    window.addEventListener("blur", close);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", escape);
+      window.removeEventListener("blur", close);
+    };
+  }, [menu]);
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [query, setQuery] = useState("");
   const [favorites, setFavorites] = useState(() => loadFavorites(repo));
@@ -141,12 +158,16 @@ export default function BranchTree({ repo, refs, error, filtered, onJump, onFilt
             ref.name,
             ref.upstream && `tracks ${ref.upstream}`,
             ref.worktree && `checked out in ${ref.worktree}`,
-            "Click: show in the log · Double-click: show only this branch",
+            "Click: show in the log · Double-click: show only this branch · Right-click: more",
           ]
             .filter(Boolean)
             .join("\n")}
           onClick={() => onJump(ref.oid, ref.name)}
           onDoubleClick={() => onFilterBranch(ref.full)}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            setMenu({ x: e.clientX, y: e.clientY, ref });
+          }}
         >
           <RefIcon kind={ref.kind} />
           <span className="bt-name">{leafName(ref)}</span>
@@ -199,6 +220,39 @@ export default function BranchTree({ repo, refs, error, filtered, onJump, onFilt
           ];
         })}
       </ul>
+      {menu && (
+        <div className="context-menu" style={{ left: menu.x, top: menu.y }} onMouseDown={(e) => e.stopPropagation()}>
+          <button
+            className="menu-item"
+            onClick={() => {
+              onJump(menu.ref.oid, menu.ref.name);
+              setMenu(null);
+            }}
+          >
+            Show in the log
+          </button>
+          <button
+            className="menu-item"
+            onClick={() => {
+              onFilterBranch(menu.ref.full);
+              setMenu(null);
+            }}
+          >
+            Show only this branch
+          </button>
+          <button
+            className="menu-item"
+            disabled={!compareBase || compareBase === menu.ref.name}
+            title={compareBase ? `The changes on ${menu.ref.name} since it left ${compareBase} (git diff ${compareBase}...${menu.ref.name})` : "The repo has no origin/dev, origin/main or origin/master"}
+            onClick={() => {
+              onCompare(menu.ref);
+              setMenu(null);
+            }}
+          >
+            Compare with {compareBase ?? "origin/dev"}
+          </button>
+        </div>
+      )}
     </section>
   );
 }

@@ -145,3 +145,28 @@ export type FileChange = {
   oldPath: string | null;
   status: "A" | "M" | "D" | "R" | "C" | "T";
 };
+
+/** What a Diff tab compares (diff::DiffSpec). Commits are newest first. */
+export type DiffSpec = { kind: "commits"; oids: string[] } | { kind: "compare"; base: string; head: string };
+
+export type DiffLine = {
+  /** " " context, "+" added, "-" removed, "\\" no newline at end of file. */
+  kind: " " | "+" | "-" | "\\";
+  old: number | null;
+  new: number | null;
+  text: string;
+};
+
+export type Hunk = { header: string; lines: DiffLine[] };
+
+export type Patch = {
+  oldPath: string | null;
+  newPath: string | null;
+  notes: string[];
+  binary: boolean;
+  hunks: Hunk[];
+};
+
+export type DiffSection = { oid: string | null; subject: string | null; patches: Patch[] };
+
+export type FileDiff = { sections: DiffSection[]; combined: boolean; truncated: boolean };
