@@ -133,34 +133,40 @@ pub fn changed_files(repo: &Path, oids: &[String]) -> Result<Vec<FileChange>, Gi
 fn parse_name_status(text: &str) -> Vec<(String, Vec<FileChange>)> {
     let mut commits = Vec::new();
     for record in text.split('\x01').filter(|r| !r.is_empty()) {
-        let mut tokens = record.split('\0');
-        let Some(oid) = tokens.next() else { continue };
-        let mut changes = Vec::new();
-        while let Some(status) = tokens.next() {
-            let status = status.trim_start_matches('\n');
-            let Some(kind) = status.chars().next() else {
-                continue;
-            };
-            let Some(first) = tokens.next() else { break };
-            let change = if matches!(kind, 'R' | 'C') {
-                let Some(second) = tokens.next() else { break };
-                FileChange {
-                    path: second.to_string(),
-                    old_path: Some(first.to_string()),
-                    status: kind,
-                }
-            } else {
-                FileChange {
-                    path: first.to_string(),
-                    old_path: None,
-                    status: kind,
-                }
-            };
-            changes.push(change);
-        }
-        commits.push((oid.trim().to_string(), changes));
+        let (oid, rest) = record.split_once('\0').unwrap_or((record, ""));
+        commits.push((oid.trim().to_string(), parse_name_status_tokens(rest)));
     }
     commits
+}
+
+/// `<status>\0<path>\0` tokens (`R100\0<old>\0<new>\0` for renames and copies), as
+/// `--name-status -z` prints them.
+pub(crate) fn parse_name_status_tokens(text: &str) -> Vec<FileChange> {
+    let mut tokens = text.split('\0');
+    let mut changes = Vec::new();
+    while let Some(status) = tokens.next() {
+        let status = status.trim_start_matches('\n');
+        let Some(kind) = status.chars().next() else {
+            continue;
+        };
+        let Some(first) = tokens.next() else { break };
+        let change = if matches!(kind, 'R' | 'C') {
+            let Some(second) = tokens.next() else { break };
+            FileChange {
+                path: second.to_string(),
+                old_path: Some(first.to_string()),
+                status: kind,
+            }
+        } else {
+            FileChange {
+                path: first.to_string(),
+                old_path: None,
+                status: kind,
+            }
+        };
+        changes.push(change);
+    }
+    changes
 }
 
 /// Folds per-commit changes (oldest first) into the net change per path.

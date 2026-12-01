@@ -1,0 +1,622 @@
+//! Unified diffs for the Diff tabs. Read only: `git show`, `git log --no-walk`, `git diff`,
+//! `git hash-object` without `-w`.
+//!
+//! Three kinds, as PLAN.md asks:
+//! - one commit: the commit against its first parent (a root commit against nothing);
+//! - several commits: when they form one first-parent chain, a single diff from the oldest one's
+//!   parent to the newest (`git diff A^ B`); otherwise each commit's own changes to the file, oldest
+//!   first, one section per commit;
+//! - a branch against a base from their merge-base (`git diff base...branch`).
+//!
+//! External diff tools and textconv filters are switched off: a background diff must never start
+//! another program.
+
+use serde::{Deserialize, Serialize};
+
+use crate::commit::{self, FileChange};
+use crate::git::{GitError, git};
+use crate::refs::check_oid;
+use std::path::Path;
+
+/// Lines of patch text shown at most per file; the rest is cut and marked.
+pub const MAX_LINES: usize = 50_000;
+
+/// What a Diff tab compares.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum DiffSpec {
+    /// Commits as the log lists them, newest first.
+    Commits { oids: Vec<String> },
+    /// `base...head`: the head's changes since it left the base.
+    Compare { base: String, head: String },
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileDiff {
+    pub sections: Vec<Section>,
+    /// The selection is one first-parent chain diffed as a whole (or a single commit).
+    pub combined: bool,
+    /// More than [`MAX_LINES`] lines; the rest was left out.
+    pub truncated: bool,
+}
+
+/// One diff: the whole change, or one commit's part of a non-contiguous selection.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Section {
+    /// The commit this section belongs to, for a non-contiguous selection.
+    pub oid: Option<String>,
+    pub subject: Option<String>,
+    pub patches: Vec<Patch>,
+}
+
+/// One file's part of a patch. A rename git did not detect shows as two patches.
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Patch {
+    pub old_path: Option<String>,
+    pub new_path: Option<String>,
+    /// Lines between `diff --git` and the first hunk that say what happened: `new file mode
+    /// 100644`, `rename from x`, `similarity index 92%`.
+    pub notes: Vec<String>,
+    pub binary: bool,
+    pub hunks: Vec<Hunk>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Hunk {
+    /// The `@@ -a,b +c,d @@ context` line.
+    pub header: String,
+    pub lines: Vec<DiffLine>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffLine {
+    /// `' '` context, `'+'` added, `'-'` removed, `'\\'` "No newline at end of file".
+    pub kind: char,
+    pub old: Option<u32>,
+    pub new: Option<u32>,
+    pub text: String,
+}
+
+/// Options every diff here runs with.
+const DIFF_OPTIONS: [&str; 4] = ["--no-color", "--no-ext-diff", "--no-textconv", "-M"];
+
+fn check_ref(name: &str) -> Result<(), GitError> {
+    let is_oid = (4..=64).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_hexdigit());
+    let is_ref = name.starts_with("refs/")
+        && !name.contains("..")
+        && !name.bytes().any(|b| b.is_ascii_control() || b == b' ');
+    if is_oid || is_ref {
+        Ok(())
+    } else {
+        Err(GitError::Output {
+            command: "refrail".into(),
+            message: format!("not a ref or commit id: {name:?}"),
+        })
+    }
+}
+
+fn check_spec(spec: &DiffSpec) -> Result<(), GitError> {
+    match spec {
+        DiffSpec::Commits { oids } => {
+            if oids.is_empty() || oids.len() > commit::MAX_COMMITS {
+                return Err(GitError::Output {
+                    command: "refrail".into(),
+                    message: format!("diff 1 to {} commits", commit::MAX_COMMITS),
+                });
+            }
+            oids.iter().try_for_each(|o| check_oid(o))
+        }
+        DiffSpec::Compare { base, head } => {
+            check_ref(base)?;
+            check_ref(head)
+        }
+    }
+}
+
+/// The files a spec changes.
+pub fn files(repo: &Path, spec: &DiffSpec) -> Result<Vec<FileChange>, GitError> {
+    check_spec(spec)?;
+    match spec {
+        DiffSpec::Commits { oids } => commit::changed_files(repo, oids),
+        DiffSpec::Compare { base, head } => {
+            let range = format!("{base}...{head}");
+            let out = git([
+                "-c",
+                "core.quotePath=false",
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "-M",
+                "-z",
+                "--name-status",
+                "--end-of-options",
+                &range,
+            ])
+            .cwd(repo)
+            .run()?;
+            let mut files = commit::parse_name_status_tokens(&String::from_utf8_lossy(&out));
+            files.sort_by(|a, b| a.path.cmp(&b.path));
+            Ok(files)
+        }
+    }
+}
+
+/// The diff of one file (and its old name, for a rename) under a spec.
+pub fn file_diff(
+    repo: &Path,
+    spec: &DiffSpec,
+    path: &str,
+    old_path: Option<&str>,
+) -> Result<FileDiff, GitError> {
+    check_spec(spec)?;
+    let mut paths = vec![path.to_string()];
+    paths.extend(old_path.filter(|p| *p != path).map(String::from));
+    match spec {
+        DiffSpec::Compare { base, head } => {
+            let range = format!("{base}...{head}");
+            let text = diff_text(repo, &["diff"], &[range.as_str()], &paths)?;
+            Ok(whole(parse_patches(&text)))
+        }
+        DiffSpec::Commits { oids } if oids.len() == 1 => {
+            let text = diff_text(
+                repo,
+                &["show", "--format=", "--diff-merges=first-parent"],
+                &[oids[0].as_str()],
+                &paths,
+            )?;
+            Ok(whole(parse_patches(&text)))
+        }
+        DiffSpec::Commits { oids } => {
+            let details = commit::details(repo, oids)?;
+            // Newest first: each commit's first parent must be the next one.
+            let chain = details.len() == oids.len()
+                && details
+                    .windows(2)
+                    .all(|w| w[0].parents.first() == Some(&w[1].oid));
+            if chain {
+                let oldest = details.last().expect("at least two commits");
+                let base = match oldest.parents.first() {
+                    Some(parent) => parent.clone(),
+                    None => empty_tree(repo)?,
+                };
+                let text = diff_text(
+                    repo,
+                    &["diff"],
+                    &[base.as_str(), details[0].oid.as_str()],
+                    &paths,
+                )?;
+                return Ok(whole(parse_patches(&text)));
+            }
+            // Oldest first; --no-walk with a path keeps only the commits that touch it.
+            let mut revs: Vec<&str> = details.iter().rev().map(|d| d.oid.as_str()).collect();
+            revs.dedup();
+            let text = diff_text(
+                repo,
+                &[
+                    "-c",
+                    "log.showSignature=false",
+                    "log",
+                    "--no-walk=unsorted",
+                    "--format=%x01%H%x00%s",
+                    "--diff-merges=first-parent",
+                    "-p",
+                ],
+                &revs,
+                &paths,
+            )?;
+            Ok(per_commit(&text))
+        }
+    }
+}
+
+fn whole((patches, truncated): (Vec<Patch>, bool)) -> FileDiff {
+    FileDiff {
+        sections: vec![Section {
+            oid: None,
+            subject: None,
+            patches,
+        }],
+        combined: true,
+        truncated,
+    }
+}
+
+/// Runs a diff-printing command with the shared options, revisions after
+/// `--end-of-options`, and paths after `--`.
+fn diff_text(
+    repo: &Path,
+    command: &[&str],
+    revs: &[&str],
+    paths: &[String],
+) -> Result<String, GitError> {
+    let mut args: Vec<&str> = command.to_vec();
+    args.extend(DIFF_OPTIONS);
+    args.push("--end-of-options");
+    args.extend(revs);
+    args.push("--");
+    args.extend(paths.iter().map(String::as_str));
+    let out = git(args).cwd(repo).timeout(crate::git::SLOW).run()?;
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// The empty tree's id in this repo's hash (SHA-1 or SHA-256), to diff a root commit against.
+fn empty_tree(repo: &Path) -> Result<String, GitError> {
+    // Without -w nothing is written; stdin is closed, so git hashes an empty input.
+    Ok(git(["hash-object", "-t", "tree", "--stdin"])
+        .cwd(repo)
+        .text()?
+        .trim()
+        .to_string())
+}
+
+/// Splits `git log --format=%x01%H%x00%s -p` output into one section per commit.
+fn per_commit(text: &str) -> FileDiff {
+    let mut sections = Vec::new();
+    let mut truncated = false;
+    for record in text.split('\x01').filter(|r| !r.trim().is_empty()) {
+        let (head, patch) = record.split_once('\n').unwrap_or((record, ""));
+        let (oid, subject) = head.split_once('\0').unwrap_or((head, ""));
+        let (patches, cut) = parse_patches(patch);
+        truncated |= cut;
+        sections.push(Section {
+            oid: Some(oid.trim().to_string()),
+            subject: Some(subject.to_string()),
+            patches,
+        });
+    }
+    FileDiff {
+        sections,
+        combined: false,
+        truncated,
+    }
+}
+
+/// Parses unified diff text into patches. Hunk bodies are read by their line counts, so a
+/// removed line that starts with `--` is never taken for a header.
+pub fn parse_patches(text: &str) -> (Vec<Patch>, bool) {
+    let mut patches: Vec<Patch> = Vec::new();
+    let mut lines = text
+        .lines()
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .peekable();
+    let mut total = 0usize;
+    let mut truncated = false;
+    while let Some(line) = lines.next() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            let (a, b) = split_git_paths(rest);
+            patches.push(Patch {
+                old_path: a,
+                new_path: b,
+                ..Default::default()
+            });
+            continue;
+        }
+        let Some(patch) = patches.last_mut() else {
+            continue;
+        };
+        if let Some(header) = line.strip_prefix("@@") {
+            let Some((old_start, old_len, new_start, new_len)) = parse_hunk_header(header) else {
+                continue;
+            };
+            let mut hunk = Hunk {
+                header: line.to_string(),
+                lines: Vec::new(),
+            };
+            let (mut old, mut new) = (old_start, new_start);
+            let (mut old_left, mut new_left) = (old_len, new_len);
+            while old_left > 0 || new_left > 0 || lines.peek().is_some_and(|l| l.starts_with('\\'))
+            {
+                let Some(body) = lines.next() else { break };
+                let kind = body.chars().next().unwrap_or(' ');
+                let text = body.get(1..).unwrap_or("").to_string();
+                let (o, n) = match kind {
+                    '+' => {
+                        new_left = new_left.saturating_sub(1);
+                        new += 1;
+                        (None, Some(new - 1))
+                    }
+                    '-' => {
+                        old_left = old_left.saturating_sub(1);
+                        old += 1;
+                        (Some(old - 1), None)
+                    }
+                    '\\' => (None, None),
+                    _ => {
+                        old_left = old_left.saturating_sub(1);
+                        new_left = new_left.saturating_sub(1);
+                        old += 1;
+                        new += 1;
+                        (Some(old - 1), Some(new - 1))
+                    }
+                };
+                total += 1;
+                if total > MAX_LINES {
+                    truncated = true;
+                    continue;
+                }
+                hunk.lines.push(DiffLine {
+                    kind: if matches!(kind, '+' | '-' | '\\') {
+                        kind
+                    } else {
+                        ' '
+                    },
+                    old: o,
+                    new: n,
+                    text,
+                });
+            }
+            patch.hunks.push(hunk);
+        } else if line.starts_with("Binary files ") || line == "GIT binary patch" {
+            patch.binary = true;
+        } else if let Some(path) = line.strip_prefix("--- ") {
+            if path == "/dev/null" {
+                patch.old_path = None;
+            } else if let Some(p) = header_path(path, "a/") {
+                patch.old_path = Some(p);
+            }
+        } else if let Some(path) = line.strip_prefix("+++ ") {
+            if path == "/dev/null" {
+                patch.new_path = None;
+            } else if let Some(p) = header_path(path, "b/") {
+                patch.new_path = Some(p);
+            }
+        } else if patch.hunks.is_empty() && !line.starts_with("index ") && !line.is_empty() {
+            patch.notes.push(line.to_string());
+        }
+    }
+    // A new or deleted file names only one side.
+    for patch in &mut patches {
+        if patch.notes.iter().any(|n| n.starts_with("new file")) {
+            patch.old_path = None;
+        }
+        if patch.notes.iter().any(|n| n.starts_with("deleted file")) {
+            patch.new_path = None;
+        }
+    }
+    (patches, truncated)
+}
+
+/// `-a,b +c,d @@ ...` into (a, b, c, d); a missing length is 1.
+fn parse_hunk_header(header: &str) -> Option<(u32, u32, u32, u32)> {
+    let mut parts = header.split_whitespace();
+    let old = parts.next()?.strip_prefix('-')?;
+    let new = parts.next()?.strip_prefix('+')?;
+    let range = |r: &str| -> Option<(u32, u32)> {
+        match r.split_once(',') {
+            Some((start, len)) => Some((start.parse().ok()?, len.parse().ok()?)),
+            None => Some((r.parse().ok()?, 1)),
+        }
+    };
+    let (a, b) = range(old)?;
+    let (c, d) = range(new)?;
+    Some((a, b, c, d))
+}
+
+/// `a/x b/y` from a `diff --git` line, when the paths are plain (unquoted, no ` b/` inside).
+fn split_git_paths(rest: &str) -> (Option<String>, Option<String>) {
+    match rest.split_once(" b/") {
+        Some((a, b)) if a.starts_with("a/") && !rest.starts_with('"') => {
+            (Some(a[2..].to_string()), Some(b.to_string()))
+        }
+        _ => (None, None),
+    }
+}
+
+/// A `---`/`+++` path without its prefix (or None for /dev/null and quoted paths).
+fn header_path(path: &str, prefix: &str) -> Option<String> {
+    let path = path.trim_end_matches('\t');
+    path.strip_prefix(prefix).map(String::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::{Sandbox, git_ok};
+
+    fn kinds(diff: &FileDiff) -> Vec<String> {
+        diff.sections
+            .iter()
+            .flat_map(|s| &s.patches)
+            .flat_map(|p| &p.hunks)
+            .flat_map(|h| &h.lines)
+            .map(|l| format!("{}{}", l.kind, l.text))
+            .collect()
+    }
+
+    #[test]
+    fn parses_hunks_with_line_numbers_and_tricky_lines() {
+        let text = "diff --git a/f.txt b/g.txt\nsimilarity index 57%\nrename from f.txt\nrename to g.txt\nindex de98044..f8f7a32 100644\n--- a/f.txt\n+++ b/g.txt\n@@ -1,3 +1,4 @@ fn main\n a\n---b\n+B\r\n c\n+d\n\\ No newline at end of file\ndiff --git a/b.bin b/b.bin\nindex 1..2 100644\nBinary files a/b.bin and b/b.bin differ\n";
+        let (patches, truncated) = parse_patches(text);
+        assert!(!truncated);
+        assert_eq!(patches.len(), 2);
+        let p = &patches[0];
+        assert_eq!(p.old_path.as_deref(), Some("f.txt"));
+        assert_eq!(p.new_path.as_deref(), Some("g.txt"));
+        assert_eq!(
+            p.notes,
+            [
+                "similarity index 57%",
+                "rename from f.txt",
+                "rename to g.txt"
+            ]
+        );
+        let h = &p.hunks[0];
+        assert_eq!(h.header, "@@ -1,3 +1,4 @@ fn main");
+        let lines: Vec<(char, Option<u32>, Option<u32>, &str)> = h
+            .lines
+            .iter()
+            .map(|l| (l.kind, l.old, l.new, l.text.as_str()))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                (' ', Some(1), Some(1), "a"),
+                ('-', Some(2), None, "--b"),
+                ('+', None, Some(2), "B"),
+                (' ', Some(3), Some(3), "c"),
+                ('+', None, Some(4), "d"),
+                ('\\', None, None, " No newline at end of file"),
+            ]
+        );
+        assert!(patches[1].binary);
+        assert!(patches[1].hunks.is_empty());
+    }
+
+    #[test]
+    fn reads_new_and_deleted_files_and_one_line_hunks() {
+        let text = "diff --git a/n.txt b/n.txt\nnew file mode 100644\nindex 0000000..1\n--- /dev/null\n+++ b/n.txt\n@@ -0,0 +1 @@\n+only\ndiff --git a/o.txt b/o.txt\ndeleted file mode 100644\n--- a/o.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n";
+        let (patches, _) = parse_patches(text);
+        assert_eq!(patches[0].old_path, None);
+        assert_eq!(patches[0].new_path.as_deref(), Some("n.txt"));
+        assert_eq!(patches[0].hunks[0].lines[0].new, Some(1));
+        assert_eq!(patches[1].new_path, None);
+        assert_eq!(patches[1].hunks[0].lines[0].old, Some(1));
+    }
+
+    /// main: init - c1 (f: 1→2) - c2 (other file) - c3 (f: 2→3)
+    fn history(sb: &Sandbox) -> (std::path::PathBuf, Vec<String>) {
+        let repo = sb.repo("repo");
+        let root = git_ok(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        std::fs::write(repo.join("f.txt"), "one\n").unwrap();
+        git_ok(&repo, &["add", "f.txt"]);
+        sb.git_timed(&repo, &["commit", "-q", "-m", "add f"]);
+        let c0 = git_ok(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        let c1 = {
+            std::fs::write(repo.join("f.txt"), "two\n").unwrap();
+            git_ok(&repo, &["add", "f.txt"]);
+            sb.git_timed(&repo, &["commit", "-q", "-m", "f two"]);
+            git_ok(&repo, &["rev-parse", "HEAD"]).trim().to_string()
+        };
+        let c2 = sb.commit(&repo, "other.txt", "other");
+        let c3 = {
+            std::fs::write(repo.join("f.txt"), "three\n").unwrap();
+            git_ok(&repo, &["add", "f.txt"]);
+            sb.git_timed(&repo, &["commit", "-q", "-m", "f three"]);
+            git_ok(&repo, &["rev-parse", "HEAD"]).trim().to_string()
+        };
+        (repo, vec![root, c0, c1, c2, c3])
+    }
+
+    #[test]
+    fn diffs_one_commit_and_a_root_commit() {
+        let sb = Sandbox::new();
+        let (repo, c) = history(&sb);
+        let one = |oid: &str, path: &str| {
+            file_diff(
+                &repo,
+                &DiffSpec::Commits {
+                    oids: vec![oid.to_string()],
+                },
+                path,
+                None,
+            )
+            .unwrap()
+        };
+        assert_eq!(kinds(&one(&c[2], "f.txt")), ["-one", "+two"]);
+        assert_eq!(kinds(&one(&c[0], "README.md")), ["+initial"], "root commit");
+        let added = one(&c[1], "f.txt");
+        assert_eq!(added.sections[0].patches[0].old_path, None);
+    }
+
+    #[test]
+    fn combines_a_chain_and_splits_a_selection_with_gaps() {
+        let sb = Sandbox::new();
+        let (repo, c) = history(&sb);
+        let commits = |oids: &[&String]| DiffSpec::Commits {
+            oids: oids.iter().map(|o| o.to_string()).collect(),
+        };
+        // c3, c2, c1 form a chain: one diff from c1's parent to c3.
+        let chain = file_diff(&repo, &commits(&[&c[4], &c[3], &c[2]]), "f.txt", None).unwrap();
+        assert!(chain.combined);
+        assert_eq!(kinds(&chain), ["-one", "+three"]);
+        // The chain starting at the root diffs against the empty tree.
+        let from_root = file_diff(&repo, &commits(&[&c[1], &c[0]]), "f.txt", None).unwrap();
+        assert_eq!(kinds(&from_root), ["+one"]);
+        // c3 and c1 without c2: each commit's own change, oldest first.
+        let gaps = file_diff(&repo, &commits(&[&c[4], &c[2]]), "f.txt", None).unwrap();
+        assert!(!gaps.combined);
+        let per: Vec<(Option<String>, Option<String>)> = gaps
+            .sections
+            .iter()
+            .map(|s| (s.oid.clone(), s.subject.clone()))
+            .collect();
+        assert_eq!(
+            per,
+            [
+                (Some(c[2].clone()), Some("f two".into())),
+                (Some(c[4].clone()), Some("f three".into()))
+            ]
+        );
+        assert_eq!(kinds(&gaps), ["-one", "+two", "-two", "+three"]);
+        // A commit of the selection that misses the file has no section.
+        let with_other = file_diff(&repo, &commits(&[&c[4], &c[3], &c[1]]), "f.txt", None).unwrap();
+        assert_eq!(with_other.sections.len(), 2);
+    }
+
+    #[test]
+    fn compares_a_branch_from_its_merge_base() {
+        let sb = Sandbox::new();
+        let repo = sb.repo("repo");
+        std::fs::write(repo.join("shared.txt"), "base\n").unwrap();
+        git_ok(&repo, &["add", "shared.txt"]);
+        sb.git_timed(&repo, &["commit", "-q", "-m", "base"]);
+        git_ok(&repo, &["switch", "-q", "-c", "feature"]);
+        sb.commit(&repo, "feature.txt", "feature work");
+        git_ok(&repo, &["mv", "shared.txt", "moved.txt"]);
+        sb.git_timed(&repo, &["commit", "-q", "-m", "move"]);
+        git_ok(&repo, &["switch", "-q", "main"]);
+        sb.commit(&repo, "main-only.txt", "main moved on");
+
+        let spec = DiffSpec::Compare {
+            base: "refs/heads/main".into(),
+            head: "refs/heads/feature".into(),
+        };
+        let listed: Vec<(String, char, Option<String>)> = files(&repo, &spec)
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.path, f.status, f.old_path))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("feature.txt".into(), 'A', None),
+                ("moved.txt".into(), 'R', Some("shared.txt".into()))
+            ],
+            "main's own commit after the fork is not part of the comparison"
+        );
+        let diff = file_diff(&repo, &spec, "feature.txt", None).unwrap();
+        assert_eq!(kinds(&diff), ["+feature work"]);
+        let moved = file_diff(&repo, &spec, "moved.txt", Some("shared.txt")).unwrap();
+        let patch = &moved.sections[0].patches[0];
+        assert_eq!(patch.old_path.as_deref(), Some("shared.txt"));
+        assert_eq!(patch.new_path.as_deref(), Some("moved.txt"));
+        assert!(patch.notes.iter().any(|n| n == "rename from shared.txt"));
+    }
+
+    #[test]
+    fn refuses_options_in_place_of_revisions() {
+        let sb = Sandbox::new();
+        let repo = sb.repo("repo");
+        let bad = DiffSpec::Compare {
+            base: "--output=x".into(),
+            head: "refs/heads/main".into(),
+        };
+        assert!(files(&repo, &bad).is_err());
+        assert!(
+            file_diff(
+                &repo,
+                &DiffSpec::Commits {
+                    oids: vec!["HEAD".into()]
+                },
+                "README.md",
+                None
+            )
+            .is_err()
+        );
+    }
+}

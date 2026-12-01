@@ -1,4 +1,5 @@
 pub mod commit;
+pub mod diff;
 pub mod discovery;
 pub mod git;
 pub mod graph;
@@ -17,6 +18,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::commit::{CommitDetails, FileChange};
+use crate::diff::{DiffSpec, FileDiff};
 use crate::discovery::Repo;
 use crate::graph::{Author, Graph, GraphSummary, LogFilter, Row};
 use crate::refs::{Identity, Refs};
@@ -309,6 +311,27 @@ async fn commit_branches(path: String, oid: String) -> Result<Vec<String>, Strin
     blocking(move || refs::containing(Path::new(&path), &oid).map_err(|e| e.to_string())).await
 }
 
+/// Files a diff tab lists: the selection's changes, or a branch's since it left its base.
+#[tauri::command]
+async fn diff_files(path: String, spec: DiffSpec) -> Result<Vec<FileChange>, String> {
+    blocking(move || diff::files(Path::new(&path), &spec).map_err(|e| e.to_string())).await
+}
+
+/// One file's unified diff under a spec (with its old name when it was renamed).
+#[tauri::command]
+async fn diff_file(
+    path: String,
+    spec: DiffSpec,
+    file: String,
+    old_path: Option<String>,
+) -> Result<FileDiff, String> {
+    blocking(move || {
+        diff::file_diff(Path::new(&path), &spec, &file, old_path.as_deref())
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -337,7 +360,9 @@ pub fn run() {
             repo_identity,
             commit_details,
             commit_files,
-            commit_branches
+            commit_branches,
+            diff_files,
+            diff_file
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
