@@ -1,20 +1,23 @@
 //! The only place refrail spawns git.
 //!
 //! Every call runs:
-//! - without prompts (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, stdin closed), because
-//!   background work must never pop a credential dialog;
+//! - without prompts (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, stdin empty or fed
+//!   fixed bytes and closed), because background work must never pop a credential dialog;
 //! - without a console window on Windows;
 //! - without optional locks (`GIT_OPTIONAL_LOCKS=0`), so a `git status` here never takes
 //!   `index.lock` from under an agent working in the same checkout;
+//! - without askpass programs (git's or ssh's), which would open a credential dialog;
 //! - with a timeout, after which the process tree is killed;
-//! - through one limiter that lets at most [`MAX_PARALLEL`] git processes run at once.
+//! - through a limiter: at most [`MAX_PARALLEL`] local git processes at once, and a separate
+//!   [`MAX_FETCHES`] for commands that talk to a remote ([`Git::network`]), so a slow remote
+//!   never holds up the log.
 //!
 //! Callers must keep to the refs-only invariant in CLAUDE.md: nothing here may write a
 //! working tree.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,8 +28,11 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-/// Most git processes refrail runs at the same time, across the whole app.
+/// Most local git processes refrail runs at the same time, across the whole app.
 pub const MAX_PARALLEL: usize = 4;
+
+/// Most git processes talking to a remote (fetches) at once, on top of the local ones.
+pub const MAX_FETCHES: usize = 4;
 
 /// Timeout for commands that answer from refs or the index: rev-parse, worktree list, status.
 pub const QUICK: Duration = Duration::from_secs(30);
@@ -34,11 +40,17 @@ pub const QUICK: Duration = Duration::from_secs(30);
 /// Timeout for commands that walk a whole history, such as the graph's `git log --all`.
 pub const SLOW: Duration = Duration::from_secs(180);
 
+/// Timeout for commands that talk to a remote, such as `git fetch`.
+pub const NETWORK: Duration = Duration::from_secs(120);
+
 /// Oldest git that has `git replay`, which the rebase operations rely on.
 const REPLAY_MIN: (u32, u32) = (2, 44);
 
-/// The app-wide limiter every git process goes through.
+/// The app-wide limiter every local git process goes through.
 static LIMITER: Limiter = Limiter::new(MAX_PARALLEL);
+
+/// The limiter of the commands that talk to a remote.
+static NETWORK_LIMITER: Limiter = Limiter::new(MAX_FETCHES);
 
 // ---------------------------------------------------------------------------------------------
 // Errors
@@ -139,9 +151,14 @@ impl Drop for Permit<'_> {
     }
 }
 
-/// How many git processes refrail is running right now.
+/// How many local git processes refrail is running right now.
 pub fn running() -> usize {
     LIMITER.running()
+}
+
+/// How many git processes talking to a remote refrail is running right now.
+pub fn running_network() -> usize {
+    NETWORK_LIMITER.running()
 }
 
 /// Runs `f` over `items` on up to [`MAX_PARALLEL`] threads and returns the results in input
@@ -188,6 +205,10 @@ pub struct Git {
     args: Vec<OsString>,
     envs: Vec<(OsString, OsString)>,
     timeout: Duration,
+    /// Bytes written to git's stdin before it is closed; without them stdin is empty.
+    input: Option<Vec<u8>>,
+    /// Runs under the network limiter instead of the local one.
+    network: bool,
 }
 
 /// Starts building `git <args>` with the [`QUICK`] timeout.
@@ -204,6 +225,8 @@ where
             .collect(),
         envs: Vec::new(),
         timeout: QUICK,
+        input: None,
+        network: false,
     }
 }
 
@@ -216,6 +239,29 @@ impl Git {
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
+    }
+
+    /// Feeds `bytes` to git's stdin and closes it (`rev-list --stdin`, later `update-ref
+    /// --stdin`). Nothing a person types ever reaches git.
+    pub fn input(mut self, bytes: impl Into<Vec<u8>>) -> Self {
+        self.input = Some(bytes.into());
+        self
+    }
+
+    /// Marks a command that talks to a remote: it runs under its own limiter of
+    /// [`MAX_FETCHES`] with the [`NETWORK`] timeout, apart from the local commands.
+    pub fn network(mut self) -> Self {
+        self.network = true;
+        self.timeout = NETWORK;
+        self
+    }
+
+    fn limiter(&self) -> &'static Limiter {
+        if self.network {
+            &NETWORK_LIMITER
+        } else {
+            &LIMITER
+        }
     }
 
     /// Adds an environment variable for this call (on top of the no-prompt set, which cannot
@@ -256,8 +302,15 @@ impl Git {
         cmd.env("GIT_TERMINAL_PROMPT", "0")
             .env("GCM_INTERACTIVE", "never")
             .env("GIT_OPTIONAL_LOCKS", "0")
+            .env_remove("GIT_ASKPASS")
+            .env_remove("SSH_ASKPASS")
+            .env("SSH_ASKPASS_REQUIRE", "never")
             .env("LC_ALL", "C")
-            .stdin(Stdio::null())
+            .stdin(if self.input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         #[cfg(windows)]
@@ -283,9 +336,16 @@ impl Git {
 
     /// Runs to completion and returns the raw output whatever the exit status.
     pub fn output(self) -> Result<Output, GitError> {
-        let _permit = LIMITER.acquire();
+        let _permit = self.limiter().acquire();
         let mut child = self.spawn()?;
         let deadline = Instant::now() + self.timeout;
+        if let (Some(input), Some(mut stdin)) = (self.input.clone(), child.stdin.take()) {
+            // On its own thread: git may read stdin only after filling stdout. A git that exits
+            // early closes the pipe, which ends the write with an error to ignore.
+            thread::spawn(move || {
+                let _ = stdin.write_all(&input);
+            });
+        }
 
         // Both pipes are drained on their own threads so a chatty stderr cannot block stdout.
         let (done_tx, done_rx) = mpsc::channel();
@@ -355,7 +415,8 @@ impl Git {
     /// Starts git and hands back its stdout to read while it runs. The timeout covers the
     /// whole run; dropping the stream before [`GitStream::finish`] stops git.
     pub fn stream(self) -> Result<GitStream, GitError> {
-        let permit = LIMITER.acquire();
+        debug_assert!(self.input.is_none(), "stream() does not feed stdin");
+        let permit = self.limiter().acquire();
         let mut child = self.spawn()?;
         let stdout = child.stdout.take().expect("stdout is piped");
         let (stderr_done, _) = mpsc::channel();
@@ -648,11 +709,56 @@ mod tests {
         let env = git(["-c", "alias.env=!env", "env"])
             .env("GIT_TERMINAL_PROMPT", "1")
             .env("GIT_OPTIONAL_LOCKS", "1")
+            .env("GIT_ASKPASS", "dialog")
+            .env("SSH_ASKPASS", "dialog")
+            .network()
             .text()
             .unwrap();
         assert!(env.lines().any(|l| l == "GIT_TERMINAL_PROMPT=0"), "{env}");
         assert!(env.lines().any(|l| l == "GCM_INTERACTIVE=never"), "{env}");
         assert!(env.lines().any(|l| l == "GIT_OPTIONAL_LOCKS=0"), "{env}");
+        assert!(
+            env.lines().any(|l| l == "SSH_ASKPASS_REQUIRE=never"),
+            "{env}"
+        );
+        assert!(!env.contains("ASKPASS=dialog"), "{env}");
+    }
+
+    #[test]
+    fn feeds_stdin_and_closes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        git(["init", "-q"]).cwd(dir.path()).run().unwrap();
+        let oid = git(["hash-object", "-w", "--stdin"])
+            .cwd(dir.path())
+            .input("hello\n")
+            .text()
+            .unwrap();
+        // The blob of "hello\n", as every git computes it.
+        assert_eq!(oid.trim(), "ce013625030ba8dba906f756967f9e9ca394464a");
+    }
+
+    #[test]
+    fn network_commands_have_their_own_limit() {
+        // Four fetch-like commands hold the network pool; local git still runs meanwhile.
+        thread::scope(|s| {
+            for _ in 0..MAX_FETCHES {
+                s.spawn(|| {
+                    git(["-c", "alias.nap=!sleep 3", "nap"])
+                        .network()
+                        .output()
+                        .unwrap()
+                });
+            }
+            thread::sleep(Duration::from_millis(300));
+            assert_eq!(running_network(), MAX_FETCHES);
+            let started = Instant::now();
+            git(["--version"]).text().unwrap();
+            assert!(
+                started.elapsed() < Duration::from_secs(2),
+                "local git waited for the network pool: {:?}",
+                started.elapsed()
+            );
+        });
     }
 
     #[test]

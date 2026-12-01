@@ -26,13 +26,23 @@ const FIXTURE_CONFIG: [&str; 18] = [
 
 /// Runs git in `dir` with the fixture config and panics with git's stderr if it fails.
 pub fn git_ok(dir: &Path, args: &[&str]) -> String {
-    git_at(dir, args, None)
+    git_at(dir, args, None, None)
 }
 
-fn git_at(dir: &Path, args: &[&str], time: Option<i64>) -> String {
+/// Someone other than the fixture identity, for tests about who pushed what.
+pub type Person<'a> = (&'a str, &'a str);
+
+fn git_at(dir: &Path, args: &[&str], time: Option<i64>, who: Option<Person>) -> String {
     let mut all: Vec<&str> = FIXTURE_CONFIG.to_vec();
     all.extend_from_slice(args);
     let mut cmd = git(all).cwd(dir);
+    if let Some((name, email)) = who {
+        cmd = cmd
+            .env("GIT_AUTHOR_NAME", name)
+            .env("GIT_AUTHOR_EMAIL", email)
+            .env("GIT_COMMITTER_NAME", name)
+            .env("GIT_COMMITTER_EMAIL", email);
+    }
     if let Some(t) = time {
         let date = format!("{t} +0000");
         cmd = cmd
@@ -86,9 +96,20 @@ impl Sandbox {
 
     /// Writes `file` and commits it with `message`, one second after the previous commit.
     pub fn commit(&self, repo: &Path, file: &str, message: &str) -> String {
+        self.commit_inner(repo, file, message, None)
+    }
+
+    /// Like [`Sandbox::commit`], authored and committed by `who` (name, email).
+    pub fn commit_by(&self, repo: &Path, file: &str, message: &str, who: Person) -> String {
+        self.commit_inner(repo, file, message, Some(who))
+    }
+
+    fn commit_inner(&self, repo: &Path, file: &str, message: &str, who: Option<Person>) -> String {
         fs::write(repo.join(file), format!("{message}\n")).unwrap();
         git_ok(repo, &["add", file]);
-        self.git_timed(repo, &["commit", "-q", "-m", message]);
+        let t = self.clock.get() + 1;
+        self.clock.set(t);
+        git_at(repo, &["commit", "-q", "-m", message], Some(t), who);
         git_ok(repo, &["rev-parse", "HEAD"]).trim().to_string()
     }
 
@@ -96,6 +117,6 @@ impl Sandbox {
     pub fn git_timed(&self, repo: &Path, args: &[&str]) -> String {
         let t = self.clock.get() + 1;
         self.clock.set(t);
-        git_at(repo, args, Some(t))
+        git_at(repo, args, Some(t), None)
     }
 }

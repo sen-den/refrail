@@ -12,6 +12,7 @@
   "app": {
     "windows": [
       {
+        "label": "main",
         "title": "refrail",
         "width": 1400,
         "height": 860,

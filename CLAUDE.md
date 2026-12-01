@@ -6,7 +6,7 @@ A lightweight cross-platform git viewer in the spirit of the JetBrains Git log, 
 
 1. **Refs only.** refrail never writes the working tree or the index of a user checkout: no `checkout`, `switch`, `reset`, `rebase`, `merge`, `pull`, `stash`, `commit`, `cherry-pick`, `clean`, `restore`. Allowed writes are `fetch`, `push`, `update-ref` with an expected old value, branch and tag create/delete, and `git replay` piped into `update-ref --stdin`.
 2. **A branch checked out in any worktree is never moved.** Block the operation and offer the Claude hand-off.
-3. **git is spawned only through `src-tauri/src/git.rs`.** It sets `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never` and `GIT_OPTIONAL_LOCKS=0` (a `git status` must never take `index.lock` from an agent), closes stdin, hides the console window on Windows, applies a timeout and lets at most 4 git processes run at once. Background work never prompts.
+3. **git is spawned only through `src-tauri/src/git.rs`.** It sets `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never` and `GIT_OPTIONAL_LOCKS=0` (a `git status` must never take `index.lock` from an agent), turns askpass programs off (`GIT_ASKPASS` and `SSH_ASKPASS` removed, `SSH_ASKPASS_REQUIRE=never`), closes stdin or feeds it fixed bytes, hides the console window on Windows, applies a timeout and lets at most 4 local git processes run at once, plus at most 4 that talk to a remote (`Git::network`, used by fetch) so a slow remote never holds up the log. Background work never prompts.
 4. **Every operation shows its exact git commands before running** and logs them to the Console tab.
 
 ## Commands
@@ -17,6 +17,8 @@ A lightweight cross-platform git viewer in the spirit of the JetBrains Git log, 
 - `cargo test --manifest-path src-tauri/Cargo.toml` and `cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings`.
 - Read-only checks against real repos: `cargo run --release --manifest-path src-tauri/Cargo.toml --example graph_perf -- <repo>` (log, parse and layout timings) and `--example discover -- <root>` (the repo tree the rail would show).
 - `REFRAIL_ROOTS` (a PATH-style list) overrides the hard-coded root folders (`C:\dev` on Windows, `~/dev` elsewhere).
+- `REFRAIL_FETCH_MINUTES` sets the background fetch period (default 10, `0` turns it off); `REFRAIL_DATA` puts the SQLite store (`refrail.db`) in another folder than the app data directory. Together with `REFRAIL_ROOTS` they let a check run on throwaway repos with a local bare origin without touching your own unread state.
+- refrail lives in the tray: closing the window leaves it running, and only one instance runs (launching it again shows the window). Quit from the tray menu, or stop `refrail.exe`, before a release build, which needs to overwrite the exe.
 
 ## Testing rules
 

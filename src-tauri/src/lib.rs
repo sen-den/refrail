@@ -1,10 +1,15 @@
 pub mod commit;
+pub mod console;
 pub mod diff;
 pub mod discovery;
 pub mod git;
 pub mod graph;
 pub mod refs;
+pub mod schedule;
 pub mod settings;
+pub mod store;
+pub mod tray;
+pub mod unread;
 pub mod watch;
 
 #[cfg(test)]
@@ -15,18 +20,28 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
+use tauri_plugin_notification::NotificationExt;
 
 use crate::commit::{CommitDetails, FileChange};
+use crate::console::{Console, ConsoleEntry, EntryKind};
 use crate::diff::{DiffSpec, FileDiff};
 use crate::discovery::Repo;
 use crate::graph::{Author, Graph, GraphSummary, LogFilter, Row};
 use crate::refs::{Identity, Refs};
+use crate::schedule::{RepoStatus, Schedule, ScheduleInfo, Sink, Target, Totals};
 use crate::settings::Settings;
+use crate::store::Store;
 use crate::watch::RefWatcher;
 
 /// Event sent to the UI with the ids of repos whose refs moved.
 const REPO_CHANGED: &str = "repo-changed";
+/// Event with one repo's unread count and fetch state.
+const REPO_STATUS: &str = "repo-status";
+/// Event with the background fetch's schedule.
+const SCHEDULE: &str = "schedule";
+/// Event with a new Console line.
+const CONSOLE_ENTRY: &str = "console-entry";
 
 /// Graphs kept in memory (the full history and filtered views alike); loading another drops
 /// the least recently used one.
@@ -36,6 +51,38 @@ struct AppState {
     settings: Settings,
     graphs: Mutex<GraphStore>,
     watcher: RefWatcher,
+    schedule: Schedule,
+    console: Arc<Console>,
+}
+
+/// The schedule reports to the webview (events), the tray (tooltip) and the OS (notifications).
+struct AppSink {
+    app: AppHandle,
+}
+
+impl Sink for AppSink {
+    fn status(&self, status: &RepoStatus, totals: Totals) {
+        let _ = self.app.emit(REPO_STATUS, status);
+        tray::set_unread(&self.app, totals);
+    }
+
+    fn refs_changed(&self, ids: &[String]) {
+        let _ = self.app.emit(REPO_CHANGED, ids);
+    }
+
+    fn notify(&self, title: &str, body: &str) {
+        let _ = self
+            .app
+            .notification()
+            .builder()
+            .title(title)
+            .body(body)
+            .show();
+    }
+
+    fn schedule(&self, info: &ScheduleInfo) {
+        let _ = self.app.emit(SCHEDULE, info);
+    }
 }
 
 /// Loaded views by key, least recently used first.
@@ -135,6 +182,17 @@ async fn discover(app: AppHandle) -> Result<Discovery, String> {
             .map(|r| (r.id.clone(), PathBuf::from(&r.id)))
             .collect();
         let watch_errors = state.watcher.set(&watched);
+        state.schedule.set_repos(
+            repos
+                .iter()
+                .filter(|r| r.error.is_none())
+                .map(|r| Target {
+                    id: r.id.clone(),
+                    name: r.name.clone(),
+                    path: PathBuf::from(&r.path),
+                })
+                .collect(),
+        );
         Ok(Discovery {
             roots: state
                 .settings
@@ -235,7 +293,8 @@ fn loaded(app: &AppHandle, key: &str) -> Result<Arc<Graph>, String> {
         .ok_or_else(|| "this view is no longer loaded".to_string())
 }
 
-/// Rows `offset..offset + count` of a view loaded with `graph_load`.
+/// Rows `offset..offset + count` of a view loaded with `graph_load`. In the open repo,
+/// commits that arrived since it was last opened are marked `unseen`.
 #[tauri::command]
 async fn graph_rows(
     app: AppHandle,
@@ -246,7 +305,14 @@ async fn graph_rows(
 ) -> Result<Vec<Row>, String> {
     blocking(move || {
         let graph = loaded(&app, &key)?;
-        Ok(graph.rows(offset, count.min(2000), show_long_edges.unwrap_or(false)))
+        let mut rows = graph.rows(offset, count.min(2000), show_long_edges.unwrap_or(false));
+        let path = key.split_once('\n').map_or(key.as_str(), |(path, _)| path);
+        if let Some(unseen) = app.state::<AppState>().schedule.unseen_in(Path::new(path)) {
+            for row in &mut rows {
+                row.unseen = unseen.contains(&row.oid);
+            }
+        }
+        Ok(rows)
     })
     .await
 }
@@ -332,19 +398,114 @@ async fn diff_file(
     .await
 }
 
+/// Unread counts and fetch state of every repo counted so far.
+#[tauri::command]
+async fn repo_statuses(app: AppHandle) -> Vec<RepoStatus> {
+    app.state::<AppState>().schedule.statuses()
+}
+
+/// When the background fetch runs next and how the last round went.
+#[tauri::command]
+async fn schedule_info(app: AppHandle) -> ScheduleInfo {
+    app.state::<AppState>().schedule.info()
+}
+
+/// The user opened a repo: commits since the previous open get "new" marks in the log, and a
+/// new snapshot of the origin tips clears its badge.
+#[tauri::command]
+async fn unread_open(app: AppHandle, id: String, path: String) -> Result<RepoStatus, String> {
+    blocking(move || app.state::<AppState>().schedule.open(&id, Path::new(&path))).await
+}
+
+/// Clears a repo's badge without opening it: a new snapshot of its origin tips.
+#[tauri::command]
+async fn unread_mark_read(app: AppHandle, id: String, path: String) -> Result<RepoStatus, String> {
+    blocking(move || {
+        app.state::<AppState>()
+            .schedule
+            .mark_read(&id, Path::new(&path))
+    })
+    .await
+}
+
+/// Fetches these repos now, or every repo with None (`git fetch --prune origin` in each).
+#[tauri::command]
+async fn fetch_repos(app: AppHandle, ids: Option<Vec<String>>) {
+    app.state::<AppState>().schedule.fetch_now(ids);
+}
+
+/// The Console tab's lines so far.
+#[tauri::command]
+async fn console_entries(app: AppHandle) -> Vec<ConsoleEntry> {
+    app.state::<AppState>().console.entries()
+}
+
+/// Opens the store, falling back to one in memory (snapshots then last until quit).
+fn open_store(app: &AppHandle, settings: &Settings, console: &Console) -> Store {
+    let dir = settings
+        .data_dir
+        .clone()
+        .map(Ok)
+        .unwrap_or_else(|| app.path().app_data_dir());
+    let opened = dir.map_err(|e| e.to_string()).and_then(|dir| {
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        Store::open(&dir.join("refrail.db")).map_err(|e| e.to_string())
+    });
+    opened.unwrap_or_else(|e| {
+        console.push(
+            ConsoleEntry::new(
+                EntryKind::Info,
+                None,
+                "Could not open the store; unread snapshots last until refrail quits",
+            )
+            .failed(true)
+            .output(e),
+        );
+        Store::in_memory()
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
+        // First, so a second launch only brings the running refrail's window back.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            tray::show_window(app)
+        }))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let handle = app.handle().clone();
+            let settings = Settings::load();
+            let emitter = handle.clone();
+            let console = Arc::new(Console::new(Box::new(move |entry| {
+                let _ = emitter.emit(CONSOLE_ENTRY, entry);
+            })));
+            let store = open_store(&handle, &settings, &console);
+            let schedule = Schedule::start(
+                Box::new(AppSink {
+                    app: handle.clone(),
+                }),
+                store,
+                Arc::clone(&console),
+                schedule::Options {
+                    every: settings.fetch_every,
+                    first_after: settings::FIRST_FETCH_AFTER,
+                },
+            );
+            // The schedule tells the webview after it has marked the open repo's new commits.
+            let moved = schedule.clone();
             let watcher = RefWatcher::new(watch::QUIET, watch::MAX_DELAY, move |ids| {
-                let _ = handle.emit(REPO_CHANGED, ids);
+                moved.refs_moved(ids)
             });
+            let fetcher = schedule.clone();
+            tray::install(&handle, move |_| fetcher.fetch_now(None))?;
             app.manage(AppState {
-                settings: Settings::load(),
+                settings,
                 graphs: Mutex::new(GraphStore::default()),
                 watcher,
+                schedule,
+                console,
             });
             Ok(())
         })
@@ -362,10 +523,39 @@ pub fn run() {
             commit_files,
             commit_branches,
             diff_files,
-            diff_file
+            diff_file,
+            repo_statuses,
+            schedule_info,
+            unread_open,
+            unread_mark_read,
+            fetch_repos,
+            console_entries
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+    app.run(|app, event| match event {
+        // The last window closed: keep running in the tray. Quit from the tray menu exits
+        // with a code and is let through.
+        RunEvent::ExitRequested {
+            code: None, api, ..
+        } => api.prevent_exit(),
+        RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::Destroyed,
+            ..
+        } if label == tray::WINDOW => {
+            // The webview is gone: drop what only it was looking at.
+            let state = app.state::<AppState>();
+            state
+                .graphs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .views
+                .clear();
+            state.schedule.close();
+        }
+        _ => {}
+    });
 }
 
 #[cfg(test)]

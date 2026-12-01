@@ -81,6 +81,9 @@ pub struct Row {
     pub in_head: bool,
     /// HEAD points at this commit.
     pub is_head: bool,
+    /// Arrived on origin since the repo was last opened (set by `graph_rows`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unseen: bool,
     /// The commit's lane (0 = leftmost) and color id.
     pub lane: u16,
     pub color: i32,
@@ -365,6 +368,7 @@ impl Layout {
                     refs: commits.refs(row).iter().map(|(_, l)| l.clone()).collect(),
                     in_head: commits.in_head(row),
                     is_head: commits.head_row() == Some(row as u32),
+                    unseen: false,
                     lane,
                     color: self.row_color(row),
                     width: order[i].len() as u16,
