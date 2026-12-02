@@ -4,6 +4,7 @@ import { ago } from "../RepoRail";
 import { barWidth, displayPath, isoDate } from "../format";
 import { CiMark, open } from "../github";
 import CodeView from "./CodeView";
+import MapView from "./MapView";
 import PatternsView from "./PatternsView";
 import type {
   AuthorStats,
@@ -21,7 +22,7 @@ import type {
   StatsUnit,
 } from "../types";
 
-const SECTIONS = ["Branches", "Activity", "Time", "Hotspots", "Patterns", "Code"] as const;
+const SECTIONS = ["Branches", "Activity", "Time", "Hotspots", "Patterns", "Code", "Map"] as const;
 type Section = (typeof SECTIONS)[number];
 /** Days, 0 for all time. */
 const PERIODS: { days: number; label: string }[] = [
@@ -237,7 +238,9 @@ export default function StatsView({ scope, version, onJump, onOperation, onShowP
 
   let body: ReactNode;
   const failed = (needBoard && shownBoard?.error) || (needSummary && shownSummary?.error);
-  if (section === "Code") {
+  if (section === "Map") {
+    body = <MapView key={scope.id} scope={scope} days={days} version={version} onShowPath={onShowPath} onShowAuthor={onShowAuthor} />;
+  } else if (section === "Code") {
     body = <CodeView scope={scope} version={version} showTip={showTip} onShowPath={onShowPath} />;
   } else if (section === "Patterns") {
     body = (
@@ -279,7 +282,7 @@ export default function StatsView({ scope, version, onJump, onOperation, onShowP
         cacheError: shownBoard.data.map((b) => b.board?.cacheError).find(Boolean) ?? null,
       }
     : null;
-  const meta = section === "Code" || section === "Patterns" ? null : section === "Branches" ? boardMeta : shownSummary?.data;
+  const meta = section === "Code" || section === "Patterns" || section === "Map" ? null : section === "Branches" ? boardMeta : shownSummary?.data;
   return (
     <div
       className="stats"

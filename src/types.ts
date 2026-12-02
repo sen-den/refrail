@@ -395,6 +395,37 @@ export type CodeInsights = {
   elapsedMs: number;
 };
 
+/** The code map (code::map::CodeMap): the trunk's tree, its lines alive by person and month, and the commits on it. */
+export type CodeMap = {
+  repos: CodeRepo[];
+  /** Each repo's root among the nodes; null for a repo that could not be read. */
+  roots: (number | null)[];
+  /** By lines alive at the tip, then commits. */
+  people: MapPerson[];
+  /** YYYY-MM (UTC), from the first a line alive was written or a commit made through the current one. */
+  months: string[];
+  nodes: MapNode[];
+  /** Oldest first. */
+  commits: MapCommit[];
+  elapsedMs: number;
+};
+
+export type MapPerson = { name: string; email: string; me: boolean; lines: number; commits: number };
+
+export type MapNode = {
+  /** The folder it is in; -1 for a repo's root. */
+  parent: number;
+  name: string;
+  file: boolean;
+  /** A file's lines at the tip. */
+  lines: number;
+  /** A file read so far: [person, month, lines] triples of its lines alive; null for a folder or a file not read yet. */
+  runs: number[] | null;
+};
+
+/** What a commit changed: files still at the tip, or the folder of one since deleted (docs left out). */
+export type MapCommit = { time: number; person: number; nodes: number[] };
+
 export type CodeRepo = {
   id: string;
   name: string;

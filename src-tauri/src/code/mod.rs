@@ -13,6 +13,7 @@
 pub mod blame;
 pub mod growth;
 pub mod job;
+pub mod map;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -23,6 +24,7 @@ use serde::Serialize;
 use self::blame::{Runs, TipFile, skipped};
 use self::growth::Delta;
 use self::job::Jobs;
+use self::map::CodeMap;
 use crate::console::Console;
 use crate::git::{GitError, git};
 use crate::ops::plans;
@@ -172,6 +174,8 @@ pub struct TipFacts {
     written_quarter: BTreeMap<String, u64>,
     written_by: HashMap<String, u64>,
     last_by: HashMap<String, i64>,
+    /// The tree of the tip's files and the history mapped onto it, for the code map.
+    tree: map::Tree,
     me: Identity,
     /// `.mailmap` answers so far.
     mapped: Mutex<HashMap<String, (String, String)>>,
@@ -239,6 +243,7 @@ impl Code {
         let mut written_quarter: BTreeMap<String, u64> = BTreeMap::new();
         let mut written_by: HashMap<String, u64> = HashMap::new();
         let mut last_by: HashMap<String, i64> = HashMap::new();
+        let tree = map::tree(&files, &history.commits);
         for c in history.commits {
             let added: u64 = c
                 .files
@@ -262,6 +267,7 @@ impl Code {
             written_quarter,
             written_by,
             last_by,
+            tree,
             me: refs::identity(&repo.path).unwrap_or_default(),
             mapped: Mutex::new(HashMap::new()),
         });
@@ -273,6 +279,29 @@ impl Code {
     /// not. Only when no repo can be read is it an error.
     pub fn insights(&self, repos: &[StatsRepo], now: i64) -> Result<CodeInsights, GitError> {
         let started = Instant::now();
+        let (read, out_repos) = self.read_all(repos)?;
+        let mut insights = aggregate(repos, &read, now);
+        insights.repos = out_repos;
+        insights.elapsed_ms = started.elapsed().as_millis() as u64;
+        Ok(insights)
+    }
+
+    /// The code map from what has been read so far, starting the background reading of what has
+    /// not, as [`Code::insights`] does.
+    pub fn map(&self, repos: &[StatsRepo], now: i64) -> Result<CodeMap, GitError> {
+        let started = Instant::now();
+        let (read, out_repos) = self.read_all(repos)?;
+        let mut m = map::build(repos, &read, out_repos, now);
+        m.elapsed_ms = started.elapsed().as_millis() as u64;
+        Ok(m)
+    }
+
+    /// Each repo's facts and cached reading (None for a repo that could not be read), and what
+    /// was read of each. Only when no repo can be read is it an error.
+    fn read_all(
+        &self,
+        repos: &[StatsRepo],
+    ) -> Result<(Vec<Option<RepoRead>>, Vec<CodeRepo>), GitError> {
         let mut read: Vec<Option<RepoRead>> = Vec::new();
         let mut out_repos = Vec::new();
         let mut first_error = None;
@@ -306,10 +335,7 @@ impl Code {
         {
             return Err(e);
         }
-        let mut insights = aggregate(repos, &read, now);
-        insights.repos = out_repos;
-        insights.elapsed_ms = started.elapsed().as_millis() as u64;
-        Ok(insights)
+        Ok((read, out_repos))
     }
 
     fn read_repo(&self, repo: &StatsRepo) -> Result<RepoRead, GitError> {
@@ -838,6 +864,114 @@ mod tests {
         // A second look reads nothing again.
         assert!(!code.jobs.running("r", r.tip.as_deref().unwrap()));
         assert_eq!(settled(&code, &repos, now).lines, 6);
+    }
+
+    #[test]
+    fn maps_the_tree_its_lines_by_person_and_month_and_the_commits() {
+        let sb = Sandbox::new();
+        let origin = sb.bare("origin.git");
+        let repo = sb.repo("r");
+        git_ok(
+            &repo,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        let t0 = 1_700_000_000; // 2023-11-14
+        let olga = Some(("Olga", "olga@example.com"));
+        let ivan = Some(("Ivan", "ivan@example.com"));
+        sb.commit_at(
+            &repo,
+            &[("api/views.py", "a\nb\nc\n"), ("api/urls.py", "u\n")],
+            "feat: api",
+            (t0, "+0200"),
+            olga,
+        );
+        // Ivan rewrites a line of Olga's and writes the web client and the README (a doc).
+        sb.commit_at(
+            &repo,
+            &[
+                ("api/views.py", "a\nb\nC\n"),
+                ("web/app.ts", "x\ny\n"),
+                ("README.md", "readme\n"),
+            ],
+            "feat: web",
+            (t0 + 40 * 86_400, "+0200"),
+            ivan,
+        );
+        // A file since deleted counts toward its folder.
+        sb.commit_at(
+            &repo,
+            &[("api/old.py", "o\n"), ("web/app.ts", "x\ny\nz\n")],
+            "feat: old",
+            (t0 + 41 * 86_400, "+0200"),
+            ivan,
+        );
+        sb.commit_at(
+            &repo,
+            &[("api/old.py", ""), ("api/urls.py", "u\nv\n")],
+            "refactor: no old",
+            (t0 + 42 * 86_400, "+0200"),
+            ivan,
+        );
+        git_ok(&repo, &["branch", "dev"]);
+        git_ok(&repo, &["push", "-q", "origin", "dev"]);
+        git_ok(&repo, &["fetch", "-q", "origin"]);
+
+        let code = Code::new(
+            Arc::new(Store::in_memory()),
+            Arc::new(Console::new(Box::new(|_| {}))),
+        );
+        let repos = [StatsRepo {
+            id: "r".into(),
+            name: "r".into(),
+            path: repo.clone(),
+        }];
+        let now = t0 + 60 * 86_400; // 2024-01
+        settled(&code, &repos, now);
+        let m = code.map(&repos, now).unwrap();
+        assert_eq!(m.roots, [Some(0)]);
+        assert_eq!(m.months, ["2023-11", "2023-12", "2024-01"]);
+        let nodes: Vec<(i32, &str, bool, u32)> = m
+            .nodes
+            .iter()
+            .map(|n| (n.parent, n.name.as_str(), n.file, n.lines))
+            .collect();
+        assert_eq!(
+            nodes,
+            [
+                (-1, "r", false, 0),
+                (0, "README.md", true, 1),
+                (0, "api", false, 0),
+                (2, "urls.py", true, 2),
+                (2, "views.py", true, 3),
+                (0, "web", false, 0),
+                (5, "app.ts", true, 3),
+            ]
+        );
+        // Ivan holds 1 line of views.py, 1 of urls.py, app.ts and the README: 6; Olga 3.
+        let people: Vec<(&str, u64, u32)> = m
+            .people
+            .iter()
+            .map(|p| (p.name.as_str(), p.lines, p.commits))
+            .collect();
+        assert_eq!(people, [("Ivan", 6, 3), ("Olga", 3, 1)]);
+        // views.py: Ivan's line of December, Olga's two of November.
+        assert_eq!(m.nodes[4].runs.as_deref(), Some(&[0, 1, 1, 1, 0, 2][..]));
+        assert!(m.nodes[2].runs.is_none(), "a folder has none");
+        let commits: Vec<(u32, &[u32])> = m
+            .commits
+            .iter()
+            .map(|c| (c.person, c.nodes.as_slice()))
+            .collect();
+        assert_eq!(
+            commits,
+            [
+                (1, &[3, 4][..]),
+                (0, &[4, 6][..]),
+                (0, &[2, 6][..]),
+                (0, &[2, 3][..]),
+            ],
+            "the README is a doc; the deleted old.py counts toward api"
+        );
     }
 
     #[test]

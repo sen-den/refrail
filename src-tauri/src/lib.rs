@@ -33,6 +33,7 @@ use tauri_plugin_notification::NotificationExt;
 use crate::claude::ClaudeStatus;
 use crate::claude::digest::DigestState;
 use crate::claude::review::ReviewState;
+use crate::code::map::CodeMap;
 use crate::code::{Code, CodeInsights};
 use crate::commit::{CommitDetails, FileChange};
 use crate::console::{Console, ConsoleEntry, EntryKind};
@@ -717,6 +718,20 @@ async fn code_insights(app: AppHandle, repos: Vec<StatsRepo>) -> Result<CodeInsi
     .await
 }
 
+/// The code map of a repo or a project's repos: the trunk's tree with its lines alive by person
+/// and month, and the history as what each commit changed. It starts the same background reading
+/// as the Code insights.
+#[tauri::command]
+async fn code_map(app: AppHandle, repos: Vec<StatsRepo>) -> Result<CodeMap, String> {
+    blocking(move || {
+        app.state::<AppState>()
+            .code
+            .map(&repos, now())
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
 /// Saves the projects (named groups of repos) and returns them as kept.
 #[tauri::command]
 async fn save_projects(app: AppHandle, projects: Vec<Project>) -> Result<Vec<Project>, String> {
@@ -1080,6 +1095,7 @@ pub fn run() {
             stats_patterns,
             stats_churn,
             code_insights,
+            code_map,
             github_status,
             github_save_token,
             github_forget_token,

@@ -199,6 +199,27 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
   - **Rhythm.** A weekday by hour grid of commits for everyone or one person (a row of the people table), with the share on weekends and from 20:00 to 07:00 and the busiest hour.
     - It is drawn in your time zone by default, daylight saving included: the UI sends when its clock changes offset.
     - A switch shows each author's own time zone as the commit records it. The default is yours because a commit made on GitHub's site records UTC: 31% of ksu24.front-new's.
+- How phase 16 settled the code map (the Stats tab's **Map** section, for a repo or a project; the period sets which commits draw its links):
+  - **What is read.** What the Code section reads (phase 14): the trunk tip's files, their blame (the same background reading and cache), and the trunk's commits from the stats cache.
+    - The core sends the whole tree once per tip: each folder and file, a file's lines at the tip, and a read file's lines alive as (person, month, lines).
+    - The history comes as what each commit changed: a file still there, or for a file since deleted or moved, its deepest folder still there. Docs and commits changing over 30 files are left out, as in the Patterns coupling.
+    - The UI sums, lays out and replays it, so opening a folder or moving the slider asks the core for nothing.
+    - Measured on a release build (read only, blame cached): ksu24.back is 13,837 nodes and 17,490 commits, 2.1 MB, built in 357 ms; ksu24.front-new is 4,362 nodes, 585 KB, 273 ms. On ksu24.back's map the UI's slowest step is parsing it (13 ms); a month of the replay takes 2 ms.
+  - **Nodes.** A circle per folder or file, its area by its lines alive, colored by who holds the most of them.
+    - The seven people holding the most at the tip keep slots 1–7 of the reference palette (as in Growth) all through the replay; the rest are neutral.
+    - A file not read yet is dashed, at its line count.
+  - **Opening.** A double-click opens a folder: it becomes a small hub its entries hang from, the biggest 40 and one "N more" (ksu24.back has 32 folders over 40 entries, the biggest 516).
+    - A first look opens a folder holding 60% of its parent's lines or more, three deep at most: `src` holds 87% of ksu24.front-new and 88% of ksu24.back, so the map starts inside it.
+  - **Links.** What changed together among what is shown: pairs in 3 commits or more of the period, the strongest 60, ranked as in Patterns. In a project, a pair across repos counts the days one person changed both.
+  - **People.** The 12 holding the most of what is shown, each joined to the 8 biggest nodes they hold the most of. Choosing a person (on the map or in the legend) shades every node by their share.
+  - **Using it.** Drag a node, drag the background to pan, and the wheel zooms around the pointer; Fit and Close all reset. Hovering shows a node's lines and files, its three biggest holders, its commits in the period and what it changed with most.
+    - A click chooses a node: a card with those numbers, Open or Close, and Show in Log (the Log filtered to its path, or to a person).
+    - The plan had a click filter the Log at once. But a click that leaves the map would end every look around, and a double-click's first click must not leave either.
+    - The layout, the open folders and the chosen node stay while the app runs, so going to the Log and back finds the map as it was.
+  - **Replay.** A slider over the months from the first line alive or commit, and ▶ to play a month every 0.35 s.
+    - At a month, each node counts the lines alive today that were written by its end, and its owner likewise; the links come from the period ending then.
+    - So it replays how today's code came to be, and a file since deleted never shows. The past's own sizes would need each month's sizes per file, left until use asks for them.
+  - **Layout.** A force simulation written for the map, with no dependency: repulsion by size, collision, springs for the tree, the links and the people, and the middle held at the origin. It stops drawing at rest; with 317 nodes a step takes 0.3 ms.
 
 ### Operations
 
@@ -353,11 +374,14 @@ src-tauri/src/
   stats        a period's commits cached per commit -> activity, time: totals, hotspots;
                the branch board; patterns (types, coupling, fixes, tests, rhythm) and churn
                (each commit's changed lines, cached as hashes)
+  code         the trunk tip's files read by git blame in the background, cached per file
+               version -> survival, ownership, growth; the code map's tree and the commits on it
   github       token (env, keychain, gh), repo from origin, GraphQL: open PRs and the CI of commits,
                cached; the finalize gate and the CI-failed rule read it through CiSource
   claude       claude -p runner
   store        SQLite: snapshots, fetch state, the stats cache, the CI cache
-src/           React: rail, branch tree, log (src/log: view, canvas painter, toolbar), details, diff tabs, stats, console
+src/           React: rail, branch tree, log (src/log: view, canvas painter, toolbar), details, diff tabs, stats
+               (src/stats; the map on a canvas with its own force layout), console
 ```
 
 ## Phases
@@ -566,6 +590,17 @@ Total: about 32–43 agent hours through phase 11, and 21–27 more for phases 1
     - A project of delta and `delta.web` (where Olga changes the web client on her feature days) listed `src/api/views.py` with `web/src/api.ts` on 8 days, and Tests a By repo table.
     - Fixed after the check: the table bars, and the tooltips of empty weeks ("No lines added").
 
+- [x] Phase 16: the code map (see Stats, "How phase 16 settled the code map").
+  - **Core.** `code/map.rs` builds a tip's tree and maps the trunk's history onto it, once per tip, kept with the tip's other facts. `Code::map` sends it with what blame has read so far, through the same reading as `Code::insights`, and starts the same background job. `--example map -- <repo> [more]` waits for the blame and times it.
+  - **UI.** The Stats tab's Map section (`src/stats/MapView.tsx`), after Code, with the period control. `mapModel.ts` holds the sums, the nodes shown, the owners and the coupling; `force.ts` the simulation. The canvas follows the display's scale.
+  - **Measured**: see the section in Stats. ksu24.fabs_v2: 2,340 nodes, 239 KB, 178 ms.
+  - 161 tests in all, with a sandbox repo whose map is checked node by node (a file since deleted counting toward its folder, a doc left out). Checked in a release build (screenshots in `output/phase16/`, not committed), on the phase 12 sandbox plus `epsilon`: 258 commits by five people over 18 months, a backend of four apps and a web client, a folder of 52 icons, a person who left in December 2025 and a folder deleted in March 2026.
+    - The first look opened `backend` (63% of the lines). `web/` read 1,606 lines in 63 files, Ivan 74%, changed in 29 commits of 90 days, most with `auth`; `pages` changed with `backend` 22 times.
+    - Choosing Maria in the legend shaded all of `grades` and most of `auth`. At the end of December 2025, `auth` was Petro's and `grades` not there yet; ▶ played the 18 months in 6.4 s and stopped at Now.
+    - `icons` showed 40 files and "12 more". Show in Log filtered the Log to `web/src/pages`, and back on Stats the map, its open folders and its card were as left.
+    - A project of `delta` and `delta.web` drew both trees, linking delta's `src` with delta.web's `web/src` and `web/tests`.
+    - Fixed after the check: the canvas kept old pixels when the display's scale changed; the map drifted out of view when nodes left it; a chosen open folder dimmed its own entries; a person's links fanned out to everything they held; the card was missing on coming back; and the replay's lead.
+
 ## From daily use after M2 (2026-12-01)
 
 What the author noted after a day on refrail, and what came of each point. The author chose the three open questions (the recommended answer each time); phase 10 built the rest.
@@ -625,9 +660,9 @@ The author, after Stats proved useful, asked for three things; the decisions are
      - **Tests alongside code.** The share of changes to code that also change tests, per scope and per person.
      - **Commit types and scopes.** Shares of `feat`, `fix`, `chore`, `docs` and `test` by month, the fix ratio per scope, and hours per scope from `time:`.
      - **Rhythm.** A weekday by hour grid of commit times, for the team and per person.
-   - **The code map** (phase 16), the author's "interactive draggable and surfable graph", left open to design.
+   - **The code map** (phase 16, done), the author's "interactive draggable and surfable graph", left open to design.
      - First version: a force-directed map of the repo's folders, unfolding to files on a double-click. A node is sized by its surviving lines and colored by its main owner. Change coupling draws the links, and people are nodes joined to what they own.
-     - Drag, zoom and pan. Hovering shows the numbers, and a click filters the Log to that path or person. A period slider replays how the map changed.
+     - Drag, zoom and pan. Hovering shows the numbers, and a click chooses a node, whose card filters the Log to that path or person. A month slider replays how today's code was written.
      - Judged by use before it grows.
    - Not now: AI share (agent-co-authored code), tickets, and lead time with PR review times.
 
