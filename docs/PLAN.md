@@ -175,6 +175,30 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
     - Each step between two snapshots is a `git diff --numstat --no-renames`, cached per (base, head) in `growth_step`, so a moved file leaves its old folder as it enters the new one.
     - Lines by language (by extension) or by top folder, a stacked area chart of the biggest seven and "N more". Colors: slots 1–7 of the dataviz reference palette's dark steps, validated on the app's surface.
   - **A project** adds its repos up: a person across repos by their mailmapped name, folders with their repo, growth summed over the repos' months.
+- How phase 15 settled the history insights (the Stats tab's **Patterns** section, for a repo or a project, over the chosen period; its charts go by week up to a year and by month beyond):
+  - **What is read.** The period's commits as Activity counts them (origin's branches, merges left out, a copy counted once).
+    - Five views come from the stats cache. It gained each commit's author time zone and the commit a revert names ("This reverts commit …"), so the cache was dropped once and read again (schema 7).
+    - Churn needs the lines themselves: `git log -p --unified=0 --ignore-all-space` per 200 commits, 4 at a time, cached per commit in `stat_lines` as a hash of each line added and removed per file. Lock, minified and vendor files are kept out by pathspec.
+    - Measured on ksu24.back (read only): 90 days, 2,181 commits, took 2.0 s cold and 0.6 s warm for the five views, 2.1 s and 0.7 s for churn. All time, 19,382 commits, took 3.1 s and 0.8 s, and 6.3 s and 1.0 s.
+  - **Churn.** Of the lines added in the period, the ones removed or rewritten within 21 days, per author (with "by others") and per folder, and the share per week or month. Lines added in the last 21 days are still open, and their columns are drawn lighter.
+    - A line is matched by its text (whitespace aside) in the same file, a rename followed, not by its position. So commits on different branches never confuse line numbers; a common line may match another copy of itself.
+    - Lines with no letter or digit, and lines a commit only moved (removed and added again in the same commit, in any file), are left out.
+    - ksu24.back over 90 days: 3% of 904,830 lines added; ksu24.front-new over all time: 7%.
+  - **Change coupling.** Pairs of files, and of folders three levels deep (two are often one `src/modules`), changed together in at least 3 commits.
+    - Each pair has its count and both shares, ranked by the count weighted by those shares.
+    - Commits changing more than 30 files are left out, and so are docs: in ksu24.back the plan and changelog files that every change touches led the list and said nothing about the code.
+    - In a project a pair can span repos: the days one person changed both, each side counting its own days.
+  - **Reverts and quick fixes.** A commit's type and scopes are read from its subject (`feat(api,ui)!: …`; `hotfix` is fix, `tests` is test).
+    - A quick fix is a `fix` commit changing a source file (not a test, not a doc) that a `feat` commit changed in the 7 days before; it is paired with the newest such feature commit.
+    - A revert is a commit with git's "This reverts commit" line, a `revert` type, or a quoted subject after "Revert" (GitHub's `Revert "…" (#12)` too). It names the reverted commit when that is in the period.
+    - Per author: feature commits, the share quickly fixed, fixes written, commits reverted. ksu24.back over 90 days: 13% of 1,156 feature commits.
+  - **Tests alongside code.** The share of commits changing code that change tests too, per week or month, per person, per scope and (in a project) per repo, with test lines per 100 code lines.
+    - Code is a source file by its extension, migrations aside. A test is under a `test`, `tests`, `__tests__` or `spec` folder, or named like one (`test_x.py`, `x.test.ts`).
+    - ksu24.back: 66% over 90 days against 8% over all time, which the per-month chart shows rising.
+  - **Commit types and scopes.** Shares of feat, fix, docs, refactor, test, chore, "other" (named in the lead) and "no type" per week or month, each type keeping its color. The scopes with the most commits have feat and fix counts, the fix ratio, and the hours of their `time:` lines (a commit with two scopes gives each half).
+  - **Rhythm.** A weekday by hour grid of commits for everyone or one person (a row of the people table), with the share on weekends and from 20:00 to 07:00 and the busiest hour.
+    - It is drawn in your time zone by default, daylight saving included: the UI sends when its clock changes offset.
+    - A switch shows each author's own time zone as the commit records it. The default is yours because a commit made on GitHub's site records UTC: 31% of ksu24.front-new's.
 
 ### Operations
 
@@ -327,7 +351,8 @@ src-tauri/src/
   tray         tray icon, the window built again on demand
   ops          preflight -> planned commands -> run -> Console log
   stats        a period's commits cached per commit -> activity, time: totals, hotspots;
-               the branch board
+               the branch board; patterns (types, coupling, fixes, tests, rhythm) and churn
+               (each commit's changed lines, cached as hashes)
   github       token (env, keychain, gh), repo from origin, GraphQL: open PRs and the CI of commits,
                cached; the finalize gate and the CI-failed rule read it through CiSource
   claude       claude -p runner
@@ -523,6 +548,24 @@ Total: about 32–43 agent hours through phase 11, and 21–27 more for phases 1
     - The Console logged each start and end.
     - Fixed after the check: the quarter labels sit under their bars, and a tooltip near the right edge opens to the left.
 
+- [x] Phase 15: insights from the history (see Stats, "How phase 15 settled the history insights").
+  - **Core.**
+    - `stats/` gained `patterns.rs` (types and scopes, coupling, reverts and quick fixes, tests, rhythm), `lines.rs` (each commit's changed lines, read with `git log -p` and cached as hashes) and `churn.rs` (the walk that matches them).
+    - The summary and both new views read the period's commits through one `period()`.
+    - The store is at schema 7: `stat_commit` gained `tz` and `reverts`, and `stat_lines` is new. `--example patterns -- <repo> [more] [days|all]` times it all.
+  - **UI.** The Stats tab's Patterns section (`src/stats/PatternsView.tsx`), between Hotspots and Code, has Churn, Coupling, Fixes, Tests, Types and Rhythm, with the period control.
+    - Its bar charts are SVG with a hover readout per column. Rhythm reuses the Activity grid.
+    - The share bars in tables now scale inside the room their number leaves. Before, most were capped at one length, and Survival's never showed.
+  - **Measured** with the example (read only, in-memory cache): see the section in Stats. A project of five ksu24 repos over all time (24,572 commits) took 6.2 s cold and 1.8 s warm for the five views, and 10.6 s and 2.6 s for churn.
+  - 158 tests in all, with sandbox repos for every view, churn across a rename, a project's pairs across repos, and the schema 7 migration. Checked in a release build (screenshots in `output/phase15/`, not committed), on the phase 12 sandbox plus `delta`: 122 conventional commits by three people in three time zones over four months, with tests, quick fixes, a revert and rewritten lines.
+    - The store was still at version 6. It came up at 7, and alpha's Activity read again from git.
+    - Churn over 6 months: 50 of 219 lines (23%), by author and folder, the last four weeks lighter. Coupling: `main.tsx` with `serializers.py` 25 times (50% and 100%).
+    - Fixes: 24 of 48 feature commits quickly fixed, and Ivan's revert of a refactor named it, 26 h later. A click on a quick fix opened the Log with the fix selected.
+    - Tests: 17 of 86 commits changing code, by person and scope. Types: 99% typed, a column per week, scopes with fix ratio and hours.
+    - Rhythm differed between your time zone and each author's; Ivan's row showed his own grid, 49% from 20:00 to 07:00. All time re-read in 373 ms.
+    - A project of delta and `delta.web` (where Olga changes the web client on her feature days) listed `src/api/views.py` with `web/src/api.ts` on 8 days, and Tests a By repo table.
+    - Fixed after the check: the table bars, and the tooltips of empty weeks ("No lines added").
+
 ## From daily use after M2 (2026-12-01)
 
 What the author noted after a day on refrail, and what came of each point. The author chose the three open questions (the recommended answer each time); phase 10 built the rest.
@@ -575,7 +618,7 @@ The author, after Stats proved useful, asked for three things; the decisions are
      - **Code survival.** The lines each author wrote that are still in the trunk, and a cohort chart of the lines alive today by the quarter they were written. Also the share of each quarter's lines still alive.
      - **Ownership and bus factor.** Per folder, who wrote its surviving lines, and the folders where one person holds most of them and has not committed for a while.
      - **Growth.** Lines by language and by top folder, month by month.
-   - From the history (phase 15):
+   - From the history (phase 15, done), in the Stats tab's Patterns section:
      - **Churn.** Lines removed or rewritten within three weeks of being added, per author and folder. It needs per-commit hunks (`git log -p --unified=0`), cached like the line counts.
      - **Change coupling.** Pairs of files that change in the same commits, as a share of each file's commits. In a project, it includes files in different repos changed by the same person on the same day.
      - **Reverts and quick fixes.** Reverted commits, and fix commits that change, within a week, files a feature commit had just changed.

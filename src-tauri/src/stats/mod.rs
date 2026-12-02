@@ -15,6 +15,9 @@
 //! the name `.mailmap` gives in each, and every count also keeps its split by repo.
 
 pub mod board;
+pub mod churn;
+pub mod lines;
+pub mod patterns;
 pub mod scan;
 pub mod spent;
 
@@ -356,18 +359,48 @@ pub(crate) fn is_me(me: &Identity, name: &str, email: &str) -> bool {
     me.emails.contains(&email.to_lowercase()) || me.names.iter().any(|n| n == name)
 }
 
-/// Activity, `time:` totals and hotspots of the last `days` days (all time when `days` is 0),
-/// ending today in a time zone `offset_minutes` east of UTC, over one repo or several (a
-/// project). A repo that cannot be read is named in [`Summary::repos`] and the others are
-/// counted; only when none can is it an error.
-pub fn summary(
+/// A period's commits over one repo or several: each piece of work once (a copy in another repo
+/// too), with its author as each repo's `.mailmap` names them.
+struct Period {
+    all: bool,
+    cal: Calendar,
+    /// Which refs were counted, as [`Summary::source`] names them.
+    source: String,
+    /// Per repo asked, in order: why it could not be read.
+    errors: Vec<Option<String>>,
+    /// In the order read: repo by repo, newest first within each.
+    commits: Vec<PeriodCommit>,
+    /// Each kept commit's id and the ids of the copies left out → its index in `commits`, per
+    /// repo.
+    ids: Vec<HashMap<String, usize>>,
+    copies: u32,
+    scanned: u32,
+    cache_error: Option<String>,
+}
+
+struct PeriodCommit {
+    repo: usize,
+    /// The local day it was authored on.
+    day: i64,
+    /// Who it is: the lowercased name (the email when there is none). One person under two
+    /// emails that `.mailmap` does not join is still one person, and so is one across repos.
+    person: String,
+    name: String,
+    email: String,
+    me: bool,
+    commit: StatCommit,
+}
+
+/// The commits of the last `days` days (all time when `days` is 0), ending today in a time zone
+/// `offset_minutes` east of UTC. A repo that cannot be read is named in [`Period::errors`];
+/// only when none can is it an error.
+fn period(
     store: &Store,
     repos: &[StatsRepo],
     days: u32,
     offset_minutes: i32,
     now: i64,
-) -> Result<Summary, GitError> {
-    let started = Instant::now();
+) -> Result<Period, GitError> {
     let all = days == 0;
     let last_days = (!all).then(|| Calendar::new(days.clamp(1, MAX_DAYS), offset_minutes, now));
     let since = last_days.map_or(0, |c| c.start());
@@ -386,28 +419,178 @@ pub fn summary(
             .unwrap_or(now);
         Calendar::since(first, offset_minutes, now)
     });
-    let (unit, time_unit) = cal.units();
-    let grid = Buckets::new(unit, &cal);
-    let spans = Buckets::new(time_unit, &cal);
     let sources: BTreeSet<&str> = reads.iter().flatten().map(|r| r.source).collect();
     let source = match sources.len() {
         0 | 1 => sources.first().copied().unwrap_or(ORIGIN).to_string(),
         _ => format!("{ORIGIN} (local branches where a repo has no origin)"),
     };
+    let mut period = Period {
+        all,
+        cal,
+        source,
+        errors: reads
+            .iter()
+            .map(|r| r.as_ref().err().map(ToString::to_string))
+            .collect(),
+        commits: Vec::new(),
+        ids: vec![HashMap::new(); repos.len()],
+        copies: 0,
+        scanned: 0,
+        cache_error: None,
+    };
+    let mut seen: HashMap<(String, i64, String), usize> = HashMap::new();
+    for (index, read) in reads.into_iter().enumerate() {
+        let Ok(read) = read else { continue };
+        period.scanned += read.scanned as u32;
+        if period.cache_error.is_none() {
+            period.cache_error = read.cache_error;
+        }
+        let mut kept = Vec::new();
+        for c in read.commits {
+            let Some(day) = cal.day(c.time) else { continue };
+            let key = (c.author.clone(), c.time, c.subject.clone());
+            if let Some(&first) = seen.get(&key) {
+                period.copies += 1;
+                period.ids[index].insert(c.oid, first);
+                continue;
+            }
+            let at = period.commits.len() + kept.len();
+            seen.insert(key, at);
+            period.ids[index].insert(c.oid.clone(), at);
+            kept.push((day, c));
+        }
+        let contacts: BTreeSet<&str> = kept.iter().map(|(_, c)| c.author.as_str()).collect();
+        let contacts: Vec<&str> = contacts.into_iter().collect();
+        let path = &repos[index].path;
+        let mapped = scan::mailmap(path, &contacts);
+        let me = refs::identity(path).unwrap_or_default();
+        for (day, c) in kept {
+            let (name, email) = mapped
+                .get(&c.author)
+                .cloned()
+                .unwrap_or_else(|| (c.author.clone(), String::new()));
+            let person = if name.is_empty() {
+                email.to_lowercase()
+            } else {
+                name.to_lowercase()
+            };
+            period.commits.push(PeriodCommit {
+                repo: index,
+                day,
+                person,
+                me: is_me(&me, &name, &email),
+                name,
+                email,
+                commit: c,
+            });
+        }
+    }
+    Ok(period)
+}
+
+/// What a period covered, for the views that read one (phase 15).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeriodInfo {
+    pub days: u32,
+    pub all: bool,
+    pub first_day: String,
+    /// How the views' charts group the days: by week up to a year, by month beyond.
+    pub unit: Unit,
+    pub buckets: Vec<String>,
+    pub source: String,
+    pub repos: Vec<RepoRef>,
+    pub commits: u32,
+    pub copies: u32,
+    pub scanned: u32,
+    pub cache_error: Option<String>,
+    pub elapsed_ms: u64,
+}
+
+/// A repo of a period: its commits, or why it could not be read.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoRef {
+    pub id: String,
+    pub name: String,
+    pub commits: u32,
+    pub error: Option<String>,
+}
+
+impl Period {
+    /// The groups the phase 15 views chart by: weeks up to a year, months beyond.
+    fn weeks_or_months(&self) -> (Unit, Buckets) {
+        let unit = if self.cal.days <= MAX_DAYS {
+            Unit::Week
+        } else {
+            Unit::Month
+        };
+        (unit, Buckets::new(unit, &self.cal))
+    }
+
+    fn info(&self, repos: &[StatsRepo], buckets: &Buckets, unit: Unit) -> PeriodInfo {
+        let mut counts = vec![0; repos.len()];
+        for c in &self.commits {
+            counts[c.repo] += 1;
+        }
+        PeriodInfo {
+            days: self.cal.days,
+            all: self.all,
+            first_day: iso(self.cal.first),
+            unit,
+            buckets: buckets.dates(),
+            source: self.source.clone(),
+            repos: repos
+                .iter()
+                .zip(&self.errors)
+                .zip(counts)
+                .map(|((r, error), commits)| RepoRef {
+                    id: r.id.clone(),
+                    name: r.name.clone(),
+                    commits,
+                    error: error.clone(),
+                })
+                .collect(),
+            commits: self.commits.len() as u32,
+            copies: self.copies,
+            scanned: self.scanned,
+            cache_error: self.cache_error.clone(),
+            elapsed_ms: 0,
+        }
+    }
+}
+
+/// Activity, `time:` totals and hotspots of the last `days` days (all time when `days` is 0),
+/// ending today in a time zone `offset_minutes` east of UTC, over one repo or several (a
+/// project). A repo that cannot be read is named in [`Summary::repos`] and the others are
+/// counted; only when none can is it an error.
+pub fn summary(
+    store: &Store,
+    repos: &[StatsRepo],
+    days: u32,
+    offset_minutes: i32,
+    now: i64,
+) -> Result<Summary, GitError> {
+    let started = Instant::now();
+    let period = period(store, repos, days, offset_minutes, now)?;
+    let cal = period.cal;
+    let (unit, time_unit) = cal.units();
+    let grid = Buckets::new(unit, &cal);
+    let spans = Buckets::new(time_unit, &cal);
 
     let mut summary = Summary {
         days: cal.days,
-        all,
+        all: period.all,
         first_day: iso(cal.first),
         unit,
         buckets: grid.dates(),
         time_unit,
         time_buckets: spans.dates(),
-        source,
+        source: period.source.clone(),
         repos: repos
             .iter()
-            .zip(&reads)
-            .map(|(r, read)| RepoTotals {
+            .zip(&period.errors)
+            .map(|(r, error)| RepoTotals {
                 id: r.id.clone(),
                 name: r.name.clone(),
                 commits: 0,
@@ -416,12 +599,12 @@ pub fn summary(
                 added: 0,
                 removed: 0,
                 per_time: vec![0.0; spans.0.len()],
-                error: read.as_ref().err().map(ToString::to_string),
+                error: error.clone(),
             })
             .collect(),
-        commits: 0,
-        copies: 0,
-        scanned: 0,
+        commits: period.commits.len() as u32,
+        copies: period.copies,
+        scanned: period.scanned,
         authors: Vec::new(),
         others: None,
         other_authors: 0,
@@ -433,64 +616,20 @@ pub fn summary(
         timed: 0,
         unread_times: 0,
         time_examples: Vec::new(),
-        cache_error: None,
+        cache_error: period.cache_error.clone(),
         elapsed_ms: 0,
     };
-
-    // The period's commits, each piece of work once (a copy in another repo too), with how each
-    // repo's .mailmap names its authors and who "me" is there.
-    let mut seen = HashSet::new();
-    let mut commits: Vec<(usize, i64, StatCommit)> = Vec::new();
-    let mut mapped = Vec::new();
-    let mut mes = Vec::new();
-    for (index, read) in reads.into_iter().enumerate() {
-        let Ok(read) = read else {
-            mapped.push(HashMap::new());
-            mes.push(Identity::default());
-            continue;
-        };
-        summary.scanned += read.scanned as u32;
-        if summary.cache_error.is_none() {
-            summary.cache_error = read.cache_error;
-        }
-        let mut contacts = BTreeSet::new();
-        for c in read.commits {
-            let Some(day) = cal.day(c.time) else { continue };
-            if !seen.insert((c.author.clone(), c.time, c.subject.clone())) {
-                summary.copies += 1;
-                continue;
-            }
-            contacts.insert(c.author.clone());
-            commits.push((index, day, c));
-        }
-        let contacts: Vec<&str> = contacts.iter().map(String::as_str).collect();
-        let path = &repos[index].path;
-        mapped.push(scan::mailmap(path, &contacts));
-        mes.push(refs::identity(path).unwrap_or_default());
-    }
-    summary.commits = commits.len() as u32;
 
     // Authors by their mailmapped name (the email when there is none).
     let mut authors: BTreeMap<String, AuthorStats> = BTreeMap::new();
     let mut files = Spots::default();
     let mut folders = Spots::default();
-    for (repo, day, c) in &commits {
-        let repo = *repo;
-        let (name, email) = mapped[repo]
-            .get(&c.author)
-            .cloned()
-            .unwrap_or_else(|| (c.author.clone(), String::new()));
-        // One person under two emails that .mailmap does not join is still one person, and so
-        // is one person across repos.
-        let id = if name.is_empty() {
-            email.to_lowercase()
-        } else {
-            name.to_lowercase()
-        };
-        let me = is_me(&mes[repo], &name, &email);
+    for pc in &period.commits {
+        let (repo, day, c) = (pc.repo, &pc.day, &pc.commit);
+        let (name, id, me) = (&pc.name, &pc.person, pc.me);
         let a = authors
             .entry(id.clone())
-            .or_insert_with(|| AuthorStats::empty(&name, &email, me, &grid, &spans, repos.len()));
+            .or_insert_with(|| AuthorStats::empty(name, &pc.email, me, &grid, &spans, repos.len()));
         a.me |= me;
         let totals = &mut summary.repos[repo];
         let bucket = grid.index(*day);
@@ -536,13 +675,13 @@ pub fn summary(
             totals.removed += removed;
             summary.added[bucket] += added;
             summary.removed[bucket] += removed;
-            files.add(repo, &f.path, added, removed, &id);
+            files.add(repo, &f.path, added, removed, id);
             let parts: Vec<&str> = f.path.split('/').collect();
             for depth in 1..parts.len().min(FOLDER_DEPTH + 1) {
                 let dir = parts[..depth].join("/");
                 // A folder counts a commit once, however many of its files it changed.
                 if dirs.insert(dir.clone()) {
-                    folders.add(repo, &dir, 0, 0, &id);
+                    folders.add(repo, &dir, 0, 0, id);
                 }
                 folders.lines(repo, &dir, added, removed);
             }

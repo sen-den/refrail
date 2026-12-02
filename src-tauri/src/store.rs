@@ -36,7 +36,14 @@ pub struct FetchRecord {
     pub auth_failed: bool,
 }
 
-const SCHEMA_VERSION: i32 = 6;
+const SCHEMA_VERSION: i32 = 7;
+
+/// Version 7 gave `stat_commit` the author's time zone and the commit a revert reverts. The
+/// stats cache is only a cache, so an older one is dropped and read again from git.
+const DROP_BEFORE_7: &str = "
+DROP TABLE IF EXISTS stat_commit;
+DROP TABLE IF EXISTS stat_file;
+";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS snapshot (
@@ -61,8 +68,10 @@ CREATE TABLE IF NOT EXISTS stat_commit (
     oid     TEXT NOT NULL,
     author  TEXT NOT NULL,
     time    INTEGER NOT NULL,
+    tz      INTEGER NOT NULL,
     subject TEXT NOT NULL,
     spent   TEXT,
+    reverts TEXT,
     PRIMARY KEY (repo, oid)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS stat_file (
@@ -108,6 +117,12 @@ CREATE TABLE IF NOT EXISTS growth_step (
     delta TEXT NOT NULL,
     PRIMARY KEY (repo, base, head)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS stat_lines (
+    repo  TEXT NOT NULL,
+    oid   TEXT NOT NULL,
+    lines BLOB NOT NULL,
+    PRIMARY KEY (repo, oid)
+) WITHOUT ROWID;
 ";
 
 /// A commit's CI as GitHub last told it.
@@ -131,10 +146,14 @@ pub struct StatCommit {
     pub author: String,
     /// Author time, seconds since the epoch.
     pub time: i64,
+    /// The author's time zone, minutes east of UTC.
+    pub tz: i32,
     pub subject: String,
     /// The values of its `time:` lines, one per line, as written; None when it has none. They
     /// are parsed when read, so a better parser applies to commits already cached.
     pub spent: Option<String>,
+    /// The commit it reverts, from git's "This reverts commit <id>." line.
+    pub reverts: Option<String>,
     /// By path.
     pub files: Vec<StatFile>,
 }
@@ -170,6 +189,9 @@ impl Store {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version < SCHEMA_VERSION {
+            if version > 0 && version < 7 {
+                conn.execute_batch(DROP_BEFORE_7)?;
+            }
             conn.execute_batch(SCHEMA)?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
@@ -247,7 +269,8 @@ impl Store {
     ) -> rusqlite::Result<HashMap<String, StatCommit>> {
         let conn = self.conn();
         let mut commit = conn.prepare_cached(
-            "SELECT author, time, subject, spent FROM stat_commit WHERE repo = ?1 AND oid = ?2",
+            "SELECT author, time, tz, subject, spent, reverts FROM stat_commit
+             WHERE repo = ?1 AND oid = ?2",
         )?;
         let mut files = conn.prepare_cached(
             "SELECT path, added, removed FROM stat_file WHERE repo = ?1 AND oid = ?2 ORDER BY path",
@@ -256,10 +279,17 @@ impl Store {
         for oid in oids {
             let row = commit
                 .query_row(params![repo, oid], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
                 })
                 .optional()?;
-            let Some((author, time, subject, spent)) = row else {
+            let Some((author, time, tz, subject, spent, reverts)) = row else {
                 continue;
             };
             let files = files
@@ -277,13 +307,51 @@ impl Store {
                     oid: oid.clone(),
                     author,
                     time,
+                    tz,
                     subject,
                     spent,
+                    reverts,
                     files,
                 },
             );
         }
         Ok(found)
+    }
+
+    /// The cached changed lines of the commits among `oids`, as [`Store::save_stat_lines`]
+    /// wrote them.
+    pub fn stat_lines(
+        &self,
+        repo: &str,
+        oids: &[String],
+    ) -> rusqlite::Result<HashMap<String, Vec<u8>>> {
+        let conn = self.conn();
+        let mut stmt =
+            conn.prepare_cached("SELECT lines FROM stat_lines WHERE repo = ?1 AND oid = ?2")?;
+        let mut found = HashMap::new();
+        for oid in oids {
+            if let Some(lines) = stmt
+                .query_row(params![repo, oid], |r| r.get::<_, Vec<u8>>(0))
+                .optional()?
+            {
+                found.insert(oid.clone(), lines);
+            }
+        }
+        Ok(found)
+    }
+
+    pub fn save_stat_lines(&self, repo: &str, lines: &[(String, Vec<u8>)]) -> rusqlite::Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        {
+            let mut insert = tx.prepare(
+                "INSERT OR REPLACE INTO stat_lines (repo, oid, lines) VALUES (?1, ?2, ?3)",
+            )?;
+            for (oid, blob) in lines {
+                insert.execute(params![repo, oid, blob])?;
+            }
+        }
+        tx.commit()
     }
 
     /// Adds scanned commits to the cache; one already there is left as it is.
@@ -292,15 +360,18 @@ impl Store {
         let tx = conn.transaction()?;
         {
             let mut commit = tx.prepare(
-                "INSERT OR IGNORE INTO stat_commit (repo, oid, author, time, subject, spent)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT OR IGNORE INTO stat_commit
+                     (repo, oid, author, time, tz, subject, spent, reverts)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             )?;
             let mut file = tx.prepare(
                 "INSERT OR IGNORE INTO stat_file (repo, oid, path, added, removed)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
             )?;
             for c in commits {
-                if commit.execute(params![repo, c.oid, c.author, c.time, c.subject, c.spent])? == 0
+                if commit.execute(params![
+                    repo, c.oid, c.author, c.time, c.tz, c.subject, c.spent, c.reverts
+                ])? == 0
                 {
                     continue;
                 }
@@ -556,8 +627,10 @@ mod tests {
             oid: "a".repeat(40),
             author: "Olga <olga@example.com>".into(),
             time: 1_700_000_000,
+            tz: 120,
             subject: "feat: x".into(),
             spent: Some("0.5h".into()),
+            reverts: Some("c".repeat(40)),
             files: vec![
                 StatFile {
                     path: "logo.png".into(),
@@ -583,6 +656,43 @@ mod tests {
         assert_eq!(found.len(), 1, "only the scanned commit is cached");
         assert_eq!(found[&commit.oid], commit);
         assert!(store.stat_commits("other", &ids).unwrap().is_empty());
+
+        store
+            .save_stat_lines("r", &[(commit.oid.clone(), vec![1, 2, 3])])
+            .unwrap();
+        let lines = store.stat_lines("r", &ids).unwrap();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[&commit.oid], [1, 2, 3]);
+    }
+
+    #[test]
+    fn an_older_stats_cache_is_dropped_and_the_rest_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("refrail.db");
+        {
+            // A version 6 store: stat_commit without the time zone, and a preference.
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE stat_commit (repo TEXT NOT NULL, oid TEXT NOT NULL,
+                     author TEXT NOT NULL, time INTEGER NOT NULL, subject TEXT NOT NULL,
+                     spent TEXT, PRIMARY KEY (repo, oid)) WITHOUT ROWID;
+                 INSERT INTO stat_commit VALUES ('r', 'a', 'Olga <o@x>', 1, 'feat: x', NULL);
+                 CREATE TABLE repo_pref (repo TEXT NOT NULL, key TEXT NOT NULL,
+                     value TEXT NOT NULL, PRIMARY KEY (repo, key)) WITHOUT ROWID;
+                 INSERT INTO repo_pref VALUES ('r', 'hidden', '1');
+                 PRAGMA user_version = 6;",
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert!(
+            store
+                .stat_commits("r", &["a".to_string()])
+                .unwrap()
+                .is_empty(),
+            "read again from git"
+        );
+        assert_eq!(store.prefs("hidden").unwrap()["r"], "1");
     }
 
     #[test]

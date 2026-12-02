@@ -33,6 +33,11 @@ pub fn git_ok(dir: &Path, args: &[&str]) -> String {
 pub type Person<'a> = (&'a str, &'a str);
 
 fn git_at(dir: &Path, args: &[&str], time: Option<i64>, who: Option<Person>) -> String {
+    git_dated(dir, args, time.map(|t| format!("{t} +0000")), who)
+}
+
+/// Like [`git_at`], with the author and committer date as git reads it (`<seconds> <+hhmm>`).
+fn git_dated(dir: &Path, args: &[&str], date: Option<String>, who: Option<Person>) -> String {
     let mut all: Vec<&str> = FIXTURE_CONFIG.to_vec();
     all.extend_from_slice(args);
     let mut cmd = git(all).cwd(dir);
@@ -43,8 +48,7 @@ fn git_at(dir: &Path, args: &[&str], time: Option<i64>, who: Option<Person>) -> 
             .env("GIT_COMMITTER_NAME", name)
             .env("GIT_COMMITTER_EMAIL", email);
     }
-    if let Some(t) = time {
-        let date = format!("{t} +0000");
+    if let Some(date) = date {
         cmd = cmd
             .env("GIT_AUTHOR_DATE", &date)
             .env("GIT_COMMITTER_DATE", &date);
@@ -110,6 +114,36 @@ impl Sandbox {
         let t = self.clock.get() + 1;
         self.clock.set(t);
         git_at(repo, &["commit", "-q", "-m", message], Some(t), who);
+        git_ok(repo, &["rev-parse", "HEAD"]).trim().to_string()
+    }
+
+    /// Writes `files` (path and content; an empty content deletes the file) and commits them
+    /// with `message` at `time` in the time zone `tz` (`+0200`), by `who` or the fixture
+    /// identity. Returns the commit's id.
+    pub fn commit_at(
+        &self,
+        repo: &Path,
+        files: &[(&str, &str)],
+        message: &str,
+        (time, tz): (i64, &str),
+        who: Option<Person>,
+    ) -> String {
+        for (path, content) in files {
+            if content.is_empty() {
+                git_ok(repo, &["rm", "-q", path]);
+                continue;
+            }
+            let full = repo.join(path);
+            fs::create_dir_all(full.parent().unwrap()).unwrap();
+            fs::write(&full, content).unwrap();
+            git_ok(repo, &["add", path]);
+        }
+        git_dated(
+            repo,
+            &["commit", "-q", "-m", message],
+            Some(format!("{time} {tz}")),
+            who,
+        );
         git_ok(repo, &["rev-parse", "HEAD"]).trim().to_string()
     }
 

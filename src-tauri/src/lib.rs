@@ -46,6 +46,8 @@ use crate::refs::{Identity, Refs};
 use crate::schedule::{RepoStatus, Schedule, ScheduleInfo, Sink, Target, Totals};
 use crate::settings::Settings;
 use crate::stats::board::RepoBoard;
+use crate::stats::churn::Churn;
+use crate::stats::patterns::Patterns;
 use crate::stats::{StatsRepo, Summary};
 use crate::store::Store;
 use crate::watch::RefWatcher;
@@ -650,6 +652,42 @@ async fn stats_summary(
     .await
 }
 
+/// Patterns in the last `days` days (all time when 0): commit types and scopes, change
+/// coupling, reverts and quick fixes, tests alongside code, and the weekday-by-hour rhythm.
+/// `zone` lists when the viewer's clock changes its offset, (seconds, minutes east of UTC), so
+/// the rhythm keeps daylight saving time.
+#[tauri::command]
+async fn stats_patterns(
+    app: AppHandle,
+    repos: Vec<StatsRepo>,
+    days: u32,
+    offset: i32,
+    zone: Vec<(i64, i32)>,
+) -> Result<Patterns, String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        stats::patterns::patterns(&state.store, &repos, days, offset, &zone, now())
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// The churn of the last `days` days (all time when 0): the lines added that were removed or
+/// rewritten within three weeks. The first read of a commit's lines runs `git log -p`.
+#[tauri::command]
+async fn stats_churn(
+    app: AppHandle,
+    repos: Vec<StatsRepo>,
+    days: u32,
+    offset: i32,
+) -> Result<Churn, String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        stats::churn::churn(&state.store, &repos, days, offset, now()).map_err(|e| e.to_string())
+    })
+    .await
+}
+
 /// The branch board of each repo: origin's branches with a commit in the last `days` days (all
 /// of them when 0).
 #[tauri::command]
@@ -1039,6 +1077,8 @@ pub fn run() {
             op_run,
             stats_summary,
             stats_board,
+            stats_patterns,
+            stats_churn,
             code_insights,
             github_status,
             github_save_token,

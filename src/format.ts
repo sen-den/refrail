@@ -35,3 +35,11 @@ export const isWindows = navigator.userAgent.includes("Windows");
 export function displayPath(path: string): string {
   return isWindows ? path.split("/").join("\\") : path;
 }
+
+/**
+ * The width of a table cell's bar for a fraction of the biggest value. It scales within the
+ * room the cell leaves beside its number (44px), so every bar keeps its proportion.
+ */
+export function barWidth(fraction: number): string {
+  return `calc((100% - 44px) * ${Math.max(0, Math.min(1, fraction))})`;
+}

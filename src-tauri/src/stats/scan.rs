@@ -13,8 +13,8 @@ use crate::store::{StatCommit, StatFile, Store};
 const BATCH: usize = 1000;
 
 /// One commit per record: `\x1e` starts it, then NUL-terminated fields, then git's `-z`
-/// numstat entries.
-const FORMAT: &str = "--format=%x1e%H%x00%an <%ae>%x00%at%x00%s%x00%B%x00";
+/// numstat entries. With `--date=raw` the author date is `<seconds> <+hhmm>`.
+const FORMAT: &str = "--format=%x1e%H%x00%an <%ae>%x00%ad%x00%s%x00%B%x00";
 
 /// What a scan found, and how much of it came from the cache.
 pub struct Scanned {
@@ -76,6 +76,7 @@ fn read(repo: &Path, oids: &[String]) -> Result<Vec<StatCommit>, GitError> {
         "--no-show-signature",
         "--no-color",
         "--encoding=UTF-8",
+        "--date=raw",
         FORMAT,
     ])
     .cwd(repo)
@@ -98,12 +99,15 @@ fn parse(text: &str) -> Vec<StatCommit> {
             break;
         };
         let values = spent::values(body);
+        let (time, tz) = raw_date(time);
         let mut commit = StatCommit {
             oid: oid.to_string(),
             author: author.to_string(),
-            time: time.parse().unwrap_or(0),
+            time,
+            tz,
             subject: subject.to_string(),
             spent: (!values.is_empty()).then(|| values.join("\n")),
+            reverts: reverted(body),
             files: Vec::new(),
         };
         // Numstat entries up to the next record: `added\tremoved\tpath`, or for a rename
@@ -137,6 +141,34 @@ fn parse(text: &str) -> Vec<StatCommit> {
         commits.push(commit);
     }
     commits
+}
+
+/// `1700000000 +0200` → seconds since the epoch and minutes east of UTC.
+fn raw_date(raw: &str) -> (i64, i32) {
+    let mut parts = raw.split_whitespace();
+    let time = parts.next().and_then(|t| t.parse().ok()).unwrap_or(0);
+    let tz = parts
+        .next()
+        .filter(|z| z.len() == 5)
+        .and_then(|z| {
+            let sign = if z.starts_with('-') { -1 } else { 1 };
+            let hours: i32 = z[1..3].parse().ok()?;
+            let minutes: i32 = z[3..5].parse().ok()?;
+            Some(sign * (hours * 60 + minutes))
+        })
+        .unwrap_or(0);
+    (time, tz)
+}
+
+/// The commit named by git's "This reverts commit <id>." line, which `git revert` writes.
+fn reverted(body: &str) -> Option<String> {
+    const MARK: &str = "This reverts commit ";
+    let start = body.find(MARK)? + MARK.len();
+    let oid: String = body[start..]
+        .chars()
+        .take_while(char::is_ascii_hexdigit)
+        .collect();
+    (oid.len() >= 7).then_some(oid)
 }
 
 /// Non-merge commits the refs reach whose committer date is `since` or later, newest first.
@@ -192,15 +224,20 @@ mod tests {
         let a = "a".repeat(40);
         let b = "b".repeat(40);
         let text = format!(
-            "\u{1e}{a}\0Olga <o@x>\x001700000000\0feat: two\0feat: two\n\ntime: 0.5h\n\0\0\n\
+            "\u{1e}{a}\0Olga <o@x>\x001700000000 +0230\0feat: two\0feat: two\n\ntime: 0.5h\n\0\0\n\
              -\t-\tlogo.png\x001\t0\t\0old.txt\0new.txt\0\
-             \u{1e}{b}\0Ivan <i@x>\x001700000001\0empty\0empty\n\0\0\
+             \u{1e}{b}\0Ivan <i@x>\x001700000001 -0700\0Revert \"feat: two\"\0Revert \"feat: two\"\n\n\
+             This reverts commit {a}.\n\0\0\
              \u{1e}{a}"
         );
         let commits = parse(&text);
         assert_eq!(commits.len(), 2, "a cut-off last record is dropped");
         assert_eq!(commits[0].author, "Olga <o@x>");
         assert_eq!(commits[0].time, 1_700_000_000);
+        assert_eq!(commits[0].tz, 150);
+        assert_eq!(commits[1].tz, -420);
+        assert_eq!(commits[0].reverts, None);
+        assert_eq!(commits[1].reverts.as_deref(), Some(a.as_str()));
         assert_eq!(commits[0].spent.as_deref(), Some("0.5h"));
         assert_eq!(
             commits[0].files,

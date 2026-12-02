@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState, type PointerEvent, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ago } from "../RepoRail";
-import { displayPath, isoDate } from "../format";
+import { barWidth, displayPath, isoDate } from "../format";
 import { CiMark, open } from "../github";
 import CodeView from "./CodeView";
+import PatternsView from "./PatternsView";
 import type {
   AuthorStats,
   Board,
@@ -20,7 +21,7 @@ import type {
   StatsUnit,
 } from "../types";
 
-const SECTIONS = ["Branches", "Activity", "Time", "Hotspots", "Code"] as const;
+const SECTIONS = ["Branches", "Activity", "Time", "Hotspots", "Patterns", "Code"] as const;
 type Section = (typeof SECTIONS)[number];
 /** Days, 0 for all time. */
 const PERIODS: { days: number; label: string }[] = [
@@ -238,6 +239,10 @@ export default function StatsView({ scope, version, onJump, onOperation, onShowP
   const failed = (needBoard && shownBoard?.error) || (needSummary && shownSummary?.error);
   if (section === "Code") {
     body = <CodeView scope={scope} version={version} showTip={showTip} onShowPath={onShowPath} />;
+  } else if (section === "Patterns") {
+    body = (
+      <PatternsView scope={scope} days={days} version={version} showTip={showTip} onShowPath={onShowPath} onShowAuthor={onShowAuthor} onJump={onJump} />
+    );
   } else if (failed) {
     body = <div className="placeholder error">{failed}</div>;
   } else if ((needBoard && !shownBoard?.data) || (needSummary && !shownSummary?.data)) {
@@ -274,7 +279,7 @@ export default function StatsView({ scope, version, onJump, onOperation, onShowP
         cacheError: shownBoard.data.map((b) => b.board?.cacheError).find(Boolean) ?? null,
       }
     : null;
-  const meta = section === "Code" ? null : section === "Branches" ? boardMeta : shownSummary?.data;
+  const meta = section === "Code" || section === "Patterns" ? null : section === "Branches" ? boardMeta : shownSummary?.data;
   return (
     <div
       className="stats"
@@ -1165,7 +1170,7 @@ function Hotspots({
                   <td className="path">{displayPath(h.path)}</td>
                   {project && <td className="repo-cell">{totals?.name}</td>}
                   <td className="num bar-cell">
-                    <span className="inline-bar" style={{ width: `${(h.commits / maxCommits) * 100}%` }} />
+                    <span className="inline-bar" style={{ width: barWidth(h.commits / maxCommits) }} />
                     <span>{count(h.commits)}</span>
                   </td>
                   <td className="num">{h.added > 0 ? `+${count(h.added)}` : "0"}</td>

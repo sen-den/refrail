@@ -1,7 +1,7 @@
 import { useEffect, useState, type PointerEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ago } from "../RepoRail";
-import { displayPath } from "../format";
+import { barWidth, displayPath } from "../format";
 import type { CodeInsights, GrowthSeries, Repo } from "../types";
 import type { StatsScope } from "./StatsView";
 
@@ -161,7 +161,7 @@ function Survival({ c, project, showTip }: { c: CodeInsights; project: boolean; 
                 {a.name}
               </td>
               <td className="num bar-cell">
-                <span className="inline-bar" style={{ width: `${(a.lines / maxLines) * 100}%` }} />
+                <span className="inline-bar" style={{ width: barWidth(a.lines / maxLines) }} />
                 <span>{count(a.lines)}</span>
               </td>
               <td className="num">{percent(a.lines, c.lines)}</td>

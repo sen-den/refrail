@@ -2074,6 +2074,84 @@ textarea {
   white-space: nowrap;
 }
 
+/* Patterns: churn, coupling, fixes, tests, types, rhythm */
+
+.patterns-view {
+  padding-top: 0;
+}
+
+.patterns-view > .stats-subbar {
+  flex-wrap: wrap;
+}
+
+.patterns-meta {
+  font-size: 12px;
+}
+
+.patterns-body {
+  transition: opacity 0.15s;
+}
+
+.patterns-body.stale {
+  opacity: 0.55;
+}
+
+.bars-chart {
+  display: block;
+  width: 100%;
+  max-width: 1100px;
+  height: auto;
+}
+
+.bars-chart .grid {
+  stroke: var(--viz-baseline);
+  stroke-width: 1;
+}
+
+.bars-chart .axis {
+  fill: var(--muted);
+  font-size: 11px;
+}
+
+/* A 1px surface line between stacked segments. */
+.bars-chart .seg {
+  stroke: var(--bg);
+  stroke-width: 1;
+}
+
+.bars-chart .col.faded {
+  opacity: 0.45;
+}
+
+.bars-chart .col.on {
+  filter: brightness(1.25);
+}
+
+.bars-chart .hit {
+  fill: transparent;
+}
+
+.stats-table.fixes .subject {
+  max-width: 420px;
+}
+
+.stats-table .nowrap {
+  white-space: nowrap;
+}
+
+.stats-table.coupling button.path {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.stats-table tr.chosen td {
+  background: var(--hover);
+}
+
+.heatmap.rhythm {
+  max-width: 900px;
+}
+
 /* A branch named in several repos: one name cell over its repos' rows. */
 .project-board td.branch-name[rowspan] {
   vertical-align: top;
@@ -2256,23 +2334,22 @@ textarea {
   margin-top: 2px;
 }
 
-.stats-table.hot .bar-cell {
+.stats-table .bar-cell {
   position: relative;
   min-width: 120px;
 }
 
-.stats-table.hot .inline-bar {
+.stats-table .inline-bar {
   position: absolute;
   left: 0;
   top: 5px;
   bottom: 5px;
-  max-width: calc(100% - 44px);
   background: var(--viz-series);
   opacity: 0.35;
   border-radius: 0 3px 3px 0;
 }
 
-.stats-table.hot .bar-cell span:last-child {
+.stats-table .bar-cell span:last-child {
   position: relative;
 }
 

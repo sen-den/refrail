@@ -427,6 +427,91 @@ export type FolderOwners = {
 /** `folded`: the series past the biggest seven, summed ("4 more"). */
 export type GrowthSeries = { name: string; values: number[]; folded: boolean };
 
+/** What a phase 15 view's period covered (stats::PeriodInfo); buckets by week or month. */
+export type PeriodInfo = {
+  days: number;
+  all: boolean;
+  firstDay: string;
+  unit: StatsUnit;
+  buckets: string[];
+  source: string;
+  repos: { id: string; name: string; commits: number; error: string | null }[];
+  commits: number;
+  copies: number;
+  scanned: number;
+  cacheError: string | null;
+  elapsedMs: number;
+};
+
+/** Patterns in the history (stats::patterns::Patterns). */
+export type Patterns = {
+  period: PeriodInfo;
+  types: {
+    kinds: { name: string; commits: number; perBucket: number[] }[];
+    others: { name: string; count: number }[];
+    scopes: { name: string; commits: number; feats: number; fixes: number; hours: number; timed: number }[];
+    scoped: number;
+    otherScopes: number;
+  };
+  coupling: { files: CouplingPair[]; folders: CouplingPair[]; maxFiles: number; broad: number; minShared: number };
+  fixes: {
+    windowDays: number;
+    feats: number;
+    fixes: number;
+    featsFixed: number;
+    quick: { fix: CommitRef; feat: CommitRef; overlap: number; files: string[] }[];
+    quickCount: number;
+    reverts: { revert: CommitRef; reverted: CommitRef | null; subject: string | null }[];
+    revertCount: number;
+    authors: { name: string; email: string; me: boolean; feats: number; fixed: number; fixes: number; reverted: number }[];
+  };
+  tests: {
+    codeCommits: number;
+    withTests: number;
+    testsOnly: number;
+    codeLines: number;
+    testLines: number;
+    perBucketCode: number[];
+    perBucketWith: number[];
+    authors: TestShare[];
+    scopes: TestShare[];
+    repos: TestShare[];
+  };
+  rhythm: {
+    team: number[];
+    teamOwn: number[];
+    people: { name: string; email: string; me: boolean; commits: number; grid: number[]; gridOwn: number[] }[];
+    zones: { minutes: number; commits: number }[];
+  };
+};
+
+/** `byDay`: across repos, `shared` counts the days one person changed both. */
+export type CouplingPair = {
+  a: { repo: number; path: string; changes: number };
+  b: { repo: number; path: string; changes: number };
+  shared: number;
+  byDay: boolean;
+};
+
+export type CommitRef = { repo: number; oid: string; subject: string; author: string; me: boolean; time: number };
+
+export type TestShare = { name: string; email: string; me: boolean; codeCommits: number; withTests: number; codeLines: number; testLines: number };
+
+/** Lines added and rewritten within three weeks (stats::churn::Churn). */
+export type Churn = {
+  period: PeriodInfo;
+  windowDays: number;
+  added: number;
+  churned: number;
+  byOthers: number;
+  perBucketAdded: number[];
+  perBucketChurned: number[];
+  openFrom: string;
+  authors: { name: string; email: string; me: boolean; added: number; churned: number; byOthers: number }[];
+  folders: { repo: number; path: string; added: number; churned: number }[];
+  linesScanned: number;
+};
+
 /** One repo's branch board in a repo's or a project's Stats (stats::board::RepoBoard). */
 export type RepoBoard = { id: string; name: string; board: Board | null; error: string | null };
 
