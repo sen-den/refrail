@@ -14,9 +14,9 @@ pub struct TipFile {
     pub lines: u32,
 }
 
-/// A file's lines by who wrote them and in which month: (`Name <email>` as committed,
-/// `YYYY-MM` of the author time in UTC, lines).
-pub type Runs = Vec<(String, String, u32)>;
+/// A file's lines by who wrote them and on which day: (`Name <email>` as committed, the
+/// author time's [`day`], lines). A day of 0 is a commit whose time blame did not give.
+pub type Runs = Vec<(String, u32, u32)>;
 
 /// Files no one writes by hand, left out of every count: lock files, minified files and source
 /// maps, and anything under a vendor folder.
@@ -125,6 +125,11 @@ pub fn blame(repo: &Path, tip: &str, path: &str) -> Result<Runs, GitError> {
     Ok(parse(&String::from_utf8_lossy(&out)))
 }
 
+/// Days since 1970-01-01 of a time in seconds, in UTC.
+pub fn day(time: i64) -> u32 {
+    u32::try_from(time.div_euclid(86_400)).unwrap_or(0)
+}
+
 /// `YYYY-MM` of a time in seconds, in UTC.
 pub fn month(time: i64) -> String {
     let (y, m, _) = crate::stats::civil(time.div_euclid(86_400));
@@ -134,8 +139,8 @@ pub fn month(time: i64) -> String {
 /// Reads `git blame --incremental`: a group line (`<oid> <orig> <final> <lines>`), the commit's
 /// headers the first time the commit appears, and `filename` closing the group.
 fn parse(text: &str) -> Runs {
-    let mut commits: HashMap<String, (String, String)> = HashMap::new();
-    let mut lines: BTreeMap<(String, String), u32> = BTreeMap::new();
+    let mut commits: HashMap<String, (String, u32)> = HashMap::new();
+    let mut lines: BTreeMap<(String, u32), u32> = BTreeMap::new();
     let mut group: Option<(String, u32)> = None;
     let (mut name, mut mail, mut time) = (String::new(), String::new(), None::<i64>);
     for line in text.lines() {
@@ -160,12 +165,12 @@ fn parse(text: &str) -> Runs {
             if let Some(t) = time
                 && !commits.contains_key(&oid)
             {
-                commits.insert(oid.clone(), (format!("{name} {mail}"), month(t)));
+                commits.insert(oid.clone(), (format!("{name} {mail}"), day(t)));
             }
             let key = commits
                 .get(&oid)
                 .cloned()
-                .unwrap_or_else(|| ("Unknown <>".to_string(), String::new()));
+                .unwrap_or_else(|| ("Unknown <>".to_string(), 0));
             *lines.entry(key).or_default() += count;
         }
     }
@@ -207,8 +212,9 @@ mod tests {
         assert_eq!(
             parse(&text),
             vec![
-                ("Ivan <ivan@x>".to_string(), "2020-09".to_string(), 1),
-                ("Olga <olga@x>".to_string(), "2023-11".to_string(), 5),
+                // 2020-09-13 and 2023-11-14.
+                ("Ivan <ivan@x>".to_string(), 18_518, 1),
+                ("Olga <olga@x>".to_string(), 19_675, 5),
             ]
         );
     }
@@ -247,6 +253,9 @@ mod tests {
         assert_eq!(by["Olga <olga@example.com>"], 1);
         assert_eq!(by["Test <test@example.com>"], 1);
         // The sandbox clock starts at 2023-11-14.
-        assert!(runs.iter().all(|(_, m, _)| m == "2023-11"));
+        assert!(
+            runs.iter()
+                .all(|(_, d, _)| month(i64::from(*d) * 86_400) == "2023-11")
+        );
     }
 }

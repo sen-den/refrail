@@ -85,6 +85,47 @@ pub struct DiffLine {
 /// Options every diff here runs with.
 const DIFF_OPTIONS: [&str; 4] = ["--no-color", "--no-ext-diff", "--no-textconv", "-M"];
 
+/// How a file's diff is read: the viewer's choices.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Options {
+    /// The whole file as context, rather than three lines around each change.
+    #[serde(default)]
+    pub whole: bool,
+    #[serde(default)]
+    pub whitespace: Whitespace,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Whitespace {
+    #[default]
+    Keep,
+    /// `-w`: a line whose only change is whitespace is unchanged.
+    Ignore,
+    /// `-w --ignore-blank-lines`: added or removed blank lines are unchanged too.
+    IgnoreLines,
+}
+
+/// Context larger than any file the viewer draws (a patch is cut at [`MAX_LINES`]), so the one
+/// hunk holds the whole file.
+const WHOLE_FILE: &str = "--unified=1000000";
+
+impl Options {
+    fn args(self) -> Vec<&'static str> {
+        let mut args = Vec::new();
+        if self.whole {
+            args.push(WHOLE_FILE);
+        }
+        match self.whitespace {
+            Whitespace::Keep => {}
+            Whitespace::Ignore => args.push("-w"),
+            Whitespace::IgnoreLines => args.extend(["-w", "--ignore-blank-lines"]),
+        }
+        args
+    }
+}
+
 fn check_ref(name: &str) -> Result<(), GitError> {
     let is_oid = (4..=64).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_hexdigit());
     let is_ref = name.starts_with("refs/")
@@ -146,12 +187,13 @@ pub fn files(repo: &Path, spec: &DiffSpec) -> Result<Vec<FileChange>, GitError> 
     }
 }
 
-/// The diff of one file (and its old name, for a rename) under a spec.
+/// The diff of one file (and its old name, for a rename) under a spec, read as the viewer asks.
 pub fn file_diff(
     repo: &Path,
     spec: &DiffSpec,
     path: &str,
     old_path: Option<&str>,
+    options: Options,
 ) -> Result<FileDiff, GitError> {
     check_spec(spec)?;
     let mut paths = vec![path.to_string()];
@@ -159,13 +201,14 @@ pub fn file_diff(
     match spec {
         DiffSpec::Compare { base, head } => {
             let range = format!("{base}...{head}");
-            let text = diff_text(repo, &["diff"], &[range.as_str()], &paths)?;
+            let text = diff_text(repo, &["diff"], options, &[range.as_str()], &paths)?;
             Ok(whole(parse_patches(&text)))
         }
         DiffSpec::Commits { oids } if oids.len() == 1 => {
             let text = diff_text(
                 repo,
                 &["show", "--format=", "--diff-merges=first-parent"],
+                options,
                 &[oids[0].as_str()],
                 &paths,
             )?;
@@ -187,6 +230,7 @@ pub fn file_diff(
                 let text = diff_text(
                     repo,
                     &["diff"],
+                    options,
                     &[base.as_str(), details[0].oid.as_str()],
                     &paths,
                 )?;
@@ -206,6 +250,7 @@ pub fn file_diff(
                     "--diff-merges=first-parent",
                     "-p",
                 ],
+                options,
                 &revs,
                 &paths,
             )?;
@@ -226,16 +271,18 @@ fn whole((patches, truncated): (Vec<Patch>, bool)) -> FileDiff {
     }
 }
 
-/// Runs a diff-printing command with the shared options, revisions after
+/// Runs a diff-printing command with the shared options and the viewer's, revisions after
 /// `--end-of-options`, and paths after `--`.
 fn diff_text(
     repo: &Path,
     command: &[&str],
+    options: Options,
     revs: &[&str],
     paths: &[String],
 ) -> Result<String, GitError> {
     let mut args: Vec<&str> = command.to_vec();
     args.extend(DIFF_OPTIONS);
+    args.extend(options.args());
     args.push("--end-of-options");
     args.extend(revs);
     args.push("--");
@@ -514,6 +561,7 @@ mod tests {
                 },
                 path,
                 None,
+                Options::default(),
             )
             .unwrap()
         };
@@ -531,14 +579,35 @@ mod tests {
             oids: oids.iter().map(|o| o.to_string()).collect(),
         };
         // c3, c2, c1 form a chain: one diff from c1's parent to c3.
-        let chain = file_diff(&repo, &commits(&[&c[4], &c[3], &c[2]]), "f.txt", None).unwrap();
+        let chain = file_diff(
+            &repo,
+            &commits(&[&c[4], &c[3], &c[2]]),
+            "f.txt",
+            None,
+            Options::default(),
+        )
+        .unwrap();
         assert!(chain.combined);
         assert_eq!(kinds(&chain), ["-one", "+three"]);
         // The chain starting at the root diffs against the empty tree.
-        let from_root = file_diff(&repo, &commits(&[&c[1], &c[0]]), "f.txt", None).unwrap();
+        let from_root = file_diff(
+            &repo,
+            &commits(&[&c[1], &c[0]]),
+            "f.txt",
+            None,
+            Options::default(),
+        )
+        .unwrap();
         assert_eq!(kinds(&from_root), ["+one"]);
         // c3 and c1 without c2: each commit's own change, oldest first.
-        let gaps = file_diff(&repo, &commits(&[&c[4], &c[2]]), "f.txt", None).unwrap();
+        let gaps = file_diff(
+            &repo,
+            &commits(&[&c[4], &c[2]]),
+            "f.txt",
+            None,
+            Options::default(),
+        )
+        .unwrap();
         assert!(!gaps.combined);
         let per: Vec<(Option<String>, Option<String>)> = gaps
             .sections
@@ -554,7 +623,14 @@ mod tests {
         );
         assert_eq!(kinds(&gaps), ["-one", "+two", "-two", "+three"]);
         // A commit of the selection that misses the file has no section.
-        let with_other = file_diff(&repo, &commits(&[&c[4], &c[3], &c[1]]), "f.txt", None).unwrap();
+        let with_other = file_diff(
+            &repo,
+            &commits(&[&c[4], &c[3], &c[1]]),
+            "f.txt",
+            None,
+            Options::default(),
+        )
+        .unwrap();
         assert_eq!(with_other.sections.len(), 2);
     }
 
@@ -589,13 +665,65 @@ mod tests {
             ],
             "main's own commit after the fork is not part of the comparison"
         );
-        let diff = file_diff(&repo, &spec, "feature.txt", None).unwrap();
+        let diff = file_diff(&repo, &spec, "feature.txt", None, Options::default()).unwrap();
         assert_eq!(kinds(&diff), ["+feature work"]);
-        let moved = file_diff(&repo, &spec, "moved.txt", Some("shared.txt")).unwrap();
+        let moved = file_diff(
+            &repo,
+            &spec,
+            "moved.txt",
+            Some("shared.txt"),
+            Options::default(),
+        )
+        .unwrap();
         let patch = &moved.sections[0].patches[0];
         assert_eq!(patch.old_path.as_deref(), Some("shared.txt"));
         assert_eq!(patch.new_path.as_deref(), Some("moved.txt"));
         assert!(patch.notes.iter().any(|n| n == "rename from shared.txt"));
+    }
+
+    #[test]
+    fn reads_the_whole_file_and_leaves_whitespace_out_when_asked() {
+        let sb = Sandbox::new();
+        let repo = sb.repo("repo");
+        let before: String = (1..=40).map(|i| format!("line {i}\n")).collect();
+        std::fs::write(repo.join("f.txt"), &before).unwrap();
+        git_ok(&repo, &["add", "f.txt"]);
+        sb.git_timed(&repo, &["commit", "-q", "-m", "forty"]);
+        let after = before
+            .replace("line 3\n", "line 3\n\n")
+            .replace("line 20\n", "line twenty\n")
+            .replace("line 35\n", "line  35\n");
+        std::fs::write(repo.join("f.txt"), &after).unwrap();
+        git_ok(&repo, &["add", "f.txt"]);
+        sb.git_timed(&repo, &["commit", "-q", "-m", "edits"]);
+        let head = git_ok(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        let spec = DiffSpec::Commits { oids: vec![head] };
+        let read = |whole: bool, whitespace: Whitespace| {
+            let d = file_diff(&repo, &spec, "f.txt", None, Options { whole, whitespace }).unwrap();
+            let hunks = d.sections[0].patches[0].hunks.len();
+            let changed: Vec<String> = kinds(&d)
+                .into_iter()
+                .filter(|k| !k.starts_with(' '))
+                .collect();
+            (hunks, kinds(&d).len(), changed)
+        };
+        let (hunks, lines, changed) = read(false, Whitespace::Keep);
+        assert_eq!(
+            changed,
+            ["+", "-line 20", "+line twenty", "-line 35", "+line  35"]
+        );
+        assert!(hunks == 3 && lines < 41, "three lines around each change");
+        let (hunks, lines, _) = read(true, Whitespace::Keep);
+        assert_eq!(
+            (hunks, lines),
+            (1, 43),
+            "38 unchanged lines and 5 changed, in one hunk"
+        );
+        let (_, _, changed) = read(false, Whitespace::Ignore);
+        assert_eq!(changed, ["+", "-line 20", "+line twenty"]);
+        // git still prints a blank line's change inside a hunk, so only apart from the others.
+        let (_, _, changed) = read(false, Whitespace::IgnoreLines);
+        assert_eq!(changed, ["-line 20", "+line twenty"]);
     }
 
     #[test]
@@ -614,7 +742,8 @@ mod tests {
                     oids: vec!["HEAD".into()]
                 },
                 "README.md",
-                None
+                None,
+                Options::default()
             )
             .is_err()
         );

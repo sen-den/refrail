@@ -10,13 +10,15 @@ import {
   holders,
   isLeaf,
   layout,
+  GRAINS,
   mainOwner,
-  monthEnd,
   PEOPLE_MAX,
   SHARED_MIN,
   SHOWN_MAX,
   strongest,
+  replaySteps,
   totalsAt,
+  type Grain,
   type Pair,
   type Shown,
   type ShownKind,
@@ -31,13 +33,13 @@ const TEXT = "#d1d3d8";
 const MUTED = "#868a91";
 const TREE_LINK = "#3a3c41";
 const COUPLE_LINK = "#c9ccd2";
-const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const PEOPLE_KEY = "stats.map.people";
 const LINKS_KEY = "stats.map.links";
+const GRAIN_KEY = "stats.map.step";
 /** While blame reads in the background, the map is asked for again this often. */
 const POLL_MS = 5000;
-/** A month of the replay. */
-const PLAY_MS = 350;
+/** A step of the replay, by its length. */
+const PLAY_MS: Record<Grain, number> = { week: 120, month: 350, quarter: 700 };
 /** A share of the canvas the circles of the whole tip cover at the first look. */
 const COVER = 0.12;
 /** A person is joined to this many of the nodes they hold the most of, the biggest. */
@@ -46,15 +48,11 @@ const PERSON_LINKS = 8;
 const count = (n: number) => Math.round(n).toLocaleString("en-US");
 const plural = (n: number, one: string, many: string) => `${count(n)} ${Math.round(n) === 1 ? one : many}`;
 const percent = (part: number, whole: number) => (whole > 0 ? `${Math.round((part / whole) * 100)}%` : "—");
-const monthName = (ym: string) => {
-  const [y, m] = ym.split("-").map(Number);
-  return `${MONTH_NAMES[m - 1]} ${y}`;
-};
 const personColor = (p: number) => (p >= 0 && p < SERIES.length ? SERIES[p] : OTHER);
 
 type Props = {
   scope: StatsScope;
-  /** The period of the links: the commits of this many days up to the month shown (0: all). */
+  /** The period of the links: the commits of this many days up to the step shown (0: all). */
   days: number;
   /** Bumped when a repo's refs move. */
   version: number;
@@ -75,15 +73,15 @@ type Memory = {
   view: View | null;
   /** The view was panned or zoomed by hand: a first look does not fit it. */
   touched: boolean;
-  /** The month shown; null for the latest. */
-  month: number | null;
+  /** The end of the step shown (days since 1970-01-01, excluded); null for now. */
+  until: number | null;
   scale: number | null;
   selected: string | null;
 };
 const memories = new Map<string, Memory>();
 function memoryOf(id: string): Memory {
   let m = memories.get(id);
-  if (!m) memories.set(id, (m = { open: new Set(), opened: false, pos: new Map(), view: null, touched: false, month: null, scale: null, selected: null }));
+  if (!m) memories.set(id, (m = { open: new Set(), opened: false, pos: new Map(), view: null, touched: false, until: null, scale: null, selected: null }));
   return m;
 }
 
@@ -147,12 +145,17 @@ function MapBody({
   onShowPath: (repo: Repo, path: string) => void;
   onShowAuthor: ((name: string) => void) | null;
 }) {
-  const latest = data.months.length - 1;
-  const [month, setMonthState] = useState(() => Math.min(memory.month ?? latest, latest));
+  const [grain, setGrainState] = useState<Grain>(() => {
+    const g = localStorage.getItem(GRAIN_KEY) as Grain | null;
+    return g && GRAINS.includes(g) ? g : "month";
+  });
+  const steps = useMemo(() => replaySteps(data, grain), [data, grain]);
+  const latest = steps.length - 1;
+  const [until, setUntilState] = useState(memory.until);
   const tree = useMemo(() => deriveTree(data), [data]);
   const [open, setOpenState] = useState<Set<string>>(() => {
     if (!memory.opened) {
-      memory.open = firstOpen(data, tree, totalsAt(data, tree, latest));
+      memory.open = firstOpen(data, tree, totalsAt(data, tree, Infinity));
       memory.opened = true;
     }
     return new Set(memory.open);
@@ -163,9 +166,20 @@ function MapBody({
   const [hover, setHover] = useState<{ key: string; x: number; y: number } | null>(null);
   const [playing, setPlaying] = useState(false);
 
-  const setMonth = (m: number) => {
-    memory.month = m >= latest ? null : m;
-    setMonthState(m);
+  const setStep = (i: number) => {
+    memory.until = i >= latest ? null : steps[i].end;
+    setUntilState(memory.until);
+  };
+  // Another length of step keeps the moment shown: the step holding its last day.
+  const setGrain = (g: Grain) => {
+    localStorage.setItem(GRAIN_KEY, g);
+    setGrainState(g);
+    if (memory.until !== null) {
+      const next = replaySteps(data, g);
+      const i = next.findIndex((s) => s.end >= memory.until!);
+      memory.until = i < 0 || i >= next.length - 1 ? null : next[i].end;
+      setUntilState(memory.until);
+    }
   };
   const setOpen = (next: Set<string>) => {
     memory.open = next;
@@ -175,14 +189,16 @@ function MapBody({
     memory.selected = k;
     setSelectedState(k);
   };
-  // The latest month follows new data; a month of the replay stays.
-  const shownMonth = memory.month === null ? latest : Math.min(month, latest);
+  // Now follows new data; a step of the replay stays.
+  const at = until === null ? latest : Math.min(latest, Math.max(0, steps.findIndex((s) => s.end >= until)));
+  const past = at < latest;
+  const untilDay = past ? steps[at].end - data.firstDay : Infinity;
 
-  const totals = useMemo(() => totalsAt(data, tree, shownMonth), [data, tree, shownMonth]);
+  const totals = useMemo(() => totalsAt(data, tree, untilDay), [data, tree, untilDay]);
   const lay = useMemo(() => layout(data, tree, totals, open), [data, tree, totals, open]);
-  const held = useMemo(() => holders(data, tree, lay, shownMonth), [data, tree, lay, shownMonth]);
+  const held = useMemo(() => holders(data, tree, lay, untilDay), [data, tree, lay, untilDay]);
   const owners = useMemo(() => held.map(mainOwner), [held]);
-  const to = shownMonth >= latest ? loadedAt : monthEnd(data.months[shownMonth]);
+  const to = past ? steps[at].end * 86_400 : loadedAt;
   const from = days > 0 ? to - days * 86_400 : -Infinity;
   const coup = useMemo(() => coupling(data, lay, from, to), [data, lay, from, to]);
   const links = useMemo(() => (showLinks ? strongest(coup) : []), [coup, showLinks]);
@@ -568,18 +584,18 @@ function MapBody({
     };
   }, [memory]);
 
-  // The replay: a month at a time to the latest.
+  // The replay: a step at a time to now.
   useEffect(() => {
     if (!playing) return;
-    if (shownMonth >= latest) {
+    if (!past) {
       setPlaying(false);
       return;
     }
-    const timer = setTimeout(() => setMonth(shownMonth + 1), PLAY_MS);
+    const timer = setTimeout(() => setStep(at + 1), PLAY_MS[grain]);
     return () => clearTimeout(timer);
-    // setMonth only writes the memory and the state.
+    // setStep only writes the memory and the state.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playing, shownMonth, latest]);
+  }, [playing, at, past, grain]);
 
   // ---------------------------------------------------------------------------------------------
   // Pointer: drag a node, pan the rest, wheel to zoom, double-click a folder to open or close it.
@@ -706,9 +722,9 @@ function MapBody({
       return {
         title: p.name + (p.me ? " (you)" : ""),
         lines: [
-          `${plural(mine, "line", "lines")} alive (${percent(mine, total)})${shownMonth < latest ? ` written by ${monthName(data.months[shownMonth])}` : ""}`,
+          `${plural(mine, "line", "lines")} alive (${percent(mine, total)})${past ? ` written by the end of ${steps[at].name}` : ""}`,
           `holds the most of ${plural(shown, "node", "nodes")} shown`,
-          `${plural(windowCommits.get(d.person) ?? 0, "commit", "commits")} ${periodWords(days, shownMonth < latest)}`,
+          `${plural(windowCommits.get(d.person) ?? 0, "commit", "commits")} ${periodWords(days, past)}`,
         ],
         actions,
       };
@@ -745,7 +761,7 @@ function MapBody({
           .filter((p) => p.a === d.shown || p.b === d.shown)
           .slice(0, 3)
           .map((p) => `${lay.shown[p.a === d.shown ? p.b : p.a].key.split("/").pop()?.replace(/^\d+:/, "")} ${p.shared}×`);
-        lines.push(`changed in ${plural(changes, "commit", "commits")} ${periodWords(days, shownMonth < latest)}${partners.length ? `, most with ${partners.join(", ")}` : ""}`);
+        lines.push(`changed in ${plural(changes, "commit", "commits")} ${periodWords(days, past)}${partners.length ? `, most with ${partners.join(", ")}` : ""}`);
       }
     }
     if (s.kind === "folder") actions.push({ label: "Open", run: () => toggle(index) });
@@ -771,9 +787,9 @@ function MapBody({
   return (
     <div className="stats-section map-view">
       <p className="stats-lead">
-        {shownMonth < latest ? (
+        {past ? (
           <>
-            By the end of {monthName(data.months[shownMonth])}, {count(linesAll)} of the lines alive at {where} had been written, in{" "}
+            By the end of {steps[at].name}, {count(linesAll)} of the lines alive at {where} had been written, in{" "}
             {plural(tree.files.filter((f) => totals.lines[f] > 0).length, "file", "files")} (a file since deleted is not shown).
           </>
         ) : (
@@ -783,7 +799,7 @@ function MapBody({
         )}{" "}
         A circle is a folder or file,
         sized by its lines alive and colored by who wrote most of them; double-click a folder to open it. Light lines join what changed together in {SHARED_MIN}{" "}
-        commits or more {periodWords(days, shownMonth < latest)}, and people sit by what they hold the most of. An open folder shows its {SHOWN_MAX} biggest entries.
+        commits or more {periodWords(days, past)}, and people sit by what they hold the most of. An open folder shows its {SHOWN_MAX} biggest entries.
         {running(data) && (
           <span className="code-progress">
             {" "}
@@ -887,11 +903,11 @@ function MapBody({
       <div className="map-replay">
         <button
           className="map-play"
-          aria-label={playing ? "Pause the replay" : "Replay month by month"}
-          title={playing ? "Pause" : "Replay how today's code was written, month by month"}
+          aria-label={playing ? "Pause the replay" : `Replay ${grain} by ${grain}`}
+          title={playing ? "Pause" : `Replay how today's code was written, ${grain} by ${grain}`}
           disabled={latest === 0}
           onClick={() => {
-            if (!playing && shownMonth >= latest) setMonth(0);
+            if (!playing && !past) setStep(0);
             setPlaying(!playing);
           }}
         >
@@ -901,14 +917,21 @@ function MapBody({
           type="range"
           min={0}
           max={latest}
-          value={shownMonth}
-          aria-label="Month"
+          value={at}
+          aria-label={grain[0].toUpperCase() + grain.slice(1)}
           onChange={(e) => {
             setPlaying(false);
-            setMonth(Number(e.target.value));
+            setStep(Number(e.target.value));
           }}
         />
-        <span className="map-month">{shownMonth >= latest ? "Now" : `End of ${monthName(data.months[shownMonth])}`}</span>
+        <span className="map-month">{past ? `End of ${steps[at].name}` : "Now"}</span>
+        <div className="segmented small" role="group" aria-label="Replay by">
+          {GRAINS.map((g) => (
+            <button key={g} className={g === grain ? "on" : ""} title={`Replay by ${g}`} onClick={() => setGrain(g)}>
+              {g[0].toUpperCase() + g.slice(1)}
+            </button>
+          ))}
+        </div>
       </div>
       {tipInfo && hover && (
         <div

@@ -1,6 +1,6 @@
 /**
- * The code map's model, apart from drawing: the tree the core sends, the lines alive in each node
- * as of a month, which nodes are shown (open folders show their entries), who owns each, and
+ * The code map's model, apart from drawing: the tree the core sends, the replay's steps, the lines
+ * alive in each node as of a step, which nodes are shown (open folders show their entries), who owns each, and
  * which shown nodes change together in the commits of a period.
  */
 
@@ -55,14 +55,62 @@ export function deriveTree(m: CodeMap): Tree {
   return { path, repo, children, key, files, roots: m.roots.filter((r): r is number => r !== null) };
 }
 
-/** Lines alive in each node as of a month: read lines, and (at the latest month) lines not read yet. */
+/** How the replay steps: a week (Monday to Sunday), a month or a quarter, in UTC like the days. */
+export type Grain = "week" | "month" | "quarter";
+export const GRAINS: Grain[] = ["week", "month", "quarter"];
+
+/** A step of the replay, in days since 1970-01-01 (UTC), its end excluded, and how it is named. */
+export type Step = { start: number; end: number; name: string };
+
+const DAY_MS = 86_400_000;
+const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/** The first day of the step a day is in. 1970-01-01 was a Thursday. */
+function stepStart(day: number, grain: Grain): number {
+  if (grain === "week") return day - ((day + 3) % 7);
+  const d = new Date(day * DAY_MS);
+  const month = d.getUTCMonth();
+  return Date.UTC(d.getUTCFullYear(), grain === "month" ? month : month - (month % 3), 1) / DAY_MS;
+}
+
+function stepAfter(start: number, grain: Grain): number {
+  if (grain === "week") return start + 7;
+  const d = new Date(start * DAY_MS);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + (grain === "month" ? 1 : 3), 1) / DAY_MS;
+}
+
+/** "the week of 2 Mar 2026", "March 2026", "Q1 2026": what follows "By the end of". */
+function stepName(start: number, grain: Grain): string {
+  const d = new Date(start * DAY_MS);
+  const y = d.getUTCFullYear();
+  if (grain === "week") return `the week of ${d.getUTCDate()} ${SHORT_MONTHS[d.getUTCMonth()]} ${y}`;
+  if (grain === "month") return `${MONTHS[d.getUTCMonth()]} ${y}`;
+  return `Q${Math.floor(d.getUTCMonth() / 3) + 1} ${y}`;
+}
+
+/** The replay's steps from the one holding the map's first day through the one holding today: the last is "now". */
+export function replaySteps(m: CodeMap, grain: Grain): Step[] {
+  const steps: Step[] = [];
+  for (let start = stepStart(m.firstDay, grain); start <= m.today; ) {
+    const end = stepAfter(start, grain);
+    steps.push({ start, end, name: stepName(start, grain) });
+    start = end;
+  }
+  return steps;
+}
+
+/**
+ * Lines alive in each node as of a step: read lines written before `until` (days after the map's
+ * first day; Infinity for now), and, for now, the lines not read yet.
+ */
 export type Totals = { lines: Float64Array; unread: Float64Array };
 
-export function totalsAt(m: CodeMap, t: Tree, month: number): Totals {
+export function totalsAt(m: CodeMap, t: Tree, until: number): Totals {
   const n = m.nodes.length;
   const lines = new Float64Array(n);
   const unread = new Float64Array(n);
-  const latest = month >= m.months.length - 1;
+  const latest = until === Infinity;
   for (const f of t.files) {
     const runs = m.nodes[f].runs;
     if (runs === null) {
@@ -71,7 +119,7 @@ export function totalsAt(m: CodeMap, t: Tree, month: number): Totals {
       continue;
     }
     let sum = 0;
-    for (let i = 0; i < runs.length; i += 3) if (runs[i + 1] <= month) sum += runs[i + 2];
+    for (let i = 0; i < runs.length; i += 3) if (runs[i + 1] < until) sum += runs[i + 2];
     lines[f] = sum;
   }
   for (let i = n - 1; i >= 0; i--) {
@@ -172,8 +220,8 @@ export function layout(m: CodeMap, t: Tree, totals: Totals, open: Set<string>): 
   return { shown, at };
 }
 
-/** Who holds the lines of each shown leaf as of a month: person → lines. */
-export function holders(m: CodeMap, t: Tree, l: Layout, month: number): Map<number, number>[] {
+/** Who holds the lines of each shown leaf as of a step (`until` as in totalsAt): person → lines. */
+export function holders(m: CodeMap, t: Tree, l: Layout, until: number): Map<number, number>[] {
   const by: Map<number, number>[] = l.shown.map(() => new Map());
   for (const f of t.files) {
     const s = l.at[f];
@@ -181,7 +229,7 @@ export function holders(m: CodeMap, t: Tree, l: Layout, month: number): Map<numb
     if (s < 0 || runs === null) continue;
     const held = by[s];
     for (let i = 0; i < runs.length; i += 3) {
-      if (runs[i + 1] > month) continue;
+      if (runs[i + 1] >= until) continue;
       held.set(runs[i], (held.get(runs[i]) ?? 0) + runs[i + 2]);
     }
   }
@@ -302,10 +350,4 @@ function lowerBound(commits: { time: number }[], time: number): number {
 function localDay(time: number): number {
   const d = new Date(time * 1000);
   return d.getFullYear() * 400 + d.getMonth() * 32 + d.getDate();
-}
-
-/** The end of a month (UTC), in seconds: the start of the next. */
-export function monthEnd(ym: string): number {
-  const [y, mo] = ym.split("-").map(Number);
-  return Date.UTC(y, mo, 1) / 1000;
 }

@@ -514,17 +514,25 @@ async fn diff_files(path: String, spec: DiffSpec) -> Result<Vec<FileChange>, Str
     blocking(move || diff::files(Path::new(&path), &spec).map_err(|e| e.to_string())).await
 }
 
-/// One file's unified diff under a spec (with its old name when it was renamed).
+/// One file's unified diff under a spec (with its old name when it was renamed), with the
+/// whole file or the changes, and whitespace kept or left out, as the viewer asks.
 #[tauri::command]
 async fn diff_file(
     path: String,
     spec: DiffSpec,
     file: String,
     old_path: Option<String>,
+    options: Option<diff::Options>,
 ) -> Result<FileDiff, String> {
     blocking(move || {
-        diff::file_diff(Path::new(&path), &spec, &file, old_path.as_deref())
-            .map_err(|e| e.to_string())
+        diff::file_diff(
+            Path::new(&path),
+            &spec,
+            &file,
+            old_path.as_deref(),
+            options.unwrap_or_default(),
+        )
+        .map_err(|e| e.to_string())
     })
     .await
 }

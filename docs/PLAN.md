@@ -87,7 +87,7 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
 - Multi-select and keyboard navigation.
 - A CI check column from GitHub. Phase 2 leaves a 24 px empty column for it.
 
-### Diffs (unified only)
+### Diffs
 
 - A file in one commit.
 - Several selected commits combined. A contiguous range is `git diff A^..B`. A non-contiguous selection shows, per file, the changes of each selected commit in order.
@@ -95,8 +95,16 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
 - A diff opens as its own tab.
   - Opened by double-clicking a file in the details pane (the log's selection) or from a branch's context menu ("Compare with origin/dev"; `origin/main` or `origin/master` when the repo has no `origin/dev`). The same comparison reuses its tab, up to 10 stay open, switching repos closes them, and an active diff tab takes the details column.
   - "Contiguous" means the selection is one first-parent chain (each commit's first parent is the next selected one); a chain from a root commit is diffed against the empty tree. Otherwise `git log --no-walk -p -- <file>` gives each selected commit's own change, oldest first; commits that miss the file have no section.
-  - Merges are diffed against their first parent. External diff tools and textconv are off (`--no-ext-diff --no-textconv`), so a diff never starts another program. Edited lines paired in a hunk get their changed middle marked (common prefix and suffix), JetBrains-style; there is no word-level diff yet.
+  - Merges are diffed against their first parent. External diff tools and textconv are off (`--no-ext-diff --no-textconv`), so a diff never starts another program. Phases 3–16 marked the changed middle of edited lines paired in a hunk (common prefix and suffix); since phase 17 the changed words are marked (see below).
   - Long diffs draw 4,000 lines and offer the rest; hunks off screen skip layout (`content-visibility`); a patch is cut at 50,000 lines.
+- Two viewers since phase 17 ("From use after v0.1.3", item 1), switched above the diff and remembered:
+  - **Unified**, as before.
+  - **Side-by-side**, as PyCharm's (`src/diff/SideBySide.tsx`). The old file on the left and the new one on the right, each pane scrolling on its own. The pane you scroll leads and the other follows: the point at the same share of each viewport (its top edge at the top of the file, its bottom edge at the end) is kept at the same place of the file, moving through a change at the same pace on both sides. A canvas between the panes draws both line numbers and the bands joining each change to its other side: blue for a changed block, green for an added one, grey for a removed one, with a line on the side that has nothing. Rows have one height, so only the rows in view are drawn and a file of any length scrolls the same.
+  - **Collapse unchanged.** git gives the whole file as context (`--unified=1000000`) or three lines around each change. Unified starts folded, side-by-side with the whole file; each keeps its own choice. Side-by-side shows a fold as "⋯ 12 unchanged lines" with the hunk's function or class, and a click on it shows the whole file.
+  - **Whitespace:** not ignored, ignored (`-w`), or ignored with empty lines (`-w --ignore-blank-lines`). git still prints an empty line's change inside a hunk, so with the whole file an added empty line shows whenever the file has another change.
+  - **Changed words.** A changed block's removed lines and added lines are split into words, runs of spaces and single signs, and what is outside their longest common sequence is marked, as PyCharm's "Highlight words". A block whose sides keep under 30% of their text is a rewrite and is not marked; a block of over 250,000 word pairs falls back to marking each line pair's middle.
+  - **Changes:** their number in the header, and F7 or Shift+F7 (or ‹ ›) to the next or previous one, a third of the way down the view.
+  - **A selection with gaps** shows each commit's own change one after another, as in the unified viewer. Before each commit's header, hatched empty rows on the shorter side bring the header level on both sides.
 
 ### Stats
 
@@ -158,7 +166,7 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
 - How phase 14 settled the code insights (the Stats tab's **Code** section, for a repo or a project; the period does not apply):
   - **What is read.** The trunk's tip (`origin/dev`, `main` or `master`; `HEAD` without origin).
     - Its text files come from `git ls-tree -r` and `git diff --numstat` against the empty tree. Left out: binary files, symlinks, submodules, lock files, minified files and source maps, and anything under a `vendor`, `vendored`, `third_party` or `node_modules` folder.
-    - Each file is read by `git blame --incremental -w <tip> -- <file>`, so a whitespace-only reformat takes no lines. It is cached per (path, blob) in `blame_file` as lines per author and month, and `.mailmap` is applied when read.
+    - Each file is read by `git blame --incremental -w <tip> -- <file>`, so a whitespace-only reformat takes no lines. It is cached per (path, blob) as lines per author and day (`blame_day`, schema 8; phases 14–16 kept the month in `blame_file`), and `.mailmap` is applied when read.
   - **In the background.** Measured on the team's repos (read only, 4 at a time): a full blame takes about 7 minutes for ksu24.back (12,511 files, 2.1 M lines), 2 for ksu24.front-new, 5 for django.
     - So the first look returns at once with what the cache holds, and a job reads the rest, the growth months first, then the files.
     - It runs 2 at a time, leaving the app's other 2 git processes to the log. A newer tip stops an older job; a file that fails is not tried again for that tip.
@@ -216,8 +224,8 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
     - A click chooses a node: a card with those numbers, Open or Close, and Show in Log (the Log filtered to its path, or to a person).
     - The plan had a click filter the Log at once. But a click that leaves the map would end every look around, and a double-click's first click must not leave either.
     - The layout, the open folders and the chosen node stay while the app runs, so going to the Log and back finds the map as it was.
-  - **Replay.** A slider over the months from the first line alive or commit, and ▶ to play a month every 0.35 s.
-    - At a month, each node counts the lines alive today that were written by its end, and its owner likewise; the links come from the period ending then.
+  - **Replay.** A slider over the steps from the first line alive or commit, and ▶ to play them. Since phase 17 a step is a week (Monday to Sunday, played every 0.12 s), a month (0.35 s) or a quarter (0.7 s), all in UTC like the days blame gives; changing the step keeps the moment shown. The core sends each line's day as days after the map's first one, and the UI cuts them into steps.
+    - At a step, each node counts the lines alive today that were written by its end, and its owner likewise; the links come from the period ending then.
     - So it replays how today's code came to be, and a file since deleted never shows. The past's own sizes would need each month's sizes per file, left until use asks for them.
   - **Layout.** A force simulation written for the map, with no dependency: repulsion by size, collision, springs for the tree, the links and the people, and the middle held at the origin. It stops drawing at rest; with 317 nodes a step takes 0.3 ms.
 
@@ -410,8 +418,10 @@ Estimates are agent hours: the code is written by an agent from a prompt.
 | 14 | Insights from the code that exists (blame of the trunk, cached): code survival, ownership and bus factor, growth | 5–6 | |
 | 15 | Insights from the history: churn, change coupling, reverts and quick fixes, tests alongside code, commit types and scopes, rhythm | 5–7 | |
 | 16 | The code map: a draggable, zoomable graph of folders, files and people, built on phases 14 and 15 | 4–6 | |
+| 17 | A side-by-side diff viewer next to the unified one, as in PyCharm; the code map replayed by week, month or quarter | 3–4 | |
+| 18 | Themes: light and dark, presets, contrast, fonts | 4–6 | |
 
-Total: about 32–43 agent hours through phase 11, and 21–27 more for phases 12–16. Phases 6, 7 and 8 do not depend on each other once phase 5 lands, so they can run as parallel sessions. Likewise phases 14 and 15 do not depend on each other (their project-wide views follow phase 13), and phase 16 builds on both.
+Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–16, and 7–10 for phases 17–18. Phases 6, 7 and 8 do not depend on each other once phase 5 lands, so they can run as parallel sessions. Likewise phases 14 and 15 do not depend on each other (their project-wide views follow phase 13), and phase 16 builds on both.
 
 ### Progress
 
@@ -603,6 +613,15 @@ Total: about 32–43 agent hours through phase 11, and 21–27 more for phases 1
     - `icons` showed 40 files and "12 more". Show in Log filtered the Log to `web/src/pages`, and back on Stats the map, its open folders and its card were as left.
     - A project of `delta` and `delta.web` drew both trees, linking delta's `src` with delta.web's `web/src` and `web/tests`.
     - Fixed after the check: the canvas kept old pixels when the display's scale changed; the map drifted out of view when nodes left it; a chosen open folder dimmed its own entries; a person's links fanned out to everything they held; the card was missing on coming back; and the replay's lead.
+- [x] Phase 17: the side-by-side diff viewer and the map's replay by week, month or quarter ("From use after v0.1.3", items 1 and 3).
+  - **Core.** `diff_file` takes the viewer's options: the whole file (`--unified=1000000`) and whitespace (`-w`, `--ignore-blank-lines`). Blame keeps the day a line was written (schema 8, `blame_day`; the month table is dropped, so each repo's blame is read once more), the Code section takes its quarters from the day, and the map sends its first day and each run's day after it instead of a list of months.
+  - **UI.** `src/diff/words.ts` (the changed words), `blocks.ts` (changes, folds and the side-by-side blocks) and `SideBySide.tsx`; `DiffView` holds the viewer's choices. `mapModel.ts` cuts the replay into weeks, months or quarters.
+  - 161 tests in all, one for the whole file and both whitespace choices on a throwaway repo. Checked in a release build (screenshots in `output/phase17/`, not committed) on the phase 12 sandbox plus `zeta`: a test file of 140 lines with three lines added, two removed, two rewritten as three, one indented and a blank line added, and a README rewritten.
+    - Side-by-side showed the five changes with their bands; F7 stepped through them with both panes in step, and the panes stayed in step scrolled from the right, at the top and at the end. Folded, the five folds read "⋯ 38 unchanged lines" and so on with git's class name, and a click on one showed the whole file. Whitespace ignored made it 4 changes, blank lines too 3.
+    - The README's words were marked as PyCharm marks them ("Shows how many" against "A badge per repository counts the"), in both viewers.
+    - The map of `epsilon` (re-read in 5 s) replayed 78 weeks, 18 months or 6 quarters; the end of December 2025 became the week of 29 December and then Q1 2026, and ▶ played the weeks in 9.3 s. The Code section's quarters were unchanged.
+    - Measured on ksu24.front-new (read only): the map is 630 KB with days, against 585 KB with months, built in 164 ms; a week of the replay takes 0.15 ms in the UI model.
+    - Fixed after the check: the toolbar wrapped "Side-by-side" under a long whitespace choice, and a selection with gaps drifted apart after its first commit (now padded level).
 
 ## From daily use after M2 (2026-12-01)
 
@@ -668,6 +687,29 @@ The author, after Stats proved useful, asked for three things; the decisions are
      - Drag, zoom and pan. Hovering shows the numbers, and a click chooses a node, whose card filters the Log to that path or person. A month slider replays how today's code was written.
      - Judged by use before it grows.
    - Not now: AI share (agent-co-authored code), tickets, and lead time with PR review times.
+
+## From use after v0.1.3 (2026-12-03)
+
+The author asked for three things, showing PyCharm's diff window and another app's theme settings.
+
+1. **Two ways to read a file's diff** (phase 17, done; see Diffs). Unified, as now, and side-by-side, as PyCharm's default viewer:
+   - The old file on the left and the new one on the right, each scrolling on its own and kept in step with the other. The gutter between them holds both line numbers and the bands that join each change to its other side: blue for a changed block, green for an added one, grey for a removed one.
+   - The whole file, or only the changes with the unchanged stretches folded ("Collapse unchanged", as in PyCharm). The side-by-side viewer starts with the whole file and the unified one with the changes, and each keeps its own choice.
+   - Words changed inside a changed block are marked in both viewers: a diff of the block's words, not only of each line's common start and end.
+   - The number of changes, and the next and previous change (F7, Shift+F7), as in PyCharm.
+   - Whitespace: not ignored, ignored (`-w`), or ignored with blank lines (`-w --ignore-blank-lines`).
+   - The viewer chosen is remembered.
+2. **Themes** (phase 18), planned for later, after the settings screen the author showed:
+   - Mode: System, Light or Dark. System follows the operating system and switches with it.
+   - A preset per mode. Dark: Default Dark (today's look), Catppuccin, Dracula, Everforest, Gruvbox Material, Monokai, Nord, One Dark Pro, Tokyo Night, Solarized Dark, Vesper. Light: Default Light (after JetBrains' Light), Catppuccin Latte, Solarized Light, Everforest Light, Gruvbox Light, One Light.
+   - Background, foreground and accent of each mode can be changed from the preset's, and every other color is derived from those three: panels, borders, muted text, selection, hover, the current-branch tint.
+   - Contrast: Default or Strong.
+   - Font and font size of the interface (12 to 16 px), and the code font.
+   - A preview in the settings: a few log rows with lanes and labels, and a diff.
+   - What it touches: about 100 colors written into `App.css` and 80 into the canvas and chart code move to variables read at draw time. The lanes' OKLCH lightness and chroma, the diff colors, the chart series (checked with the palette validator in both modes) and the code map's colors get a light variant. The window's title bar follows the mode.
+   - Kept in the webview's storage, like the other display choices.
+3. **The code map replayed by week, month or quarter** (phase 17, done; see Stats, "How phase 16 settled the code map"). A choice beside the replay's slider; ▶ plays a week faster than a month and a quarter slower.
+   - A week needs to know the day each line was written. Blame was cached by month, so the cache now keeps the day, in a new table: each repo's blame is read again once in the background after the update (about 7 minutes for ksu24.back), and the Code section's quarters come from the day.
 
 ## Targets
 

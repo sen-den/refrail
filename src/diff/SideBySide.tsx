@@ -1,0 +1,381 @@
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import type { FileDiff } from "../types";
+import { isChange, rowsOf, sideBlocks, type Block, type SideLine } from "./blocks";
+
+// The side-by-side viewer, after PyCharm's: the old file on the left, the new one on the right,
+// each in its own scrolling pane. The pane you scroll leads and the other follows, so that the
+// same place shows on both sides; between them a canvas draws both line numbers and the bands
+// joining each change to its other side. Rows have one height, so positions are arithmetic and
+// only the rows in view are drawn.
+
+/** Row height, as the unified view's line height. */
+export const LINE = 19;
+/** Rows drawn above and below the visible ones. */
+const OVERSCAN = 12;
+/** Space under the last row. */
+const PAD = 24;
+
+export type SplitHandle = {
+  /** Scrolls to the next (1) or previous (-1) change. */
+  step: (by: 1 | -1) => void;
+};
+
+type Side = "left" | "right";
+type RowRef = { block: number; line: SideLine | null };
+
+type Layout = {
+  blocks: Block[];
+  /** Each block's first row and number of rows, per side. */
+  top: Record<Side, Int32Array>;
+  size: Record<Side, Int32Array>;
+  rows: Record<Side, RowRef[]>;
+  /** The blocks that are changes, in order. */
+  changes: number[];
+  /** Digits of the biggest line number, and the longest line of each side in characters. */
+  digits: number;
+  chars: Record<Side, number>;
+};
+
+/** A tab counts as four characters, as `tab-size` draws it. */
+const charsOf = (t: string) => t.length + 3 * (t.split("\t").length - 1);
+
+function layoutOf(blocks: Block[]): Layout {
+  const n = blocks.length;
+  const lay: Layout = {
+    blocks,
+    top: { left: new Int32Array(n), right: new Int32Array(n) },
+    size: { left: new Int32Array(n), right: new Int32Array(n) },
+    rows: { left: [], right: [] },
+    changes: [],
+    digits: 3,
+    chars: { left: 0, right: 0 },
+  };
+  let biggest = 0;
+  blocks.forEach((b, i) => {
+    const [l, r] = rowsOf(b);
+    lay.top.left[i] = lay.rows.left.length;
+    lay.top.right[i] = lay.rows.right.length;
+    lay.size.left[i] = l;
+    lay.size.right[i] = r;
+    if (isChange(b)) lay.changes.push(i);
+    if (b.kind === "fold" || b.kind === "head" || b.kind === "pad") {
+      for (let k = 0; k < l; k++) lay.rows.left.push({ block: i, line: null });
+      for (let k = 0; k < r; k++) lay.rows.right.push({ block: i, line: null });
+      return;
+    }
+    for (const [side, lines] of [["left", b.left], ["right", b.right]] as const)
+      for (const line of lines) {
+        lay.rows[side].push({ block: i, line });
+        biggest = Math.max(biggest, line.n ?? 0);
+        lay.chars[side] = Math.max(lay.chars[side], charsOf(line.text));
+      }
+  });
+  lay.digits = Math.max(3, String(biggest).length);
+  return lay;
+}
+
+/**
+ * Where a point of one side (pixels from the top) is on the other: inside a block, at the same
+ * share of the other side's rows; past every block, as far past the other side's last.
+ */
+function across(y: number, lay: Layout, from: Side): number {
+  const to: Side = from === "left" ? "right" : "left";
+  const n = lay.blocks.length;
+  if (n === 0) return y;
+  const row = y / LINE;
+  const tops = lay.top[from];
+  // The last block starting at or before the point.
+  let lo = 0;
+  let hi = n - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (tops[mid] <= row) lo = mid;
+    else hi = mid - 1;
+  }
+  const i = lo;
+  const start = tops[i];
+  const size = lay.size[from][i];
+  if (row < start) return y;
+  if (row < start + size) return (lay.top[to][i] + ((row - start) / size) * lay.size[to][i]) * LINE;
+  return (lay.top[to][i] + lay.size[to][i] + (row - start - size)) * LINE;
+}
+
+let measured: number | null = null;
+/** The width of a character of the code font at the viewer's size. */
+function charWidth(size: number): number {
+  if (measured === null) {
+    const ctx = document.createElement("canvas").getContext("2d");
+    const mono = getComputedStyle(document.documentElement).getPropertyValue("--mono") || "monospace";
+    if (ctx) ctx.font = `12.5px ${mono}`;
+    measured = ctx ? ctx.measureText("0000000000").width / 10 : 7.5;
+  }
+  return (measured * size) / 12.5;
+}
+
+/** A line's text with its changed words marked. */
+export function Marked({ text, words }: { text: string; words: [number, number][] | null }) {
+  if (!words || words.length === 0) return <>{text}</>;
+  const parts: ReactNode[] = [];
+  let at = 0;
+  words.forEach(([s, e], k) => {
+    if (s > at) parts.push(text.slice(at, s));
+    parts.push(
+      <span key={k} className="w">
+        {text.slice(s, e)}
+      </span>,
+    );
+    at = e;
+  });
+  if (at < text.length) parts.push(text.slice(at));
+  return <>{parts}</>;
+}
+
+const plural = (n: number, one: string, many: string) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
+
+type Props = {
+  diff: FileDiff;
+  /** What each side is: "3f2a1b9c^" and "3f2a1b9c", or a base and a branch. */
+  titles: [string, string];
+  /** A fold was clicked: show the whole file. */
+  onExpand: () => void;
+  ref?: Ref<SplitHandle>;
+};
+
+export default function SideBySide({ diff, titles, onExpand, ref }: Props) {
+  const lay = useMemo(() => layoutOf(sideBlocks(diff)), [diff]);
+  const panes = { left: useRef<HTMLDivElement>(null), right: useRef<HTMLDivElement>(null) };
+  const gutter = useRef<HTMLCanvasElement>(null);
+  const box = useRef<HTMLDivElement>(null);
+  /** The pane the reader scrolls; the other follows it. */
+  const lead = useRef<Side>("left");
+  const [view, setView] = useState({ left: 0, right: 0, height: 0 });
+  const frame = useRef(0);
+
+  const charW = charWidth(12.5);
+  const numW = Math.ceil(lay.digits * charWidth(11.5) + 16);
+  const gutterW = numW * 2 + 40;
+
+  const read = useCallback(() => {
+    frame.current = 0;
+    const l = panes.left.current;
+    const r = panes.right.current;
+    if (l && r) setView({ left: l.scrollTop, right: r.scrollTop, height: l.clientHeight });
+    // The refs are stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const schedule = useCallback(() => {
+    if (!frame.current) frame.current = requestAnimationFrame(read);
+  }, [read]);
+  useEffect(() => () => cancelAnimationFrame(frame.current), []);
+
+  /** Moves the other pane to where the leading one is: the point at the same share of each viewport. */
+  const follow = (from: Side) => {
+    const a = panes[from].current;
+    const b = panes[from === "left" ? "right" : "left"].current;
+    if (!a || !b) return;
+    const maxA = a.scrollHeight - a.clientHeight;
+    const maxB = b.scrollHeight - b.clientHeight;
+    // At the top the point is the viewport's top edge, at the bottom its bottom edge.
+    const at = maxA > 0 ? (a.scrollTop * a.scrollHeight) / maxA : 0;
+    const there = across(at, lay, from);
+    b.scrollTop = maxB > 0 ? (there * maxB) / b.scrollHeight : 0;
+    b.scrollLeft = a.scrollLeft;
+  };
+
+  const onScroll = (side: Side) => () => {
+    if (lead.current === side) follow(side);
+    schedule();
+  };
+  const leadBy = (side: Side) => () => {
+    lead.current = side;
+  };
+
+  // A new diff starts at the top.
+  useLayoutEffect(() => {
+    for (const p of [panes.left.current, panes.right.current]) if (p) p.scrollTo(0, 0);
+    lead.current = "left";
+    read();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lay]);
+
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const observer = new ResizeObserver(schedule);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [schedule]);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      step(by) {
+        const l = panes.left.current;
+        if (!l || lay.changes.length === 0) return;
+        const third = l.clientHeight / 3;
+        // The change a third of the way down is the current one.
+        const here = l.scrollTop + third;
+        const tops = lay.changes.map((i) => lay.top.left[i] * LINE);
+        const target = by > 0 ? tops.find((t) => t > here + 1) : [...tops].reverse().find((t) => t < here - 1);
+        if (target === undefined) return;
+        lead.current = "left";
+        l.scrollTop = target - third;
+      },
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [lay],
+  );
+
+  // The gutter: both sides' line numbers and the bands between them.
+  useEffect(() => {
+    const canvas = gutter.current;
+    if (!canvas) return;
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    const css = getComputedStyle(canvas);
+    const color = (name: string) => css.getPropertyValue(name).trim();
+    const x0 = numW;
+    const x1 = w - numW;
+    const xm = (x0 + x1) / 2;
+    for (let i = 0; i < lay.blocks.length; i++) {
+      const b = lay.blocks[i];
+      if (b.kind === "same" || b.kind === "pad") continue;
+      const l1 = lay.top.left[i] * LINE - view.left;
+      const l2 = l1 + lay.size.left[i] * LINE;
+      const r1 = lay.top.right[i] * LINE - view.right;
+      const r2 = r1 + lay.size.right[i] * LINE;
+      if ((l2 < 0 && r2 < 0) || (l1 > h && r1 > h)) continue;
+      ctx.fillStyle = color(`--sbs-${b.kind}`);
+      ctx.fillRect(0, l1, x0, l2 - l1);
+      ctx.fillRect(x1, r1, w - x1, r2 - r1);
+      ctx.beginPath();
+      ctx.moveTo(x0, l1);
+      ctx.bezierCurveTo(xm, l1, xm, r1, x1, r1);
+      ctx.lineTo(x1, r2);
+      ctx.bezierCurveTo(xm, r2, xm, l2, x0, l2);
+      ctx.closePath();
+      ctx.fill();
+      if (!isChange(b)) continue;
+      // The band's edges, and a line where one side has nothing.
+      ctx.strokeStyle = color(`--sbs-${b.kind}-edge`);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, l1 + 0.5);
+      ctx.lineTo(x0, l1 + 0.5);
+      ctx.bezierCurveTo(xm, l1 + 0.5, xm, r1 + 0.5, x1, r1 + 0.5);
+      ctx.lineTo(w, r1 + 0.5);
+      ctx.moveTo(0, l2 - 0.5);
+      ctx.lineTo(x0, l2 - 0.5);
+      ctx.bezierCurveTo(xm, l2 - 0.5, xm, r2 - 0.5, x1, r2 - 0.5);
+      ctx.lineTo(w, r2 - 0.5);
+      ctx.stroke();
+    }
+    const mono = getComputedStyle(document.documentElement).getPropertyValue("--mono") || "monospace";
+    ctx.font = `11.5px ${mono}`;
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    const faint = color("--faint");
+    const muted = color("--muted");
+    for (const [side, x] of [["left", x0 - 7], ["right", w - 7]] as const) {
+      const rows = lay.rows[side];
+      const top = view[side];
+      const end = Math.min(rows.length, Math.ceil((top + h) / LINE));
+      for (let r = Math.max(0, Math.floor(top / LINE)); r < end; r++) {
+        const n = rows[r].line?.n;
+        if (n === undefined || n === null) continue;
+        ctx.fillStyle = lay.blocks[rows[r].block].kind === "same" ? faint : muted;
+        ctx.fillText(String(n), x, r * LINE - top + LINE / 2 + 0.5);
+      }
+    }
+  }, [lay, view, numW]);
+
+  const rowsOfSide = (side: Side) => {
+    const rows = lay.rows[side];
+    const top = view[side];
+    const from = Math.max(0, Math.floor(top / LINE) - OVERSCAN);
+    const to = Math.min(rows.length, Math.ceil((top + view.height) / LINE) + OVERSCAN);
+    const out: ReactNode[] = [];
+    for (let r = from; r < to; r++) {
+      const row = rows[r];
+      const b = lay.blocks[row.block];
+      const style = { top: r * LINE };
+      if (b.kind === "pad") out.push(<div key={r} className="sr pad" style={style} />);
+      else if (b.kind === "fold")
+        out.push(
+          <div key={r} className="sr fold" style={style} title="Show the whole file" onClick={onExpand}>
+            ⋯ {plural(b.hidden, "unchanged line", "unchanged lines")}
+            {b.context && <span className="sr-context">{b.context}</span>}
+          </div>,
+        );
+      else if (b.kind === "head")
+        out.push(
+          <div key={r} className="sr head" style={style}>
+            {b.hash && <span className="hash">{b.hash}</span>}
+            {b.text && <span>{b.text}</span>}
+            {b.note && <span className="sr-note">{b.note}</span>}
+          </div>,
+        );
+      else
+        out.push(
+          <div key={r} className={`sr ${b.kind}`} style={style}>
+            <Marked text={row.line!.text} words={row.line!.words} />
+          </div>,
+        );
+    }
+    // Where a change has no lines on this side, a line marks its place.
+    for (const i of lay.changes) {
+      const at = lay.top[side][i];
+      if (lay.size[side][i] === 0 && at >= from && at <= to)
+        out.push(<div key={`gap${i}`} className={`sr-gap ${lay.blocks[i].kind}`} style={{ top: at * LINE }} />);
+    }
+    return out;
+  };
+
+  const pane = (side: Side) => (
+    <div
+      className="sbs-pane"
+      ref={panes[side]}
+      tabIndex={0}
+      onScroll={onScroll(side)}
+      onWheel={leadBy(side)}
+      onPointerDown={leadBy(side)}
+      onKeyDown={leadBy(side)}
+    >
+      <div className="sbs-content" style={{ height: lay.rows[side].length * LINE + PAD, width: `max(100%, ${Math.ceil(lay.chars[side] * charW) + 32}px)` }}>
+        {rowsOfSide(side)}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="sbs-view">
+      <div className="sbs-titles" style={{ gridTemplateColumns: `1fr ${gutterW}px 1fr` }}>
+        <span title={titles[0]}>{titles[0]}</span>
+        <span />
+        <span title={titles[1]}>{titles[1]}</span>
+      </div>
+      <div className="sbs" ref={box} style={{ gridTemplateColumns: `1fr ${gutterW}px 1fr` }}>
+        {pane("left")}
+        <div className="sbs-gutter">
+          <canvas
+            ref={gutter}
+            onWheel={(e) => {
+              lead.current = "left";
+              panes.left.current?.scrollBy(e.deltaX, e.deltaY);
+            }}
+          />
+        </div>
+        {pane("right")}
+      </div>
+    </div>
+  );
+}

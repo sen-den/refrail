@@ -1280,12 +1280,12 @@ textarea {
   color: #c98c91;
 }
 
-.dl.add .chg {
+.dl.add .w {
   background: #2f5c3a;
   border-radius: 2px;
 }
 
-.dl.del .chg {
+.dl.del .w {
   background: #6a3138;
   border-radius: 2px;
 }
@@ -1297,6 +1297,232 @@ textarea {
 
 .show-all {
   margin: 12px 10px;
+}
+
+/* The viewer's choices, under the file's name. */
+.diff-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 2px;
+}
+
+.diff-tools .diff-label {
+  min-width: 0;
+}
+
+.diff-tools > :not(.diff-label) {
+  flex: none;
+}
+
+.diff-tools .segmented button {
+  white-space: nowrap;
+}
+
+.diff-select {
+  background: var(--panel);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  font: inherit;
+  font-size: 12px;
+  padding: 1px 4px;
+}
+
+.diff-toggle {
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 1px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.diff-toggle:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.diff-toggle.on {
+  background: var(--selected);
+  color: var(--text);
+}
+
+.diff-changes {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  margin-right: 8px;
+}
+
+/* The side-by-side viewer: two panes and the gutter between them. Blue is a changed block,
+   green an added one, grey a removed one, as in PyCharm; the words changed are brighter. */
+.diff-body.split {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-bottom: 0;
+}
+
+.sbs-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  --sbs-modify: #24324a;
+  --sbs-modify-edge: #3c5a86;
+  --sbs-modify-word: #36507c;
+  --sbs-insert: #213628;
+  --sbs-insert-edge: #3d7a4d;
+  --sbs-insert-word: #2f5c3a;
+  --sbs-delete: #2c2e33;
+  --sbs-delete-edge: #5a5e66;
+  --sbs-fold: #1d2433;
+  --sbs-head: #22252b;
+}
+
+.sbs-titles {
+  flex: none;
+  display: grid;
+  border-bottom: 1px solid var(--border);
+  font-family: Inter, "Segoe UI", system-ui, sans-serif;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.sbs-titles span {
+  padding: 3px 10px;
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sbs {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.sbs-pane {
+  min-width: 0;
+  overflow: auto;
+  outline: none;
+}
+
+.sbs-content {
+  position: relative;
+}
+
+/* The canvas is placed over its box, so its pixel size never sizes the row. */
+.sbs-gutter {
+  position: relative;
+  min-height: 0;
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+}
+
+.sbs-gutter canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.sr {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 19px;
+  padding: 0 12px 0 8px;
+  white-space: pre;
+  tab-size: 4;
+}
+
+.sr.modify {
+  background: var(--sbs-modify);
+}
+
+.sr.insert {
+  background: var(--sbs-insert);
+}
+
+.sr.delete {
+  background: var(--sbs-delete);
+}
+
+.sr .w {
+  border-radius: 2px;
+}
+
+.sr.modify .w {
+  background: var(--sbs-modify-word);
+}
+
+.sr.insert .w {
+  background: var(--sbs-insert-word);
+}
+
+.sr.fold,
+.sr.head {
+  font-family: Inter, "Segoe UI", system-ui, sans-serif;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sr.fold {
+  background: var(--sbs-fold);
+  color: #7d8fb3;
+  cursor: pointer;
+}
+
+.sr.fold:hover {
+  color: var(--text);
+}
+
+.sr.head {
+  background: var(--sbs-head);
+  display: flex;
+  gap: 8px;
+}
+
+.sr .hash {
+  color: var(--link);
+}
+
+.sr-context,
+.sr-note {
+  color: var(--faint);
+  margin-left: 10px;
+}
+
+.sr.head .sr-note {
+  margin-left: 0;
+}
+
+/* Rows that bring the next commit level with the other side. */
+.sr.pad {
+  background: repeating-linear-gradient(135deg, transparent 0 6px, #202226 6px 8px);
+}
+
+/* Where a change has nothing on this side. */
+.sr-gap {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 0;
+  border-top: 1px solid var(--sbs-insert-edge);
+}
+
+.sr-gap.delete {
+  border-top-color: var(--sbs-delete-edge);
 }
 
 /* Context menu */
@@ -2532,7 +2758,7 @@ textarea {
 }
 
 .map-month {
-  min-width: 150px;
+  min-width: 210px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }

@@ -36,13 +36,19 @@ pub struct FetchRecord {
     pub auth_failed: bool,
 }
 
-const SCHEMA_VERSION: i32 = 7;
+const SCHEMA_VERSION: i32 = 8;
 
 /// Version 7 gave `stat_commit` the author's time zone and the commit a revert reverts. The
 /// stats cache is only a cache, so an older one is dropped and read again from git.
 const DROP_BEFORE_7: &str = "
 DROP TABLE IF EXISTS stat_commit;
 DROP TABLE IF EXISTS stat_file;
+";
+
+/// Version 8 keeps blame by day (`blame_day`), not by month, so the code map can replay by
+/// week. The blame of each file is read again.
+const DROP_BEFORE_8: &str = "
+DROP TABLE IF EXISTS blame_file;
 ";
 
 const SCHEMA: &str = "
@@ -103,7 +109,7 @@ CREATE TABLE IF NOT EXISTS repo_pref (
     value TEXT NOT NULL,
     PRIMARY KEY (repo, key)
 ) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS blame_file (
+CREATE TABLE IF NOT EXISTS blame_day (
     repo TEXT NOT NULL,
     path TEXT NOT NULL,
     blob TEXT NOT NULL,
@@ -191,6 +197,9 @@ impl Store {
         if version < SCHEMA_VERSION {
             if version > 0 && version < 7 {
                 conn.execute_batch(DROP_BEFORE_7)?;
+            }
+            if version > 0 && version < 8 {
+                conn.execute_batch(DROP_BEFORE_8)?;
             }
             conn.execute_batch(SCHEMA)?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -488,7 +497,7 @@ impl Store {
     ) -> rusqlite::Result<HashMap<String, String>> {
         let conn = self.conn();
         let mut stmt = conn.prepare_cached(
-            "SELECT runs FROM blame_file WHERE repo = ?1 AND path = ?2 AND blob = ?3",
+            "SELECT runs FROM blame_day WHERE repo = ?1 AND path = ?2 AND blob = ?3",
         )?;
         let mut found = HashMap::new();
         for (path, blob) in files {
@@ -510,7 +519,7 @@ impl Store {
         runs: &str,
     ) -> rusqlite::Result<()> {
         self.conn().execute(
-            "INSERT OR REPLACE INTO blame_file (repo, path, blob, runs) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT OR REPLACE INTO blame_day (repo, path, blob, runs) VALUES (?1, ?2, ?3, ?4)",
             params![repo, path, blob, runs],
         )?;
         Ok(())
@@ -770,7 +779,7 @@ mod tests {
     fn caches_blame_per_file_version_and_growth_per_step() {
         let store = Store::in_memory();
         store
-            .save_blame("r", "a.py", "b1", "[[\"Olga <o@x>\",\"2024-01\",3]]")
+            .save_blame("r", "a.py", "b1", "[[\"Olga <o@x>\",19723,3]]")
             .unwrap();
         let found = store
             .blames("r", &[("a.py", "b1"), ("a.py", "b2"), ("c.py", "b1")])

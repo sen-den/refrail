@@ -1,6 +1,6 @@
 //! Measures the code map on real repos: waits for the background reading (blame) to finish, then
 //! times the map and prints what the UI would get: the tree's size and shape, the people and
-//! months, the commits, and how many folder pairs change together at the first levels. Read
+//! days, the commits, and how many folder pairs change together at the first levels. Read
 //! only: git runs ls-tree, diff, log, rev-list, blame and check-mailmap.
 //!
 //! cargo run --release --manifest-path src-tauri/Cargo.toml --example map -- C:\dev\repo [more repos]
@@ -106,11 +106,11 @@ fn describe(m: &CodeMap) {
         m.nodes.len()
     );
     println!(
-        "{} people, {} months ({} .. {}), {} commits, {} node entries",
+        "{} people, {} days (day {} .. {}), {} commits, {} node entries",
         m.people.len(),
-        m.months.len(),
-        m.months.first().unwrap(),
-        m.months.last().unwrap(),
+        m.today - m.first_day + 1,
+        m.first_day,
+        m.today,
         m.commits.len(),
         m.commits.iter().map(|c| c.nodes.len()).sum::<usize>()
     );

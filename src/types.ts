@@ -209,6 +209,10 @@ export type Patch = {
 
 export type DiffSection = { oid: string | null; subject: string | null; patches: Patch[] };
 
+/** How the viewer reads a file's diff (diff::Options). */
+export type DiffOptions = { whole: boolean; whitespace: Whitespace };
+export type Whitespace = "keep" | "ignore" | "ignoreLines";
+
 export type FileDiff = { sections: DiffSection[]; combined: boolean; truncated: boolean };
 
 /** What moved on origin since the repo was last opened (unread::Unread). */
@@ -402,8 +406,10 @@ export type CodeMap = {
   roots: (number | null)[];
   /** By lines alive at the tip, then commits. */
   people: MapPerson[];
-  /** YYYY-MM (UTC), from the first a line alive was written or a commit made through the current one. */
-  months: string[];
+  /** The first day a line alive was written or a commit made, in days since 1970-01-01 (UTC); runs count from it. */
+  firstDay: number;
+  /** The day the map was made, in days since 1970-01-01 (UTC). */
+  today: number;
   nodes: MapNode[];
   /** Oldest first. */
   commits: MapCommit[];
@@ -419,7 +425,7 @@ export type MapNode = {
   file: boolean;
   /** A file's lines at the tip. */
   lines: number;
-  /** A file read so far: [person, month, lines] triples of its lines alive; null for a folder or a file not read yet. */
+  /** A file read so far: [person, day after firstDay, lines] triples of its lines alive; null for a folder or a file not read yet. */
   runs: number[] | null;
 };
 

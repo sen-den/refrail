@@ -188,6 +188,14 @@ fn quarter(month: &str) -> String {
     format!("{y} Q{}", (m.max(1) - 1) / 3 + 1)
 }
 
+/// The quarter of a blame day; "? Q1" when blame gave no time.
+fn quarter_of_day(day: u32) -> String {
+    if day == 0 {
+        return quarter("");
+    }
+    quarter(&blame::month(i64::from(day) * 86_400))
+}
+
 /// The fewest of `holdings` (sorted, biggest first) that together hold over half of `total`.
 fn bus_factor(holdings: &[u64], total: u64) -> u32 {
     let mut held = 0;
@@ -495,12 +503,12 @@ fn aggregate(repos: &[StatsRepo], read: &[Option<RepoRead>], now: i64) -> CodeIn
                     .map(|d| parts[..d].join("/"))
                     .collect()
             };
-            for (contact, month, lines) in runs {
+            for (contact, day, lines) in runs {
                 let lines = u64::from(*lines);
                 let key = owner(&mut owners, contact);
                 owners.get_mut(&key).expect("just added").lines += lines;
                 total += lines;
-                *alive_quarter.entry(quarter(month)).or_default() += lines;
+                *alive_quarter.entry(quarter_of_day(*day)).or_default() += lines;
                 for dir in &dirs {
                     *folders
                         .entry((index, dir.clone()))
@@ -929,7 +937,11 @@ mod tests {
         settled(&code, &repos, now);
         let m = code.map(&repos, now).unwrap();
         assert_eq!(m.roots, [Some(0)]);
-        assert_eq!(m.months, ["2023-11", "2023-12", "2024-01"]);
+        assert_eq!(
+            (m.first_day, m.today),
+            (19_675, 19_735),
+            "2023-11-14 and 60 days on"
+        );
         let nodes: Vec<(i32, &str, bool, u32)> = m
             .nodes
             .iter()
@@ -954,8 +966,8 @@ mod tests {
             .map(|p| (p.name.as_str(), p.lines, p.commits))
             .collect();
         assert_eq!(people, [("Ivan", 6, 3), ("Olga", 3, 1)]);
-        // views.py: Ivan's line of December, Olga's two of November.
-        assert_eq!(m.nodes[4].runs.as_deref(), Some(&[0, 1, 1, 1, 0, 2][..]));
+        // views.py: Ivan's line of 40 days on, Olga's two of the first day.
+        assert_eq!(m.nodes[4].runs.as_deref(), Some(&[0, 40, 1, 1, 0, 2][..]));
         assert!(m.nodes[2].runs.is_none(), "a folder has none");
         let commits: Vec<(u32, &[u32])> = m
             .commits

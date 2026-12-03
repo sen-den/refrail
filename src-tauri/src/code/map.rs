@@ -1,9 +1,9 @@
 //! The code map (phase 16): the trunk's folders and files with the lines alive in them, by who
 //! wrote them and when, and the trunk's history as the files and folders each commit changed.
-//! The UI lays it out as a graph, sums what a folded folder holds, and replays it by month, so
+//! The UI lays it out as a graph, sums what a folded folder holds, and replays it by week, month or quarter, so
 //! the core sends the whole tree once per tip rather than one level at a time.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use serde::Serialize;
 
@@ -133,9 +133,11 @@ pub struct CodeMap {
     pub roots: Vec<Option<u32>>,
     /// By lines alive at the tip, then by commits.
     pub people: Vec<MapPerson>,
-    /// `YYYY-MM` (UTC), every month from the first a line alive was written or a commit made
-    /// through the current one.
-    pub months: Vec<String>,
+    /// The first day a line alive was written or a commit made, in days since 1970-01-01 (UTC),
+    /// at most [`CodeMap::today`]. The runs count their days from it.
+    pub first_day: u32,
+    /// The day the map was made, in days since 1970-01-01 (UTC).
+    pub today: u32,
     pub nodes: Vec<MapNode>,
     /// Oldest first.
     pub commits: Vec<MapCommit>,
@@ -164,9 +166,9 @@ pub struct MapNode {
     pub file: bool,
     /// A file's lines at the tip.
     pub lines: u32,
-    /// A file read so far: its lines alive by who wrote them and when, as triples of a person,
-    /// a month (indexes into [`CodeMap::people`] and [`CodeMap::months`]) and lines. None for a
-    /// folder, and for a file not read yet (or whose blame failed).
+    /// A file read so far: its lines alive by who wrote them and when, as triples of a person
+    /// (an index into [`CodeMap::people`]), the day written (days after [`CodeMap::first_day`])
+    /// and lines. None for a folder, and for a file not read yet (or whose blame failed).
     pub runs: Option<Vec<u32>>,
 }
 
@@ -206,17 +208,6 @@ impl People {
     }
 }
 
-/// The month after a `YYYY-MM`.
-fn next_month(month: &str) -> String {
-    let (y, m) = month.split_once('-').unwrap_or(("1970", "01"));
-    let (y, m): (i64, u32) = (y.parse().unwrap_or(1970), m.parse().unwrap_or(1));
-    if m >= 12 {
-        format!("{:04}-01", y + 1)
-    } else {
-        format!("{y:04}-{:02}", m + 1)
-    }
-}
-
 /// The map from what has been read of each repo (None for one that could not be read).
 pub(super) fn build(
     repos: &[StatsRepo],
@@ -225,50 +216,23 @@ pub(super) fn build(
     now: i64,
 ) -> CodeMap {
     let mut people = People::default();
-    let current = super::blame::month(now);
-    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let today = super::blame::day(now);
+    let mut first = today;
     for r in read.iter().flatten() {
         for runs in r.runs.values() {
-            seen.extend(
-                runs.iter()
-                    .map(|(_, m, _)| m.as_str())
-                    .filter(|m| !m.is_empty()),
-            );
+            for (_, day, _) in runs {
+                if *day > 0 {
+                    first = first.min(*day);
+                }
+            }
+        }
+        if let Some(c) = r.facts.tree.commits.first() {
+            first = first.min(super::blame::day(c.time).max(1));
         }
     }
-    let commit_months: Vec<String> = read
-        .iter()
-        .flatten()
-        .filter_map(|r| r.facts.tree.commits.first())
-        .map(|c| super::blame::month(c.time))
-        .collect();
-    seen.extend(commit_months.iter().map(String::as_str));
-    let mut months = Vec::new();
-    if let Some(first) = seen.first().filter(|m| **m <= current.as_str()) {
-        months.push(first.to_string());
-        while months.last().is_some_and(|m| *m < current) {
-            let next = next_month(months.last().expect("not empty"));
-            months.push(next);
-        }
-    } else {
-        months.push(current.clone());
-    }
-    let month_index: HashMap<&str, u32> = months
-        .iter()
-        .enumerate()
-        .map(|(i, m)| (m.as_str(), i as u32))
-        .collect();
-    // A month past the current one (a clock behind a commit's) counts as the current one.
-    let month_of = |m: &str| -> u32 {
-        month_index
-            .get(m)
-            .copied()
-            .unwrap_or(if m > current.as_str() {
-                months.len() as u32 - 1
-            } else {
-                0
-            })
-    };
+    // A day blame did not give counts as the first; a day past today (a clock behind a
+    // commit's) as today.
+    let day_of = |day: u32| day.clamp(first, today) - first;
 
     let mut nodes: Vec<MapNode> = Vec::new();
     let mut roots = Vec::new();
@@ -287,10 +251,10 @@ pub(super) fn build(
                     let file = &facts.files[f as usize];
                     let runs = r.runs.get(&file.path).map(|runs| {
                         let mut flat = Vec::with_capacity(runs.len() * 3);
-                        for (contact, month, lines) in runs {
+                        for (contact, day, lines) in runs {
                             let p = people.of(facts, contact);
                             people.list[p as usize].lines += u64::from(*lines);
-                            flat.extend([p, month_of(month), *lines]);
+                            flat.extend([p, day_of(*day), *lines]);
                         }
                         flat
                     });
@@ -356,7 +320,8 @@ pub(super) fn build(
         repos: out_repos,
         roots,
         people,
-        months,
+        first_day: first,
+        today,
         nodes,
         commits,
         elapsed_ms: 0,
@@ -459,11 +424,5 @@ mod tests {
                 },
             ]
         );
-    }
-
-    #[test]
-    fn counts_months_through_the_current_one() {
-        assert_eq!(next_month("2024-12"), "2025-01");
-        assert_eq!(next_month("2024-09"), "2024-10");
     }
 }
