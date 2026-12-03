@@ -343,7 +343,10 @@ All three run the headless `claude -p` CLI in the repo with the user's own Claud
   - So Windows ships the bare `refrail_windows_x64.exe` (`--no-bundle`, uploaded by `tauri-action`'s `uploadPlainBinary`). The bundle targets leave out NSIS and MSI, so no build makes them, and the Release workflow fails if NSIS parts turn up in the exe. macOS (`.dmg`) and Linux (AppImage, `.deb`, `.rpm`) stay as they were, without update files.
   - Gone: `tauri-plugin-updater`, `tauri-plugin-process`, the status bar's update item, the update key in tauri.conf.json, the signing step and `latest.json`. A new version is a new download (docs/INSTALL.md).
   - What the bare exe gives up: a Start menu entry and an uninstall entry, and on Windows the notifications show under PowerShell's name and icon, since only an installed app has its own identity.
-- `v0.1.2` (2026-12-01) is the first published release, and the latest. The `v0.1.0` and `v0.1.1` drafts, which held the installers and the update files, were deleted unpublished; their tags stay.
+- `v0.1.2` (2026-12-01) is the first published release. The `v0.1.0` and `v0.1.1` drafts, which held the installers and the update files, were deleted unpublished; their tags stay.
+- `v0.1.3` (2026-12-03), with phases 12 to 16, is the latest.
+  - The author then ran 0.1.2 thinking it was 0.1.3: the new file was started while 0.1.2 ran, and a second start only shows the window already running.
+  - So the status bar's right end now shows the running version (from the release after 0.1.3), and docs/INSTALL.md says to quit the old one first.
 
 ## Stack
 

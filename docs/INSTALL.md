@@ -46,6 +46,8 @@ The builds are not code-signed, so the system asks once.
 
 refrail does not update itself. When a release is out, quit refrail from the tray and replace the file: the exe on Windows (the command above), the app in Applications on macOS, the AppImage or the package on Linux. Your settings and caches stay, since they live in the data folder below, not next to the app.
 
+Quit the old one first: refrail runs once, so starting the new file while the old one runs only brings the old window forward. The right end of the status bar shows the version that is running (from the release after 0.1.3).
+
 ## What refrail talks to
 
 - Your git remotes: `git fetch` in the background, and `git push` only when you run an operation and confirm its commands.

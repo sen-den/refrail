@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import "./App.css";
@@ -191,6 +192,12 @@ function Splitter({ width, onWidth, invert = false }: { width: number; onWidth: 
 }
 
 export default function App() {
+  const [appVersion, setAppVersion] = useState<string | null>(null);
+  useEffect(() => {
+    getVersion()
+      .then(setAppVersion)
+      .catch(() => setAppVersion(null));
+  }, []);
   const [tab, setTab] = useState<Tab>("Log");
   const [diffTabs, setDiffTabs] = useState<DiffTab[]>([]);
   const diffTabId = useRef(0);
@@ -770,6 +777,11 @@ export default function App() {
             {discovery.watchErrors.length > 0 && (
               <span className="warn"> · {discovery.watchErrors.length} not watched</span>
             )}
+          </span>
+        )}
+        {appVersion && (
+          <span className="status-item app-version" title={`refrail ${appVersion}`}>
+            v{appVersion}
           </span>
         )}
       </footer>

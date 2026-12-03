@@ -124,6 +124,13 @@ textarea {
   text-overflow: ellipsis;
 }
 
+/* The app's version, at the right end. */
+.status-item.app-version {
+  flex: none;
+  margin-left: auto;
+  padding-left: 16px;
+}
+
 /* The fetch state stays whole; the long root path gives way first. */
 .status-item.fetch-status {
   flex: none;
