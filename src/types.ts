@@ -295,7 +295,12 @@ export type OpPlan = {
   destructive: boolean;
   choices: OpChoice[];
   followUp: OpFollowUp | null;
+  /** Pages to look at first: finalize links the tip's unfinished checks and its commit. */
+  links: OpLink[];
 };
+
+/** A page an operation points at; `ci` is a check's state, for its mark. */
+export type OpLink = { label: string; url: string; ci: CiState | null };
 
 export type OpStepEvent = { plan: number; index: number; state: "running" | "ok" | "failed"; output: string; ms: number | null };
 

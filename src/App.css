@@ -593,7 +593,7 @@ textarea {
   margin-right: 8px;
 }
 
-.c-subject.refs-left .unseen-dot {
+.c-subject.refs-left .unseen-tag {
   order: -2;
 }
 
@@ -1609,7 +1609,20 @@ textarea {
   font-size: 11px;
 }
 
-/* A commit that arrived on origin since the repo was last opened */
+/* A commit that arrived on origin since the repo was last opened: a word in the log, where a
+   dot would pass for a second commit, and a dot beside the catch-up bar's count. */
+
+.unseen-tag {
+  flex: none;
+  margin-right: 6px;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 14px;
+  color: #5fb865;
+  background: rgba(95, 184, 101, 0.14);
+}
 
 .unseen-dot {
   flex: none;
@@ -1833,6 +1846,40 @@ textarea {
   margin: 0 0 6px;
   color: var(--warn);
   font-weight: 600;
+}
+
+/* Where to look first: a check's own page (a pipeline), the commit on GitHub. */
+.op-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0 0 8px;
+}
+
+.op-dialog button.link.op-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.op-dialog button.link.op-link:hover {
+  text-decoration: underline;
+}
+
+.op-link-ci.success {
+  color: #0ca30c;
+}
+
+.op-link-ci.failure {
+  color: #e05252;
+  font-weight: 700;
+}
+
+.op-link-ci.pending {
+  color: #fab219;
+  font-size: 11px;
 }
 
 .op-message {

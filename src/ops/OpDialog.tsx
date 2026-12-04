@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { ClaudeStatus, OpPlan, OpRequest, OpResult, OpStepEvent, Repo } from "../types";
+import type { ClaudeStatus, OpLink, OpPlan, OpRequest, OpResult, OpStepEvent, Repo } from "../types";
 import Review from "../claude/Review";
+import { ciMark, open } from "../github";
 
 // The operation dialog: what an operation will do and the exact git commands it runs, before
 // anything runs (invariant 4). The plan comes from Rust; Run executes exactly that plan, step
@@ -41,6 +42,30 @@ function CreateForm({ request, onChange }: { request: Extract<OpRequest, { kind:
         <input type="checkbox" checked={request.push} onChange={(e) => onChange({ ...request, push: e.target.checked })} />
         Push it to origin
       </label>
+    </div>
+  );
+}
+
+/** The pages a plan points at: a check's own page (a pipeline), the commit on GitHub. */
+function Links({ links }: { links: OpLink[] }) {
+  if (links.length === 0) return null;
+  return (
+    <div className="op-links">
+      {links.map((l) => (
+        <button
+          key={l.url}
+          className="link op-link"
+          title={`${l.ci ? `${l.label}: ${ciMark(l.ci).word}\n` : ""}${l.url}`}
+          onClick={() => open(l.url)}
+        >
+          {l.ci && (
+            <span className={`op-link-ci ${l.ci}`} aria-label={`CI ${ciMark(l.ci).word}`}>
+              {ciMark(l.ci).icon}
+            </span>
+          )}
+          {l.label} ↗
+        </button>
+      ))}
     </div>
   );
 }
@@ -190,9 +215,11 @@ export default function OpDialog({ repo, request, onClose, onRequest, claude }: 
                   {w}
                 </p>
               ))}
+              {!plan.blocked && <Links links={plan.links} />}
               {plan.blocked && (
                 <div className="op-blocked">
                   <p>{plan.blocked.reason}</p>
+                  <Links links={plan.links} />
                   {plan.blocked.message && (
                     <>
                       <pre className="op-message">{plan.blocked.message}</pre>

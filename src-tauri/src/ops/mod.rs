@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use crate::console::{Console, ConsoleEntry, EntryKind};
 use crate::discovery::parse_worktree_list;
 use crate::git::{GitError, git};
-use crate::github::CiSource;
+use crate::github::{CiSource, CiState};
 
 /// What the user asked for. Branch names are short (`feature-x`), refs full.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +74,17 @@ pub struct Plan {
     pub choices: Vec<Choice>,
     /// Offered once it ran (finalize offers to delete the branch).
     pub follow_up: Option<FollowUp>,
+    /// Pages to look at first: finalize links the tip's unfinished checks and its commit.
+    pub links: Vec<Link>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Link {
+    pub label: String,
+    pub url: String,
+    /// A check's state, for its mark.
+    pub ci: Option<CiState>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -225,6 +236,7 @@ struct Draft {
     destructive: bool,
     choices: Vec<Choice>,
     follow_up: Option<FollowUp>,
+    links: Vec<Link>,
 }
 
 impl Draft {
@@ -239,6 +251,7 @@ impl Draft {
             destructive: false,
             choices: Vec::new(),
             follow_up: None,
+            links: Vec::new(),
         }
     }
 
@@ -330,6 +343,7 @@ impl Ops {
             destructive: draft.destructive,
             choices: draft.choices,
             follow_up: draft.follow_up,
+            links: draft.links,
         };
         let mut stored = lock(&self.plans);
         if stored.len() >= KEPT_PLANS {

@@ -282,7 +282,7 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
       - Checks still running are asked again after a minute.
       - A failure, and a commit with no checks, are asked again after 10 minutes, since a failed check may be re-run.
       - A day after the commit nothing changes any more (a CI that skipped it, a status nobody finished, a failure nobody re-ran), so it is kept as it is.
-    - The mark is ✓, ✗ or ● in the status colors, with every check in its tooltip. Clicking it opens the failing check, or the commit on GitHub.
+    - The mark is ✓, ✗ or ● in the status colors, with every check in its tooltip. Clicking it opens the failing check, or the commit on GitHub. Since 2026-12-04 a running check's own page comes before the commit's: a Woodpecker build is a commit status whose target is its pipeline, so ● opens the pipeline.
   - **Branch board.** Two more columns:
     - PR: the open pull request of the repo's own branch of that name, not a fork's, with draft and review state.
     - CI: the CI of each tip; the trunk's tip gets its mark in the line above the table.
@@ -290,6 +290,7 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
   - **CI gate on finalize.**
     - The tip's checks are asked again at planning time, since a failed check may have been re-run.
     - Failing or still-running CI blocks the plan, naming the checks, with a message for the author and "Finalize anyway…". That plans again with the gate off and says so in a warning.
+    - The plan links each check that has not passed to its own page (the pipeline, the Actions run), then the commit on GitHub, which lists them all; a check without a page of its own is left to the commit's. A green plan links only the commit.
     - No checks is a fact in the plan; GitHub not connected or unreachable is a warning, and finalize goes ahead.
   - **"CI failed on your branch".**
     - After each successful fetch, refrail reads the CI of your branches' tips. A branch is yours when a local branch has its name or tracks it, or when you wrote its tip; at most 30 per repo, trunks left out.
@@ -710,6 +711,12 @@ The author asked for three things, showing PyCharm's diff window and another app
    - Kept in the webview's storage, like the other display choices.
 3. **The code map replayed by week, month or quarter** (phase 17, done; see Stats, "How phase 16 settled the code map"). A choice beside the replay's slider; ▶ plays a week faster than a month and a quarter slower.
    - A week needs to know the day each line was written. Blame was cached by month, so the cache now keeps the day, in a new table: each repo's blame is read again once in the background after the update (about 7 minutes for ksu24.back), and the Code section's quarters come from the day.
+
+The next day (2026-12-04) the author noted two more, from the log and a finalize blocked by a running Woodpecker build:
+
+4. **A commit's dot drawn twice.** Done. It was the mark of a commit new on origin since the repo was last opened: a green dot just after the graph, which read as a second node. The log now writes a small green "new" there; the catch-up bar keeps its dot beside the count.
+   - Found while checking it: the log keeps each repo's view, and refs that moved while another repo was open (a background fetch) did not drop it, so opening that repo showed its old history under "2 new commits on origin" until ⟳. The UI now remembers which repos' refs moved, and the log reads such a repo again when it is opened.
+5. **From Finalize to the CI.** Done; see GitHub, "CI gate on finalize". The dialog links the running or failed check's own page and the commit on GitHub, so a Woodpecker pipeline is one click away instead of two. GitHub already hands its address over: a commit status's `targetUrl`, a check run's `detailsUrl`.
 
 ## Targets
 

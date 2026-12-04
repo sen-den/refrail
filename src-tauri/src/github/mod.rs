@@ -567,6 +567,11 @@ pub trait CiSource: Send + Sync {
         oids: &[String],
         fresh: bool,
     ) -> Option<Result<HashMap<String, Option<Ci>>, String>>;
+
+    /// The commit's page on GitHub, where all its checks are listed; None off GitHub.
+    fn commit_url(&self, _path: &Path, _oid: &str) -> Option<String> {
+        None
+    }
 }
 
 impl CiSource for Github {
@@ -578,6 +583,10 @@ impl CiSource for Github {
     ) -> Option<Result<HashMap<String, Option<Ci>>, String>> {
         let repo = self.repo(path)?;
         Some(self.checks(&repo, oids, fresh).map_err(|e| e.to_string()))
+    }
+
+    fn commit_url(&self, path: &Path, oid: &str) -> Option<String> {
+        Some(format!("{}/commit/{oid}", self.repo(path)?.url()))
     }
 }
 

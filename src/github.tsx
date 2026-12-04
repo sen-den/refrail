@@ -26,27 +26,37 @@ export function ciSummary(ci: Ci): string {
   return [head, ...lines].join("\n");
 }
 
-/** Where a click on a CI mark goes: the first failing check, else the commit's page. */
-export function ciTarget(ci: Ci, repo: GithubRepo, oid: string): string {
-  const failing = ci.checks.find((c) => c.state === "failure" && c.url);
-  return failing?.url ?? commitUrl(repo, oid);
+/** A CI state's icon and word: "●" and "running". */
+export function ciMark(state: CiState): { icon: string; word: string } {
+  return MARK[state];
+}
+
+/**
+ * Where a click on a CI mark goes: the first failing check's own page, else the first running
+ * one's (a pipeline, say), else the commit's page, which lists them all.
+ */
+function ciTarget(ci: Ci, repo: GithubRepo, oid: string): { url: string; what: string } {
+  const first = (state: CiState) => ci.checks.find((c) => c.state === state && c.url);
+  const check = first("failure") ?? first("pending");
+  return check?.url ? { url: check.url, what: check.name } : { url: commitUrl(repo, oid), what: "the commit on GitHub" };
 }
 
 export function open(url: string) {
   openUrl(url).catch(() => {});
 }
 
-/** A CI mark; clicking it opens the failing check or the commit on GitHub. */
+/** A CI mark; clicking it opens the failing or running check, or the commit on GitHub. */
 export function CiMark({ ci, repo, oid }: { ci: Ci; repo: GithubRepo; oid: string }) {
+  const target = ciTarget(ci, repo, oid);
   return (
     <button
       className={`ci-mark ${ci.state}`}
-      title={`${ciSummary(ci)}\n\nClick to open it on GitHub`}
+      title={`${ciSummary(ci)}\n\nClick to open ${target.what}`}
       aria-label={`CI ${MARK[ci.state].word}`}
       onMouseDown={(e) => e.stopPropagation()}
       onClick={(e) => {
         e.stopPropagation();
-        open(ciTarget(ci, repo, oid));
+        open(target.url);
       }}
     >
       {MARK[ci.state].icon}

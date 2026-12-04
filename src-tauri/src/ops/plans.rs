@@ -4,9 +4,9 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
-use super::{Check, Choice, Draft, FollowUp, Request, Step, checked_out};
+use super::{Check, Choice, Draft, FollowUp, Link, Request, Step, checked_out};
 use crate::git::{self, GitError, git};
-use crate::github::{CiSource, CiState};
+use crate::github::{Ci, CiSource, CiState};
 use crate::schedule::rules::TRUNKS;
 
 pub(super) fn draft(repo: &Path, request: &Request, ci: &dyn CiSource) -> Result<Draft, GitError> {
@@ -137,6 +137,31 @@ fn short(oid: &str) -> &str {
     &oid[..8.min(oid.len())]
 }
 
+/// Where to look at a commit's CI: each check that has not passed and has a page of its own
+/// (a pipeline, a run), then the commit's page on GitHub, which lists them all.
+fn ci_links(found: &Ci, commit: Option<String>, tip: &str) -> Vec<Link> {
+    let mut links: Vec<Link> = found
+        .checks
+        .iter()
+        .filter(|c| c.state != CiState::Success)
+        .filter_map(|c| {
+            Some(Link {
+                label: c.name.clone(),
+                url: c.url.clone()?,
+                ci: Some(c.state),
+            })
+        })
+        .collect();
+    if let Some(url) = commit {
+        links.push(Link {
+            label: format!("{} on GitHub", short(tip)),
+            url,
+            ci: None,
+        });
+    }
+    links
+}
+
 fn plural(n: u32, one: &str, many: &str) -> String {
     if n == 1 {
         format!("1 {one}")
@@ -254,13 +279,17 @@ fn finalize(
             None => d
                 .facts
                 .push(format!("No CI checks ran on {}.", short(&tip))),
-            Some(c) if c.state == CiState::Success => d.facts.push(format!(
-                "CI passed on {}: {}.",
-                short(&tip),
-                plural(c.total, "check", "checks")
-            )),
+            Some(c) if c.state == CiState::Success => {
+                d.facts.push(format!(
+                    "CI passed on {}: {}.",
+                    short(&tip),
+                    plural(c.total, "check", "checks")
+                ));
+                d.links = ci_links(&c, ci.commit_url(repo, &tip), &tip);
+            }
             Some(c) => {
                 let failed = c.state == CiState::Failure;
+                d.links = ci_links(&c, ci.commit_url(repo, &tip), &tip);
                 let names = c.named(if failed {
                     CiState::Failure
                 } else {
@@ -973,6 +1002,10 @@ mod tests {
                 .map(|o| (o.clone(), self.0.clone()))
                 .collect()))
         }
+
+        fn commit_url(&self, _: &Path, oid: &str) -> Option<String> {
+            Some(format!("https://github.com/o/r/commit/{oid}"))
+        }
     }
 
     /// A GitHub repo while GitHub cannot be asked.
@@ -1024,6 +1057,29 @@ mod tests {
 
         let running = s.plan_with(request.clone(), &FakeCi(ci(CiState::Pending, &["lint"])));
         assert_eq!(running.blocked.unwrap().reason, "CI is still running: lint");
+        // The running check's own page (a pipeline elsewhere), then the commit's; a check without
+        // a page and the passed one are left out.
+        let mut mixed = ci(CiState::Pending, &["build", "lint", "tests"]).unwrap();
+        mixed.checks[0].url = Some("https://ci.example/pipeline/7".into());
+        mixed.checks[2].state = CiState::Success;
+        mixed.checks[2].url = Some("https://ci.example/pipeline/6".into());
+        let tip = s.at(&s.mine, "refs/remotes/origin/feature").unwrap();
+        let links = s.plan_with(request.clone(), &FakeCi(Some(mixed))).links;
+        assert_eq!(
+            links,
+            vec![
+                Link {
+                    label: "build".into(),
+                    url: "https://ci.example/pipeline/7".into(),
+                    ci: Some(CiState::Pending),
+                },
+                Link {
+                    label: format!("{} on GitHub", &tip[..8]),
+                    url: format!("https://github.com/o/r/commit/{tip}"),
+                    ci: None,
+                },
+            ]
+        );
 
         let forced = s.plan_with(anyway.request, &FakeCi(ci(CiState::Failure, &["tests"])));
         assert!(forced.blocked.is_none());
@@ -1040,6 +1096,7 @@ mod tests {
             &FakeCi(ci(CiState::Success, &["tests", "lint"])),
         );
         assert!(green.blocked.is_none());
+        assert_eq!(green.links.len(), 1, "only the commit: {:?}", green.links);
         assert!(
             green
                 .facts
@@ -1052,6 +1109,7 @@ mod tests {
 
         let offline = s.plan_with(request, &Offline);
         assert!(offline.blocked.is_none());
+        assert!(offline.links.is_empty());
         assert!(
             offline
                 .warnings

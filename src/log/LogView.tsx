@@ -52,6 +52,8 @@ type Props = {
   me: Identity | null;
   /** Bumped when the repo's refs moved: reload, keeping the selection and the scroll. */
   version: number;
+  /** Whether the repo's refs moved since the log last read it (and forget that they did). */
+  takeMoved: (id: string) => boolean;
   /** Bumped when the "new" marks changed without the refs moving: fetch the rows again. */
   marks: number;
   /** A commit to select and scroll to (from the branch tree). */
@@ -85,6 +87,7 @@ export default function LogView({
   refs,
   me,
   version,
+  takeMoved,
   marks,
   jump,
   onSelect,
@@ -193,7 +196,9 @@ export default function LogView({
   useEffect(() => {
     let cancelled = false;
     const samePath = loadedPath.current === repo.path;
-    const reload = samePath && (loadedVersion.current !== version || loadedManual.current !== manual);
+    // Refs that moved while another repo was open make the view kept for this one stale too.
+    const moved = takeMoved(repo.id);
+    const reload = moved || (samePath && (loadedVersion.current !== version || loadedManual.current !== manual));
     loadedVersion.current = version;
     loadedManual.current = manual;
     const keep = samePath ? selectedOids() : [];
@@ -241,7 +246,7 @@ export default function LogView({
     return () => {
       cancelled = true;
     };
-  }, [repo.path, filterJson, version, manual, resetCache, rowAt, selectedOids]);
+  }, [repo.path, repo.id, filterJson, version, manual, resetCache, rowAt, selectedOids, takeMoved]);
 
   const changeView = useCallback(
     (next: ViewOptions) => {
@@ -728,7 +733,11 @@ const LogRow = memo(function LogRow({ index, row, selected, mine, ci, github, vi
     >
       {/* The same cells whether or not the row has arrived, so a recycled element keeps them. */}
       <div className={view.refsLeft ? "c-subject refs-left" : "c-subject"} style={{ paddingLeft: row ? graphWidth(row) : 0 }}>
-        {row?.unseen && <span className="unseen-dot" title="New on origin since you last opened this repo" />}
+        {row?.unseen && (
+          <span className="unseen-tag" title="New on origin since you last opened this repo">
+            new
+          </span>
+        )}
         <span className="subject-text">{row?.subject}</span>
         {row && <RefLabels refs={row.refs} onMenu={onRefMenu} tagNames={view.tagNames} compact={view.compactRefs} />}
       </div>

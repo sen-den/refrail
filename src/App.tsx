@@ -316,9 +316,15 @@ export default function App() {
 
   useEffect(scan, [scan]);
 
+  // Repos whose refs moved since the log last read them. The log keeps each repo's view, so a
+  // repo fetched while another was open is read again when it is opened, not shown as it was.
+  const movedRef = useRef(new Set<string>());
+  const takeMoved = useCallback((id: string) => movedRef.current.delete(id), []);
+
   useEffect(() => {
     const unlisten = listen<string[]>("repo-changed", (event) => {
       for (const id of event.payload) {
+        movedRef.current.add(id);
         const repo = reposRef.current?.find((r) => r.id === id);
         if (repo && (!hiddenRef.current.has(id) || id === selectedRef.current)) refresh(repo);
         if (id === selectedRef.current) setVersion((v) => v + 1);
@@ -687,6 +693,7 @@ export default function App() {
               refs={refs}
               me={me}
               version={version}
+              takeMoved={takeMoved}
               marks={marks}
               jump={jump}
               onSelect={setSelection}
