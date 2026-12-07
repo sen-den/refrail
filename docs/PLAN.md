@@ -350,6 +350,12 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
     - After each successful fetch, refrail reads the CI of your branches' tips. A branch is yours when a local branch has its name or tracks it, or when you wrote its tip; at most 30 per repo, trunks left out.
     - A tip whose CI failed since the last read notifies "CI failed on <branch>: <checks>". What had already failed when refrail first looked does not notify.
     - Notices come with the fetch rounds, so a failure is noticed within one fetch period (10 minutes by default).
+  - **Review threads in compare tabs.** Since phase 32 a "Since they parted" compare tab of a branch with an open pull request shows the pull request's review threads. The pull request is the open one of the branch's name (local, or its `origin/` copy).
+    - Read with `reviewThreads`: 100 a page, at most 5 pages, 50 comments a thread. Kept per pull request and head commit for a minute, like the pull request list, and read again when refs move after that.
+    - When the tab's head is the pull request's head commit, a thread sits at its line: a 💬 marker with its comment count in the unified viewer's gutter, or at the end of the line in side-by-side, on the base side for a removed line. A range has a gold stripe down its lines; a resolved thread's marker is dimmed. The file list shows each file's comment count.
+    - Listed above the file instead, each with where it is: an outdated thread ("outdated, was line 3"), a thread whose line is not in this diff, and, when the tab's head is not the pull request's head, every thread, under "for 0536bf2d; the branch has moved since".
+    - A click opens a card: each comment's author, time and text, the text plain (never rendered as HTML or Markdown), "Resolved" and "Outdated" badges, and "Open on GitHub to reply". Replies are written on GitHub.
+    - "All differences" tabs show none: GitHub numbers a thread's lines on the three-dot diff.
 
 ### Claude hooks
 
@@ -808,6 +814,16 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
     - "fix(marks): cap marks at 100" onto `feature/clash` with Push: four steps, and origin's `feature/clash` moved from `1fe975b` to `4438200`, as the local one did.
     - Found and fixed in the check: a right-click just after opening the repo, before its branches were read, came with no branch chosen (the form now takes the first one when they arrive); a checked-out branch's folder stretched the select, wrapping the Push box over three lines (the select has a fixed width now).
   - **Differs from the plan:** a run gets the merge-tree fact too, read as one change. A commit the branch already has by ancestry is blocked, and so is a pick whose every change is already there by patch id: git replay drops such a commit, and with nothing left to copy it would print no update. The history's first commit is blocked (it has no parent to copy it from), and at most 100 commits are picked at once. With Push ticked, an origin branch ahead of the local one blocks the plan instead of failing after the replay. The checked-out case is reachable only when a branch got checked out after the dialog was drawn, since the select disables it.
+- [x] Phase 32: pull request review comments in compare tabs (see GitHub).
+  - **Core.** `github::query::REVIEW_THREADS` and `parse_review_threads` (the head commit, the threads, the next page); `Github::review_threads` keeps them per repo and pull request while they are under a minute old and the head is the same. The command `github_review_threads(path, head)` finds the open pull request of the branch's name and says whether the compared head is its head commit.
+  - **UI.** `src/diff/review.tsx`: `placeThreads` (at their lines, or listed with why), `ReviewMark`, `ReviewList` and `ThreadCard`; markers in both viewers, the range stripe, the file list's count.
+  - 192 tests in all, two new: the parser on a fixture (a thread on each side, resolved, outdated, a range), and the fake GitHub server answering the query, asked once per head. Checked in a release build (screenshots in `output/phase32/`, not committed) against a fake GitHub server with pull request #7 on `theta`'s `feature/retakes` and four threads:
+    - `origin/main...origin/feature/retakes`, at the pull request's head: `marks.py` has "💬 1" at base line 20 (the removed `return grade >= 50`), "💬 2" at line 28 with a stripe on 27–28, and a dimmed "💬 2" at line 6 (resolved), in the unified and the side-by-side viewers; the file list shows "💬 5" and "💬 1". The range's card shows `<b>passed</b>` as written. `rules.md` lists its outdated thread, "outdated, was line 3", with the code fence as plain text.
+    - After a commit on the local branch, `origin/main...feature/retakes` lists all three of `marks.py`'s threads under "#7 ↗ 3 review threads on this file for 0536bf2d; the branch has moved since", with no markers.
+    - The two tabs asked GitHub for the threads once.
+    - Found and fixed in the check: "#7 ↗" and "Open on GitHub to reply" were drawn as gray default buttons, since refrail has no global style for link buttons; they are link-colored text now.
+  - **Done when**, checked read only through `gh api graphql` on public pull requests rather than in refrail, which would need a real token in a check build: a RIGHT thread's `line` is the head file's line (cli/cli#15252: line 472 of `internal/identity/helpers.go` at the head is the line its hunk ends on), and a LEFT thread's is the merge base's (python/cpython#163139: lines 11 and 293 of `Lib/shlex.py`). That is how a "Since they parted" tab numbers its two sides.
+  - **Differs from the plan:** the pull request is found by the branch's name, so a local branch and its origin copy both get it. A thread whose line is outside the diff's hunks is listed too, as "line N, not in this diff". "All differences" tabs show no threads. A thread shows its first 50 comments and "and N more on GitHub". The file list counts each file's comments.
 
 ## From daily use after M2 (2026-12-01)
 
@@ -1178,7 +1194,7 @@ Written for whoever builds the next phase, agent or person, starting with no oth
 - **Check.** A sandbox repo: a fix on `main` picked onto a feature branch. The plan shows its exact commands, the run moves the branch, and the Log shows the copy.
 - **Done when** the Console shows exactly the plan's commands and a refused case moves nothing.
 
-### 32. Review comments in compare tabs (2–3 hours)
+### 32. Review comments in compare tabs (2–3 hours; done, see Progress)
 
 - **What.** A compare tab of a branch with an open pull request shows its review threads at their lines.
   - A marker in the gutter with the count; a click opens the thread (author, time, text). The text is plain, never rendered as HTML.

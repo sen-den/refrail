@@ -2,7 +2,8 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject
 import { invoke } from "@tauri-apps/api/core";
 import FileTree, { STATUS_TEXT, treeOrder } from "../FileTree";
 import { detailDate, displayPath } from "../format";
-import type { BlameCommit, DiffLine, DiffOptions, DiffSpec, FileChange, FileDiff, GithubRepo, Hunk, Repo, SideBlame, Whitespace, WorktreeStatus } from "../types";
+import type { BlameCommit, DiffLine, DiffOptions, DiffSpec, FileChange, FileDiff, GithubRepo, Hunk, Repo, ReviewAnswer, ReviewThread, SideBlame, Whitespace, WorktreeStatus } from "../types";
+import { ReviewList, ReviewMark, ThreadCard, placeThreads, type ReviewMarks } from "./review";
 import { ago } from "../RepoRail";
 import { setViewed, tabKey, viewedPaths } from "./viewed";
 import { MAX_SECTIONS, blameLabel, blameModel, blameShade, sectionFiles, type BlameHover, type BlameModel } from "./blame";
@@ -195,9 +196,19 @@ type HunkProps = {
   /** The section's moved lines, and a click on a moved run's tag. */
   moves: Map<string, MoveEnd> | null;
   onMove: (section: number, end: MoveEnd) => void;
+  /** The pull request's review threads at their lines; with them each row has a gutter cell. */
+  review: ReviewMarks | null;
 };
 
-const HunkView = memo(function HunkView({ hunk, blame, section, pick, onNumber, moves, onMove }: HunkProps) {
+/** The places a unified row stands for: its old line, its new one, or both for context. */
+function rowKeys(line: DiffLine): string[] {
+  if (line.kind === "-") return [`left:${line.old}`];
+  if (line.kind === "+") return [`right:${line.new}`];
+  if (line.kind === " ") return [`left:${line.old}`, `right:${line.new}`];
+  return [];
+}
+
+const HunkView = memo(function HunkView({ hunk, blame, section, pick, onNumber, moves, onMove, review }: HunkProps) {
   const words = useMemo(() => hunkWords(hunk), [hunk]);
   // The first line of each change, for F7.
   const firsts = useMemo(() => new Set(changeRuns(hunk).map(([start]) => start)), [hunk]);
@@ -209,14 +220,18 @@ const HunkView = memo(function HunkView({ hunk, blame, section, pick, onNumber, 
         const at = line.kind === "-" ? `left:${line.old}` : line.kind === "+" ? `right:${line.new}` : null;
         const end = at && moves ? moves.get(at) : undefined;
         const picked = picks(pick, section, "left", line.kind === "+" ? null : line.old) || picks(pick, section, "right", line.kind === "-" ? null : line.new);
+        const keys = review && section === 0 ? rowKeys(line) : [];
+        const threads = review ? keys.flatMap((k) => review.at.get(k) ?? []) : [];
+        const ranged = review ? keys.some((k) => review.range.has(k)) : false;
         return (
         <div
           key={i}
-          className={`dl ${KIND_CLASS[line.kind]}${end ? " moved" : ""}${picked ? " picked" : ""}`}
+          className={`dl ${KIND_CLASS[line.kind]}${end ? " moved" : ""}${picked ? " picked" : ""}${ranged ? " rv-range" : ""}`}
           data-change={firsts.has(i) ? "" : undefined}
           data-mv={end ? `${section}:${at}` : undefined}
           title={end ? moveLabel(end) : undefined}
         >
+          {review && <span className="rv-cell">{threads.length > 0 && <ReviewMark threads={threads} onOpen={review.onOpen} />}</span>}
           {owners && blame && <BlameCell owners={owners} i={i} blame={blame} />}
           <LineNo n={line.kind === "+" ? null : line.old} section={section} side="left" onNumber={onNumber} />
           <LineNo n={line.kind === "-" ? null : line.new} section={section} side="right" onNumber={onNumber} />
@@ -553,6 +568,39 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
   const blamePending = blameOn && blameKey !== null && model === null && blameError === null;
   const blameWarn = blameOn && blameError && <p className="placeholder warn">Blame failed: {blameError}</p>;
 
+  // The review threads of the open pull request of a compared branch, read again when refs move.
+  const reviewHead = tab.spec.kind === "compare" && github ? tab.spec.head : null;
+  const reviewKey = reviewHead ? `${repo.path}|${reviewHead}` : null;
+  const [review, setReview] = useState<ReviewAnswer | null>(null);
+  useEffect(() => setReview(null), [reviewKey]);
+  useEffect(() => {
+    if (!reviewHead) return;
+    let cancelled = false;
+    invoke<ReviewAnswer | null>("github_review_threads", { path: repo.path, head: reviewHead })
+      .then((r) => !cancelled && setReview(r))
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [reviewKey, version]); // eslint-disable-line react-hooks/exhaustive-deps
+  const placed = useMemo(() => (review && file ? placeThreads(review, file.path, diff) : null), [review, file?.path, diff]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [card, setCard] = useState<{ threads: ReviewThread[]; x: number; y: number } | null>(null);
+  const openCard = useCallback((threads: ReviewThread[], x: number, y: number) => setCard({ threads, x, y }), []);
+  const closeCard = useCallback(() => setCard(null), []);
+  useEffect(() => setCard(null), [file?.path, review]);
+  const marks: ReviewMarks | null = useMemo(
+    () => (placed && placed.at.size > 0 ? { at: placed.at, range: placed.range, onOpen: openCard } : null),
+    [placed, openCard],
+  );
+  /** Review comments per file, for the list of files. */
+  const notes = useMemo(() => {
+    if (!review) return null;
+    const by = new Map<string, number>();
+    for (const t of review.threads) by.set(t.path, (by.get(t.path) ?? 0) + t.total);
+    return by;
+  }, [review]);
+  const reviewList = review && placed && <ReviewList answer={review} unplaced={placed.unplaced} onOpen={openCard} />;
+
   return (
     <div
       className={hideFiles ? "diff-tab no-files" : "diff-tab"}
@@ -582,6 +630,7 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
                 onSelect={onFile}
                 viewed={canView ? viewed : null}
                 onViewed={canView ? (f, on) => markViewed(f, on, false) : undefined}
+                notes={notes}
               />
             )
           )}
@@ -741,6 +790,7 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
           <div className="diff-body split">
             {error && <p className="placeholder warn">{error}</p>}
             {blameWarn}
+            {reviewList}
             {!error && file && !diff && <p className="placeholder">Reading the diff…</p>}
             {diff && diff.sections.every((s) => s.patches.length === 0) && <p className="placeholder">No changes to this file here.</p>}
             {diff && pictures && sections && (
@@ -775,14 +825,16 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
                 onNumber={onNumber}
                 moves={moves}
                 onMove={onMove}
+                review={marks}
               />
             )}
             {diff?.truncated && <p className="placeholder warn">The diff is longer than 50,000 lines; the rest is not shown.</p>}
           </div>
         ) : (
-        <div className={model ? "diff-body with-blame" : "diff-body"} ref={body} tabIndex={0}>
+        <div className={`diff-body${model ? " with-blame" : ""}${marks ? " with-review" : ""}`} ref={body} tabIndex={0}>
           {error && <p className="placeholder warn">{error}</p>}
           {blameWarn}
+          {reviewList}
           {!error && file && !diff && <p className="placeholder">Reading the diff…</p>}
           {shown?.sections.map((section, s) => (
             <div key={s} className="dsec">
@@ -813,6 +865,7 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
                       onNumber={onNumber}
                       moves={moves[s] && moves[s].size > 0 ? moves[s] : null}
                       onMove={onMove}
+                      review={marks}
                     />
                   ))}
                 </div>
@@ -832,6 +885,7 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
         )}
       </div>
       {model && <BlameTipHost model={model} bind={tip} />}
+      {card && review && <ThreadCard answer={review} threads={card.threads} x={card.x} y={card.y} onClose={closeCard} />}
       {lineMenu && diff && (
         <LineMenu
           key={`${lineMenu.pick.section}:${lineMenu.pick.side}:${lineMenu.pick.from}:${lineMenu.pick.to}:${lineMenu.x}:${lineMenu.y}`}

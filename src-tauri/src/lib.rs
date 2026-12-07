@@ -46,7 +46,7 @@ use crate::commit::{CommitDetails, FileChange};
 use crate::console::{Console, ConsoleEntry, EntryKind};
 use crate::diff::{DiffSpec, FileDiff};
 use crate::discovery::Repo;
-use crate::github::{Ci, CiSource, Github, GithubStatus, PullRequest, RepoId};
+use crate::github::{Ci, CiSource, Github, GithubStatus, PullRequest, RepoId, ReviewThread};
 use crate::graph::{Author, Graph, GraphSummary, LogFilter, Row};
 use crate::ops::{Ops, Plan, Request, RunResult};
 use crate::projects::Project;
@@ -1016,6 +1016,60 @@ async fn github_board(
     .await
 }
 
+/// A compare tab's pull request and its review threads.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewAnswer {
+    number: u32,
+    title: String,
+    url: String,
+    /// The commit the threads' lines belong to: the pull request's head.
+    head_oid: String,
+    /// The tab's head is that commit, so the threads sit at their lines.
+    at_head: bool,
+    threads: Vec<ReviewThread>,
+}
+
+/// The review threads of the open pull request of `head`'s branch (a full ref or a name); None
+/// when the repo is not on GitHub or the branch has no open pull request.
+#[tauri::command]
+async fn github_review_threads(
+    app: AppHandle,
+    path: String,
+    head: String,
+) -> Result<Option<ReviewAnswer>, String> {
+    blocking(move || {
+        let github = &app.state::<AppState>().github;
+        let Some(repo) = github.repo(Path::new(&path)) else {
+            return Ok(None);
+        };
+        let branch = ["refs/heads/", "refs/remotes/origin/", "origin/"]
+            .iter()
+            .find_map(|p| head.strip_prefix(p))
+            .unwrap_or(&head);
+        let prs = github
+            .pull_requests(&repo, false)
+            .map_err(|e| e.to_string())?;
+        let Some(pr) = prs.iter().find(|p| p.head == branch) else {
+            return Ok(None);
+        };
+        let (head_oid, threads) = github
+            .review_threads(&repo, pr, false)
+            .map_err(|e| e.to_string())?;
+        let tip = ops::plans::rev(Path::new(&path), &format!("{head}^{{commit}}"))
+            .map_err(|e| e.to_string())?;
+        Ok(Some(ReviewAnswer {
+            number: pr.number,
+            title: pr.title.clone(),
+            url: pr.url.clone(),
+            at_head: tip.as_deref() == Some(head_oid.as_str()),
+            head_oid,
+            threads: threads.as_ref().clone(),
+        }))
+    })
+    .await
+}
+
 /// Whether Claude Code is installed and signed in (`claude --version`, `claude auth status`).
 #[tauri::command]
 async fn claude_status() -> Result<ClaudeStatus, String> {
@@ -1309,6 +1363,7 @@ pub fn run() {
             github_repo,
             github_checks,
             github_board,
+            github_review_threads,
             claude_status,
             claude_sign_in,
             claude_hand_off,

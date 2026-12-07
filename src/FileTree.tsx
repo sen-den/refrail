@@ -79,9 +79,11 @@ type Props = {
   /** Paths ticked "Viewed", dimmed; with `onViewed` each file has its box. */
   viewed?: Set<string> | null;
   onViewed?: (file: FileChange, on: boolean) => void;
+  /** Review comments by path, from the pull request of a compared branch. */
+  notes?: Map<string, number> | null;
 };
 
-export default function FileTree({ files, selected, onSelect, onOpen, onMenu, viewed = null, onViewed }: Props) {
+export default function FileTree({ files, selected, onSelect, onOpen, onMenu, viewed = null, onViewed, notes = null }: Props) {
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const [opened, setOpened] = useState<Set<string>>(new Set());
   // The same paths read again (a worktree that changed, a branch that moved) keep the folders.
@@ -146,6 +148,11 @@ export default function FileTree({ files, selected, onSelect, onOpen, onMenu, vi
           <FileIcon name={fileName(f.path)} />
           {fileName(f.path)}
           {f.oldPath && fileName(f.oldPath) !== fileName(f.path) && <span className="ft-count">← {fileName(f.oldPath)}</span>}
+          {notes?.get(f.path) ? (
+            <span className="ft-notes" title="Review comments on this file in the pull request">
+              💬 {notes.get(f.path)}
+            </span>
+          ) : null}
           {onViewed && (
             <input
               type="checkbox"

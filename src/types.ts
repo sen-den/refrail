@@ -240,6 +240,24 @@ export type MergeCheck = { clean: boolean; conflicts: string[] };
 /** One branch's answer from `merge_checks`: serde's form of a Rust Result. */
 export type MergeAnswer = { Ok: MergeCheck } | { Err: string };
 
+/** A pull request's review comment (github::ReviewComment); the body is shown as plain text. */
+export type ReviewComment = { author: string | null; body: string; created: number; url: string };
+/** A review thread (github::ReviewThread), on the base's lines ("left") or the head's ("right"); `line` is null once outdated. */
+export type ReviewThread = {
+  path: string;
+  side: "left" | "right";
+  line: number | null;
+  startLine: number | null;
+  originalLine: number | null;
+  originalStartLine: number | null;
+  resolved: boolean;
+  outdated: boolean;
+  comments: ReviewComment[];
+  total: number;
+};
+/** A compare tab's pull request and its review threads (`github_review_threads`). */
+export type ReviewAnswer = { number: number; title: string; url: string; headOid: string; atHead: boolean; threads: ReviewThread[] };
+
 /** How a worktree stands (worktree::WorktreeStatus), asked every 2 s while its Changes tab shows. */
 export type WorktreeStatus = {
   /** Changes with anything the tab shows. */

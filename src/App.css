@@ -930,6 +930,14 @@ textarea {
   margin-left: 4px;
 }
 
+/* Review comments on a file of a compared branch's pull request. */
+.ft-notes {
+  margin-left: 6px;
+  color: #e3c46b;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
 /* "Viewed", as on GitHub: the box at the row's end, a ticked file dimmed. */
 .ft-viewed {
   margin: 0 6px 0 auto;
@@ -1420,6 +1428,25 @@ textarea {
 /* Blame: who wrote each line, before its numbers (blame.ts BLAME_W). */
 .with-blame .dl {
   grid-template-columns: 150px 46px 46px 16px 1fr;
+}
+
+/* A gutter for the review threads of a pull request (review.tsx), before everything else. */
+.with-review .dl {
+  grid-template-columns: 40px 46px 46px 16px 1fr;
+}
+
+.with-review.with-blame .dl {
+  grid-template-columns: 40px 150px 46px 46px 16px 1fr;
+}
+
+.dl .rv-cell {
+  user-select: none;
+}
+
+.dl .rv-cell .rv-mark {
+  position: static;
+  margin: 1px 0 0 3px;
+  padding: 0 3px;
 }
 
 .dl .bl {
@@ -3596,6 +3623,173 @@ textarea {
 
 .mv-tag:hover {
   background: #403463;
+}
+
+/* A line's review threads: the count of their comments, dimmed once resolved (review.tsx). */
+.rv-mark {
+  height: 17px;
+  padding: 0 6px;
+  border: 1px solid #7a6420;
+  border-radius: 4px;
+  background: #3d3416;
+  color: #f0d58a;
+  font: 11px Inter, "Segoe UI", system-ui, sans-serif;
+  line-height: 15px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.rv-mark:hover {
+  background: #4d4220;
+}
+
+.rv-mark.resolved {
+  opacity: 0.5;
+}
+
+/* In a side-by-side row, at the pane's visible right edge, as the moved-lines tag. */
+.sr .rv-mark {
+  position: sticky;
+  right: 10px;
+  display: block;
+  width: max-content;
+  margin: -18px 0 0 auto;
+}
+
+.dl.rv-range,
+.sr.rv-range {
+  box-shadow: inset 3px 0 0 #c9a43a;
+}
+
+/* The threads not at a line of this diff, above it. */
+.rv-list {
+  margin: 8px 12px;
+  padding: 6px 10px;
+  border: 1px solid #5a4a1e;
+  border-radius: 6px;
+  background: #2a2414;
+  font: 12px Inter, "Segoe UI", system-ui, sans-serif;
+  flex: none;
+}
+
+.rv-list-head {
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.rv-item {
+  display: flex;
+  gap: 10px;
+  width: 100%;
+  padding: 3px 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.rv-item:hover .rv-first {
+  text-decoration: underline;
+}
+
+.rv-item.resolved {
+  opacity: 0.55;
+}
+
+.rv-why {
+  color: #f0d58a;
+  white-space: nowrap;
+}
+
+.rv-first {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rv-count {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* A line's threads, read: comments as plain text, and the way to GitHub to reply. */
+.rv-card {
+  position: fixed;
+  z-index: 60;
+  width: 480px;
+  max-height: 60vh;
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  color: var(--text);
+  font: 13px Inter, "Segoe UI", system-ui, sans-serif;
+}
+
+.rv-thread + .rv-thread {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.rv-thread.resolved {
+  opacity: 0.65;
+}
+
+.rv-thread-head {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.rv-badge {
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 11px;
+}
+
+.rv-comment {
+  margin-bottom: 8px;
+}
+
+.rv-comment-head {
+  margin-bottom: 2px;
+  font-size: 12px;
+}
+
+.rv-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.rv-more {
+  margin: 0 0 6px;
+  font-size: 12px;
+}
+
+.rv-list button.link,
+.rv-card button.link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--link);
+  font: inherit;
+  cursor: pointer;
+}
+
+.rv-list button.link:hover,
+.rv-card button.link:hover {
+  text-decoration: underline;
 }
 
 /* A side-by-side row is as wide as the longest line, so the tag keeps to the pane's visible right edge. */

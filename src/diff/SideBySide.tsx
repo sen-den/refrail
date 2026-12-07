@@ -4,6 +4,7 @@ import { BLAME_W, blameLabel, blameShade, type BlameHover, type BlameModel, type
 import { isChange, rowsOf, sideBlocks, type Block, type SideLine } from "./blocks";
 import { picks, type LinePick } from "./links";
 import { moveLabel, type MoveEnd, type Moves } from "./moved";
+import { ReviewMark, type ReviewMarks } from "./review";
 
 /** A click (or, with `menu`, a right-click) on a line number of a section's side. */
 export type NumberHandler = (section: number, side: BlameSide, n: number, e: { clientX: number; clientY: number; shiftKey: boolean }, menu: boolean) => void;
@@ -156,6 +157,8 @@ type Props = {
   /** Lines moved within the file, and a click on a moved run's tag. */
   moves: Moves;
   onMove: (section: number, end: MoveEnd) => void;
+  /** The pull request's review threads at their lines. */
+  review?: ReviewMarks | null;
   ref?: Ref<SplitHandle>;
 };
 
@@ -173,7 +176,7 @@ function fit(ctx: CanvasRenderingContext2D, text: string, width: number): string
 }
 
 /** A line of one side: marked when picked, violet with a tag at its first line when moved. */
-function SideRow({ kind, line, side, style, pick, moves, onMove, flash }: {
+function SideRow({ kind, line, side, style, pick, moves, onMove, flash, review }: {
   kind: string;
   line: SideLine;
   side: Side;
@@ -183,9 +186,13 @@ function SideRow({ kind, line, side, style, pick, moves, onMove, flash }: {
   onMove: (section: number, end: MoveEnd) => void;
   /** Outlined for a moment: the line a moved run's tag went to. */
   flash: boolean;
+  review: ReviewMarks | null;
 }) {
   const end = kind !== "same" && line.n !== null ? moves[line.s]?.get(`${side}:${line.n}`) : undefined;
-  const cls = `sr ${kind}${end ? " moved" : ""}${picks(pick, line.s, side, line.n) ? " picked" : ""}${flash ? " flash" : ""}`;
+  const at = review && line.s === 0 && line.n !== null ? `${side}:${line.n}` : null;
+  const threads = at ? (review?.at.get(at) ?? []) : [];
+  const ranged = at !== null && !!review?.range.has(at);
+  const cls = `sr ${kind}${end ? " moved" : ""}${picks(pick, line.s, side, line.n) ? " picked" : ""}${flash ? " flash" : ""}${ranged ? " rv-range" : ""}`;
   return (
     <div className={cls} style={style} title={end ? moveLabel(end) : undefined}>
       <Marked text={line.text} words={end ? null : line.words} />
@@ -194,11 +201,12 @@ function SideRow({ kind, line, side, style, pick, moves, onMove, flash }: {
           {moveLabel(end)} ↗
         </button>
       )}
+      {threads.length > 0 && review && <ReviewMark threads={threads} onOpen={review.onOpen} />}
     </div>
   );
 }
 
-export default function SideBySide({ diff, titles, onExpand, blame, onBlameHover, onBlamePick, pick, onNumber, moves, onMove, ref }: Props) {
+export default function SideBySide({ diff, titles, onExpand, blame, onBlameHover, onBlamePick, pick, onNumber, moves, onMove, review = null, ref }: Props) {
   const lay = useMemo(() => layoutOf(sideBlocks(diff)), [diff]);
   const panes = { left: useRef<HTMLDivElement>(null), right: useRef<HTMLDivElement>(null) };
   const gutter = useRef<HTMLCanvasElement>(null);
@@ -471,6 +479,7 @@ export default function SideBySide({ diff, titles, onExpand, blame, onBlameHover
             moves={moves}
             onMove={onMove}
             flash={flash}
+            review={review}
           />,
         );
       }

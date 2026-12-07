@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-pub use query::{Check, Ci, CiState, PullRequest};
+pub use query::{Check, Ci, CiState, PullRequest, ReviewThread};
 
 use crate::git::{self, Limiter, git};
 use crate::store::{CachedCi, Store};
@@ -43,6 +43,10 @@ static LIMITER: Limiter = Limiter::new(2);
 
 /// A repo's open pull requests and when they were read.
 type PrsRead = (Instant, Arc<Vec<PullRequest>>);
+/// When a pull request's review threads were read, the head commit they were read at, and them.
+type ThreadsRead = (Instant, String, Arc<Vec<ReviewThread>>);
+/// Pages of 100 review threads read for one pull request, at most.
+const THREAD_PAGES: usize = 5;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -227,6 +231,8 @@ pub struct Github {
     last_error: Mutex<Option<String>>,
     repos: Mutex<HashMap<PathBuf, Option<RepoId>>>,
     prs: Mutex<HashMap<String, PrsRead>>,
+    /// By repo key and pull request number.
+    threads: Mutex<HashMap<(String, u32), ThreadsRead>>,
 }
 
 impl Github {
@@ -251,6 +257,7 @@ impl Github {
             last_error: Mutex::new(None),
             repos: Mutex::new(HashMap::new()),
             prs: Mutex::new(HashMap::new()),
+            threads: Mutex::new(HashMap::new()),
         }
     }
 
@@ -468,6 +475,45 @@ impl Github {
         let prs = Arc::new(all);
         lock(&self.prs).insert(key, (Instant::now(), Arc::clone(&prs)));
         Ok(prs)
+    }
+
+    /// A pull request's review threads, and the head commit their lines belong to. Kept as long
+    /// as the pull request list is, and read again once the pull request's head moved.
+    pub fn review_threads(
+        &self,
+        repo: &RepoId,
+        pr: &PullRequest,
+        fresh: bool,
+    ) -> Result<(String, Arc<Vec<ReviewThread>>), GithubError> {
+        let key = (repo.key(), pr.number);
+        if !fresh
+            && let Some((at, head, threads)) = lock(&self.threads).get(&key)
+            && at.elapsed() < PRS_TTL
+            && head == &pr.head_oid
+        {
+            return Ok((head.clone(), Arc::clone(threads)));
+        }
+        let mut all = Vec::new();
+        let mut head = pr.head_oid.clone();
+        let mut cursor: Option<String> = None;
+        for _ in 0..THREAD_PAGES {
+            let mut vars = query::variables(&repo.owner, &repo.name);
+            vars["number"] = json!(pr.number);
+            vars["cursor"] = cursor.clone().map_or(Value::Null, Value::String);
+            let data = self.graphql(query::REVIEW_THREADS, vars)?;
+            let (at, page, next) = query::parse_review_threads(&data);
+            if let Some(at) = at {
+                head = at;
+            }
+            all.extend(page);
+            cursor = next;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        let threads = Arc::new(all);
+        lock(&self.threads).insert(key, (Instant::now(), head.clone(), Arc::clone(&threads)));
+        Ok((head, threads))
     }
 
     /// The CI of each commit (None: it has no checks). Cached answers are used unless `fresh`;
@@ -725,6 +771,60 @@ mod tests {
 
         gh.checks(&repo, std::slice::from_ref(&a), true).unwrap();
         assert_eq!(asked_now(), 4, "the finalize gate always asks");
+    }
+
+    #[test]
+    fn reads_a_pull_requests_review_threads_once_per_head() {
+        let answer = json!({ "data": { "repository": { "pullRequest": {
+            "headRefOid": "a".repeat(40),
+            "reviewThreads": {
+                "nodes": [{ "path": "marks.py", "line": 4, "startLine": null, "originalLine": 4,
+                    "originalStartLine": null, "diffSide": "RIGHT", "isResolved": false, "isOutdated": false,
+                    "comments": { "totalCount": 1, "nodes": [{ "author": { "login": "olga" }, "body": "Why 3?",
+                        "createdAt": "2026-12-01T10:00:00Z", "url": "https://github.com/o/r/pull/7#discussion_r1" }] } }],
+                "pageInfo": { "hasNextPage": false, "endCursor": null }
+            }
+        }}}});
+        let (api, asked) = fake_github(200, answer);
+        let gh = Github::for_test(Arc::new(Store::in_memory()), api, "t");
+        let repo = RepoId {
+            owner: "o".into(),
+            name: "r".into(),
+        };
+        let pr = PullRequest {
+            number: 7,
+            title: "Retakes".into(),
+            url: "https://github.com/o/r/pull/7".into(),
+            draft: false,
+            review: None,
+            head: "feature/retakes".into(),
+            head_oid: "a".repeat(40),
+            base: "main".into(),
+            author: None,
+        };
+        let (head, threads) = gh.review_threads(&repo, &pr, false).unwrap();
+        assert_eq!(head, "a".repeat(40));
+        assert_eq!(threads.len(), 1);
+        assert_eq!(threads[0].comments[0].body, "Why 3?");
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        gh.review_threads(&repo, &pr, false).unwrap();
+        assert_eq!(
+            asked.load(Ordering::SeqCst),
+            1,
+            "kept while the head is the same"
+        );
+        let moved = PullRequest {
+            head_oid: "b".repeat(40),
+            ..pr.clone()
+        };
+        gh.review_threads(&repo, &moved, false).unwrap();
+        assert_eq!(
+            asked.load(Ordering::SeqCst),
+            2,
+            "read again once the head moved"
+        );
+        gh.review_threads(&repo, &pr, true).unwrap();
+        assert_eq!(asked.load(Ordering::SeqCst), 3, "fresh asks again");
     }
 
     #[test]

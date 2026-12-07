@@ -24,6 +24,26 @@ pub const PULL_REQUESTS: &str = "query($owner: String!, $name: String!, $cursor:
   }
 }";
 
+/// A pull request's review threads, 100 a page, each with its first 50 comments.
+pub const REVIEW_THREADS: &str =
+    "query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      headRefOid
+      reviewThreads(first: 100, after: $cursor) {
+        nodes {
+          path line startLine originalLine originalStartLine diffSide isResolved isOutdated
+          comments(first: 50) {
+            totalCount
+            nodes { author { login } body createdAt url }
+          }
+        }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}";
+
 /// A commit's CI as one state: what the log's check column and the board show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -82,6 +102,38 @@ pub struct PullRequest {
     pub head_oid: String,
     pub base: String,
     pub author: Option<String>,
+}
+
+/// A pull request's review thread: comments on a line, or a range of lines, of one file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewThread {
+    pub path: String,
+    /// "left": the base's lines (a removed one), "right": the head's.
+    pub side: &'static str,
+    /// Its line in the pull request's diff now, and the first one of a range; None once the
+    /// lines changed under it (outdated).
+    pub line: Option<u32>,
+    pub start_line: Option<u32>,
+    /// Where it was written, in the diff of that time.
+    pub original_line: Option<u32>,
+    pub original_start_line: Option<u32>,
+    pub resolved: bool,
+    pub outdated: bool,
+    pub comments: Vec<ReviewComment>,
+    /// All its comments, when there are more than were read.
+    pub total: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewComment {
+    pub author: Option<String>,
+    /// As written (Markdown), for showing as plain text.
+    pub body: String,
+    /// Seconds since the epoch.
+    pub created: i64,
+    pub url: String,
 }
 
 /// What GitHub answered about one commit.
@@ -243,6 +295,70 @@ pub fn parse_pull_requests(data: &Value) -> (Vec<PullRequest>, Option<String>) {
     (list, next)
 }
 
+/// One page of a pull request's review threads: the pull request's head commit, the threads,
+/// and the next page's cursor. A pull request GitHub does not know gives nothing.
+pub fn parse_review_threads(data: &Value) -> (Option<String>, Vec<ReviewThread>, Option<String>) {
+    let pr = &data["repository"]["pullRequest"];
+    let head = pr["headRefOid"].as_str().map(str::to_string);
+    let threads = &pr["reviewThreads"];
+    let number = |v: &Value| v.as_u64().map(|n| n as u32);
+    let list = threads["nodes"]
+        .as_array()
+        .map(|nodes| {
+            nodes
+                .iter()
+                .filter_map(|n| {
+                    let comments = &n["comments"];
+                    let read: Vec<ReviewComment> = comments["nodes"]
+                        .as_array()
+                        .map(|cs| {
+                            cs.iter()
+                                .filter_map(|c| {
+                                    Some(ReviewComment {
+                                        author: c["author"]["login"].as_str().map(str::to_string),
+                                        body: c["body"].as_str()?.to_string(),
+                                        created: c["createdAt"]
+                                            .as_str()
+                                            .and_then(parse_time)
+                                            .unwrap_or(0),
+                                        url: c["url"].as_str().unwrap_or_default().to_string(),
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    Some(ReviewThread {
+                        path: n["path"].as_str()?.to_string(),
+                        side: if n["diffSide"].as_str() == Some("LEFT") {
+                            "left"
+                        } else {
+                            "right"
+                        },
+                        line: number(&n["line"]),
+                        start_line: number(&n["startLine"]),
+                        original_line: number(&n["originalLine"]),
+                        original_start_line: number(&n["originalStartLine"]),
+                        resolved: n["isResolved"].as_bool().unwrap_or(false),
+                        outdated: n["isOutdated"].as_bool().unwrap_or(false),
+                        total: comments["totalCount"]
+                            .as_u64()
+                            .map_or(read.len() as u32, |t| t as u32),
+                        comments: read,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let next = (threads["pageInfo"]["hasNextPage"].as_bool() == Some(true))
+        .then(|| {
+            threads["pageInfo"]["endCursor"]
+                .as_str()
+                .map(str::to_string)
+        })
+        .flatten();
+    (head, list, next)
+}
+
 /// `2026-11-30T09:12:44Z` → seconds since the epoch. GitHub writes UTC with a Z.
 fn parse_time(s: &str) -> Option<i64> {
     let s = s.strip_suffix('Z')?;
@@ -318,6 +434,60 @@ mod tests {
             CiState::Success,
             "skipped counts as passing"
         );
+    }
+
+    #[test]
+    fn reads_review_threads_on_each_side_resolved_outdated_and_ranges() {
+        let comment = |who: &str, body: &str| {
+            json!({ "author": { "login": who }, "body": body, "createdAt": "2026-12-01T10:00:00Z",
+                    "url": format!("https://github.com/o/r/pull/7#discussion_{who}") })
+        };
+        let thread = |path: &str,
+                      side: &str,
+                      line: Value,
+                      start: Value,
+                      original: u32,
+                      resolved: bool,
+                      outdated: bool,
+                      total: u32,
+                      comments: Vec<Value>| {
+            json!({ "path": path, "diffSide": side, "line": line, "startLine": start,
+                    "originalLine": original, "originalStartLine": start, "isResolved": resolved,
+                    "isOutdated": outdated, "comments": { "totalCount": total, "nodes": comments } })
+        };
+        let data = json!({ "repository": { "pullRequest": {
+            "headRefOid": "a".repeat(40),
+            "reviewThreads": {
+                "nodes": [
+                    thread("marks.py", "RIGHT", json!(12), Value::Null, 12, false, false, 1, vec![comment("olga", "Why three tries?\n<b>not bold</b>")]),
+                    thread("marks.py", "LEFT", json!(4), Value::Null, 4, false, false, 1, vec![comment("ivan", "This went away")]),
+                    thread("rules.md", "RIGHT", json!(9), json!(6), 9, true, false, 60, vec![comment("maria", "Settled"), comment("olga", "Yes")]),
+                    thread("marks.py", "RIGHT", Value::Null, Value::Null, 3, false, true, 1, vec![comment("petro", "Stale now")]),
+                    json!({ "path": null })
+                ],
+                "pageInfo": { "hasNextPage": true, "endCursor": "Y3Vy" }
+            }
+        }}});
+        let (head, threads, next) = parse_review_threads(&data);
+        assert_eq!(head.as_deref(), Some("a".repeat(40).as_str()));
+        assert_eq!(next.as_deref(), Some("Y3Vy"));
+        assert_eq!(threads.len(), 4, "a thread without a path is left out");
+        assert_eq!((threads[0].side, threads[0].line), ("right", Some(12)));
+        assert_eq!(
+            threads[0].comments[0].body,
+            "Why three tries?\n<b>not bold</b>"
+        );
+        assert_eq!(threads[0].comments[0].author.as_deref(), Some("olga"));
+        assert_eq!(threads[0].comments[0].created, 1_796_119_200);
+        assert_eq!((threads[1].side, threads[1].line), ("left", Some(4)));
+        assert!(threads[2].resolved);
+        assert_eq!((threads[2].start_line, threads[2].line), (Some(6), Some(9)));
+        assert_eq!((threads[2].comments.len(), threads[2].total), (2, 60));
+        assert!(threads[3].outdated);
+        assert_eq!((threads[3].line, threads[3].original_line), (None, Some(3)));
+        let (head, threads, next) =
+            parse_review_threads(&json!({ "repository": { "pullRequest": null } }));
+        assert_eq!((head, threads.len(), next), (None, 0, None));
     }
 
     #[test]
