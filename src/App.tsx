@@ -20,6 +20,7 @@ import { fileName } from "./FileTree";
 import { savedDateOrder } from "./log/ViewMenu";
 import {
   NO_FILTER,
+  type BlameCommit,
   type BranchRef,
   type DiffSpec,
   type Discovery,
@@ -499,19 +500,26 @@ export default function App() {
       .catch(() => {});
   }, []);
 
-  const openDiff = useCallback((spec: DiffSpec, file: FileChange | null, label: string) => {
+  /** Opens a comparison's tab at `file`, or at the file whose path is `want` once the list is read. */
+  const openDiff = useCallback((spec: DiffSpec, file: FileChange | null, label: string, want: string | null = null) => {
     const key = JSON.stringify(spec);
     setDiffTabs((tabs) => {
       const same = tabs.find((t) => JSON.stringify(t.spec) === key);
       if (same) {
         setTab(`diff:${same.id}`);
-        return tabs.map((t) => (t.id === same.id ? { ...t, file: file ?? t.file } : t));
+        return tabs.map((t) => (t.id === same.id ? { ...t, file: file ?? (want ? null : t.file), want } : t));
       }
       const id = ++diffTabId.current;
       setTab(`diff:${id}`);
-      return [...tabs, { id, spec, file, label }].slice(-MAX_DIFF_TABS);
+      return [...tabs, { id, spec, file, want, label }].slice(-MAX_DIFF_TABS);
     });
   }, []);
+
+  /** A blamed line's commit as its own diff tab, at the file as that commit named it. */
+  const openBlamed = useCallback(
+    (c: BlameCommit) => openDiff({ kind: "commits", oids: [c.oid] }, null, `${c.oid.slice(0, 8)} ${c.summary}`, c.path),
+    [openDiff],
+  );
 
   const closeDiff = (id: number) => {
     setDiffTabs((tabs) => tabs.filter((t) => t.id !== id));
@@ -747,7 +755,7 @@ export default function App() {
             .filter((t) => tab === `diff:${t.id}`)
             .map((t) => (
               <div key={t.id} className="tab-body">
-                <DiffView repo={selected} tab={t} onFile={(f) => setDiffFile(t.id, f)} />
+                <DiffView repo={selected} tab={t} onFile={(f) => setDiffFile(t.id, f)} onJump={onJump} onOpenCommit={openBlamed} />
               </div>
             ))}
       </main>

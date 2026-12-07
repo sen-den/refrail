@@ -215,6 +215,27 @@ export type Whitespace = "keep" | "ignore" | "ignoreLines";
 
 export type FileDiff = { sections: DiffSection[]; combined: boolean; truncated: boolean };
 
+/** A commit that wrote lines of a blamed file (blame::BlameCommit). */
+export type BlameCommit = {
+  oid: string;
+  author: string;
+  email: string;
+  /** Author time in seconds. */
+  time: number | null;
+  summary: string;
+  /** The file's path in that commit. */
+  path: string;
+};
+
+/** A file's lines by commit (blame::FileBlame): runs of [first line, lines, commit index]. */
+export type FileBlame = { commits: BlameCommit[]; runs: [number, number, number][] };
+
+/** Both sides of a diff section, blamed (blame::SideBlame). */
+export type SideBlame = { left: FileBlame | null; right: FileBlame | null };
+
+/** A diff section as blame asks for it (blame::SectionFile). */
+export type SectionFile = { oid: string | null; oldPath: string | null; newPath: string | null };
+
 /** What moved on origin since the repo was last opened (unread::Unread). */
 export type Unread = {
   commits: number;

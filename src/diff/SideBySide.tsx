@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import type { FileDiff } from "../types";
+import { BLAME_W, blameLabel, blameShade, type BlameHover, type BlameModel, type BlameSide } from "./blame";
 import { isChange, rowsOf, sideBlocks, type Block, type SideLine } from "./blocks";
 
 // The side-by-side viewer, after PyCharm's: the old file on the left, the new one on the right,
 // each in its own scrolling pane. The pane you scroll leads and the other follows, so that the
 // same place shows on both sides; between them a canvas draws both line numbers and the bands
-// joining each change to its other side. Rows have one height, so positions are arithmetic and
-// only the rows in view are drawn.
+// joining each change to its other side, and with blame on, who wrote each line beside its
+// number. Rows have one height, so positions are arithmetic and only the rows in view are drawn.
 
 /** Row height, as the unified view's line height. */
 export const LINE = 19;
@@ -138,10 +139,27 @@ type Props = {
   titles: [string, string];
   /** A fold was clicked: show the whole file. */
   onExpand: () => void;
+  /** Who wrote each line, when blame is on and read. */
+  blame: BlameModel | null;
+  onBlameHover: (h: BlameHover | null) => void;
+  onBlamePick: (commit: number, alt: boolean) => void;
   ref?: Ref<SplitHandle>;
 };
 
-export default function SideBySide({ diff, titles, onExpand, ref }: Props) {
+/** A label cut to fit a width, with an ellipsis. */
+function fit(ctx: CanvasRenderingContext2D, text: string, width: number): string {
+  if (ctx.measureText(text).width <= width) return text;
+  let lo = 0;
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (ctx.measureText(`${text.slice(0, mid)}…`).width <= width) lo = mid;
+    else hi = mid - 1;
+  }
+  return `${text.slice(0, lo)}…`;
+}
+
+export default function SideBySide({ diff, titles, onExpand, blame, onBlameHover, onBlamePick, ref }: Props) {
   const lay = useMemo(() => layoutOf(sideBlocks(diff)), [diff]);
   const panes = { left: useRef<HTMLDivElement>(null), right: useRef<HTMLDivElement>(null) };
   const gutter = useRef<HTMLCanvasElement>(null);
@@ -153,7 +171,21 @@ export default function SideBySide({ diff, titles, onExpand, ref }: Props) {
 
   const charW = charWidth(12.5);
   const numW = Math.ceil(lay.digits * charWidth(11.5) + 16);
-  const gutterW = numW * 2 + 40;
+  /** Each side's blame column, at the gutter's outer edges. */
+  const blameW = blame ? BLAME_W : 0;
+  const gutterW = numW * 2 + 40 + blameW * 2;
+
+  /** The blamed commit under a point of the gutter, or -1. */
+  const blameAt = (clientX: number, clientY: number): number => {
+    const canvas = gutter.current;
+    if (!blame || !canvas) return -1;
+    const box = canvas.getBoundingClientRect();
+    const x = clientX - box.left;
+    const side: BlameSide | null = x < blameW ? "left" : x >= box.width - blameW ? "right" : null;
+    if (!side) return -1;
+    const line = lay.rows[side][Math.floor((clientY - box.top + view[side]) / LINE)]?.line;
+    return line ? blame.at(line.s, side, line.n) : -1;
+  };
 
   const read = useCallback(() => {
     frame.current = 0;
@@ -243,8 +275,10 @@ export default function SideBySide({ diff, titles, onExpand, ref }: Props) {
     ctx.clearRect(0, 0, w, h);
     const css = getComputedStyle(canvas);
     const color = (name: string) => css.getPropertyValue(name).trim();
-    const x0 = numW;
-    const x1 = w - numW;
+    // Left to right: left blame, left numbers, the bands, right numbers, right blame.
+    const L = blameW;
+    const x0 = L + numW;
+    const x1 = w - L - numW;
     const xm = (x0 + x1) / 2;
     for (let i = 0; i < lay.blocks.length; i++) {
       const b = lay.blocks[i];
@@ -255,8 +289,8 @@ export default function SideBySide({ diff, titles, onExpand, ref }: Props) {
       const r2 = r1 + lay.size.right[i] * LINE;
       if ((l2 < 0 && r2 < 0) || (l1 > h && r1 > h)) continue;
       ctx.fillStyle = color(`--sbs-${b.kind}`);
-      ctx.fillRect(0, l1, x0, l2 - l1);
-      ctx.fillRect(x1, r1, w - x1, r2 - r1);
+      ctx.fillRect(L, l1, numW, l2 - l1);
+      ctx.fillRect(x1, r1, numW, r2 - r1);
       ctx.beginPath();
       ctx.moveTo(x0, l1);
       ctx.bezierCurveTo(xm, l1, xm, r1, x1, r1);
@@ -269,23 +303,50 @@ export default function SideBySide({ diff, titles, onExpand, ref }: Props) {
       ctx.strokeStyle = color(`--sbs-${b.kind}-edge`);
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(0, l1 + 0.5);
+      ctx.moveTo(L, l1 + 0.5);
       ctx.lineTo(x0, l1 + 0.5);
       ctx.bezierCurveTo(xm, l1 + 0.5, xm, r1 + 0.5, x1, r1 + 0.5);
-      ctx.lineTo(w, r1 + 0.5);
-      ctx.moveTo(0, l2 - 0.5);
+      ctx.lineTo(w - L, r1 + 0.5);
+      ctx.moveTo(L, l2 - 0.5);
       ctx.lineTo(x0, l2 - 0.5);
       ctx.bezierCurveTo(xm, l2 - 0.5, xm, r2 - 0.5, x1, r2 - 0.5);
-      ctx.lineTo(w, r2 - 0.5);
+      ctx.lineTo(w - L, r2 - 0.5);
       ctx.stroke();
     }
     const mono = getComputedStyle(document.documentElement).getPropertyValue("--mono") || "monospace";
-    ctx.font = `11.5px ${mono}`;
-    ctx.textAlign = "right";
     ctx.textBaseline = "middle";
     const faint = color("--faint");
     const muted = color("--muted");
-    for (const [side, x] of [["left", x0 - 7], ["right", w - 7]] as const) {
+    if (blame) {
+      // Each run of lines from one commit: a band by its age, its day and author at the top
+      // (or at the top of the view, when the run starts above it).
+      ctx.font = `11px ${mono}`;
+      ctx.textAlign = "left";
+      const link = color("--link");
+      for (const [side, x] of [["left", 0], ["right", w - L]] as const) {
+        const rows = lay.rows[side];
+        const top = view[side];
+        const from = Math.max(0, Math.floor(top / LINE));
+        const end = Math.min(rows.length, Math.ceil((top + h) / LINE));
+        const owner = (r: number) => {
+          const line = rows[r]?.line;
+          return line ? blame.at(line.s, side, line.n) : -1;
+        };
+        for (let r = from; r < end; r++) {
+          const c = owner(r);
+          if (c < 0) continue;
+          const y = r * LINE - top;
+          ctx.fillStyle = blameShade(blame.age[c]);
+          ctx.fillRect(x + 1, y, L - 2, LINE);
+          if (r > from && owner(r - 1) === c) continue;
+          ctx.fillStyle = blame.own[c] ? link : muted;
+          ctx.fillText(fit(ctx, blameLabel(blame.commits[c]), L - 12), x + 6, y + LINE / 2 + 0.5);
+        }
+      }
+    }
+    ctx.font = `11.5px ${mono}`;
+    ctx.textAlign = "right";
+    for (const [side, x] of [["left", x0 - 7], ["right", w - L - 7]] as const) {
       const rows = lay.rows[side];
       const top = view[side];
       const end = Math.min(rows.length, Math.ceil((top + h) / LINE));
@@ -296,7 +357,7 @@ export default function SideBySide({ diff, titles, onExpand, ref }: Props) {
         ctx.fillText(String(n), x, r * LINE - top + LINE / 2 + 0.5);
       }
     }
-  }, [lay, view, numW]);
+  }, [lay, view, numW, blame, blameW]);
 
   const rowsOfSide = (side: Side) => {
     const rows = lay.rows[side];
@@ -371,6 +432,16 @@ export default function SideBySide({ diff, titles, onExpand, ref }: Props) {
             onWheel={(e) => {
               lead.current = "left";
               panes.left.current?.scrollBy(e.deltaX, e.deltaY);
+            }}
+            onMouseMove={(e) => {
+              const c = blameAt(e.clientX, e.clientY);
+              e.currentTarget.style.cursor = c >= 0 ? "pointer" : "";
+              onBlameHover(c >= 0 ? { commit: c, x: e.clientX, y: e.clientY } : null);
+            }}
+            onMouseLeave={() => onBlameHover(null)}
+            onClick={(e) => {
+              const c = blameAt(e.clientX, e.clientY);
+              if (c >= 0) onBlamePick(c, e.altKey);
             }}
           />
         </div>

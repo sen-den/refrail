@@ -136,43 +136,18 @@ pub fn month(time: i64) -> String {
     format!("{y:04}-{m:02}")
 }
 
-/// Reads `git blame --incremental`: a group line (`<oid> <orig> <final> <lines>`), the commit's
-/// headers the first time the commit appears, and `filename` closing the group.
+/// Sums `git blame --incremental` by author and day; a commit whose time blame did not give
+/// counts as "Unknown <>" on day 0.
 fn parse(text: &str) -> Runs {
-    let mut commits: HashMap<String, (String, u32)> = HashMap::new();
+    let blame = crate::blame::parse(text);
     let mut lines: BTreeMap<(String, u32), u32> = BTreeMap::new();
-    let mut group: Option<(String, u32)> = None;
-    let (mut name, mut mail, mut time) = (String::new(), String::new(), None::<i64>);
-    for line in text.lines() {
-        let mut words = line.split(' ');
-        let first = words.next().unwrap_or_default();
-        if first.len() >= 40 && first.bytes().all(|b| b.is_ascii_hexdigit()) {
-            let count = words.nth(2).and_then(|n| n.parse().ok()).unwrap_or(0);
-            group = Some((first.to_string(), count));
-            (name, mail, time) = (String::new(), String::new(), None);
-            continue;
-        }
-        if let Some(v) = line.strip_prefix("author-mail ") {
-            mail = v.to_string();
-        } else if let Some(v) = line.strip_prefix("author-time ") {
-            time = v.parse().ok();
-        } else if let Some(v) = line.strip_prefix("author ") {
-            name = v.to_string();
-        } else if line.starts_with("filename ") {
-            let Some((oid, count)) = group.take() else {
-                continue;
-            };
-            if let Some(t) = time
-                && !commits.contains_key(&oid)
-            {
-                commits.insert(oid.clone(), (format!("{name} {mail}"), day(t)));
-            }
-            let key = commits
-                .get(&oid)
-                .cloned()
-                .unwrap_or_else(|| ("Unknown <>".to_string(), 0));
-            *lines.entry(key).or_default() += count;
-        }
+    for &(_, count, commit) in &blame.runs {
+        let c = &blame.commits[commit as usize];
+        let key = match c.time {
+            Some(t) => (format!("{} <{}>", c.author, c.email), day(t)),
+            None => ("Unknown <>".to_string(), 0),
+        };
+        *lines.entry(key).or_default() += count;
     }
     lines.into_iter().map(|((a, m), n)| (a, m, n)).collect()
 }

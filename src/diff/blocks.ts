@@ -53,8 +53,8 @@ export function changeCount(diff: FileDiff): number {
   return n;
 }
 
-/** One side's line. */
-export type SideLine = { n: number | null; text: string; words: Range[] | null };
+/** One side's line, with the section of the diff it belongs to (for its blame). */
+export type SideLine = { n: number | null; text: string; words: Range[] | null; s: number };
 
 export type ChangeKind = "modify" | "insert" | "delete";
 
@@ -90,13 +90,13 @@ function hunkContext(header: string): string {
   return at < 0 ? "" : header.slice(at + 2).trim();
 }
 
-function hunkBlocks(hunk: Hunk, push: (b: Block) => void) {
+function hunkBlocks(hunk: Hunk, s: number, push: (b: Block) => void) {
   const words = hunkWords(hunk);
   const runs = changeRuns(hunk);
   let i = 0;
   const side = (k: number): SideLine => {
     const l = hunk.lines[k];
-    return { n: l.kind === "+" ? l.new : l.old, text: l.text, words: words[k] };
+    return { n: l.kind === "+" ? l.new : l.old, text: l.text, words: words[k], s };
   };
   for (const [start, end] of [...runs, [hunk.lines.length, hunk.lines.length] as [number, number]]) {
     if (i < start) {
@@ -104,8 +104,8 @@ function hunkBlocks(hunk: Hunk, push: (b: Block) => void) {
       if (same.length > 0)
         push({
           kind: "same",
-          left: same.map((l) => ({ n: l.old, text: l.text, words: null })),
-          right: same.map((l) => ({ n: l.new, text: l.text, words: null })),
+          left: same.map((l) => ({ n: l.old, text: l.text, words: null, s })),
+          right: same.map((l) => ({ n: l.new, text: l.text, words: null, s })),
         });
     }
     if (start < end) {
@@ -133,7 +133,7 @@ export function sideBlocks(diff: FileDiff): Block[] {
     right += r;
     blocks.push(b);
   };
-  for (const section of diff.sections) {
+  diff.sections.forEach((section, s) => {
     if (left !== right) push({ kind: "pad", left: Math.max(0, right - left), right: Math.max(0, left - right) });
     if (section.oid) push({ kind: "head", hash: section.oid.slice(0, 8), text: section.subject ?? "", note: "" });
     for (const patch of section.patches) {
@@ -145,10 +145,10 @@ export function sideBlocks(diff: FileDiff): Block[] {
       for (const hunk of patch.hunks) {
         const firstOld = hunk.lines.find((l) => l.old !== null)?.old ?? null;
         if (firstOld !== null && firstOld - lastOld > 1) push({ kind: "fold", hidden: firstOld - lastOld - 1, context: hunkContext(hunk.header) });
-        hunkBlocks(hunk, push);
+        hunkBlocks(hunk, s, push);
         for (const l of hunk.lines) if (l.old !== null) lastOld = l.old;
       }
     }
-  }
+  });
   return blocks;
 }

@@ -105,6 +105,11 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
   - **Changed words.** A changed block's removed lines and added lines are split into words, runs of spaces and single signs, and what is outside their longest common sequence is marked, as PyCharm's "Highlight words". A block whose sides keep under 30% of their text is a rewrite and is not marked; a block of over 250,000 word pairs falls back to marking each line pair's middle.
   - **Changes:** their number in the header, and F7 or Shift+F7 (or ‹ ›) to the next or previous one, a third of the way down the view.
   - **A selection with gaps** shows each commit's own change one after another, as in the unified viewer. Before each commit's header, hatched empty rows on the shorter side bring the header level on both sides.
+- **Blame** since phase 19 ("From use after phase 17", item 1): a "Blame" toggle above the diff, remembered, shows who wrote each line in both viewers (`src-tauri/src/blame.rs`, `src/diff/blame.ts`).
+  - Each side is blamed at its own revision, so the lines a change removed say who wrote them. One commit or a chain: the left side at the oldest one's first parent, the right side at the newest. A branch against a base: their merge-base and the branch tip. A selection with gaps: each commit's section at its own parent and itself, up to 10 sections (past that the toggle is off and says why). A renamed file's left side is blamed under its old name; an added file has no left side, a deleted one no right side.
+  - `git blame --incremental <commit> -- <path>`, with `-w` when the viewer ignores whitespace. Both sides of every section run at once, as many as `git.rs` lets run, and the diff is drawn first. A blame at a commit never changes, so the last 64 files read are kept in memory. The parser is shared with the Code insights, which sum it by author and day.
+  - Each run of lines from one commit shows its day and author once, at its first line (or at the top of the view), on a warm band whose strength is the commit's rank in age among those shown. Lines of the diff's own commits are in the link color. Unified: a 150 px column before the line numbers, removed lines read from the left side's blame and the rest from the right's. Side-by-side: a 150 px column at each outer edge of the gutter, which grows by 300 px while blame is on.
+  - Hovering shows the commit's subject, id, author and email, date and time, and whether it is one of the diff's own. A click selects it in the Log; Alt+click opens its own diff tab at the file as that commit named it.
 
 ### Stats
 
@@ -421,8 +426,10 @@ Estimates are agent hours: the code is written by an agent from a prompt.
 | 16 | The code map: a draggable, zoomable graph of folders, files and people, built on phases 14 and 15 | 4–6 | |
 | 17 | A side-by-side diff viewer next to the unified one, as in PyCharm; the code map replayed by week, month or quarter | 3–4 | |
 | 18 | Themes: light and dark, presets, contrast, fonts | 4–6 | |
+| 19 | Blame beside each line of both diff viewers | 3–4 | |
+| 20 | The Files tab: a revision's folders and files, each file read only with its blame | 4–6 | |
 
-Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–16, and 7–10 for phases 17–18. Phases 6, 7 and 8 do not depend on each other once phase 5 lands, so they can run as parallel sessions. Likewise phases 14 and 15 do not depend on each other (their project-wide views follow phase 13), and phase 16 builds on both.
+Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–16, 7–10 for phases 17–18, and 7–10 for phases 19–20 (phase 20 reuses phase 19's blame column). Phases 6, 7 and 8 do not depend on each other once phase 5 lands, so they can run as parallel sessions. Likewise phases 14 and 15 do not depend on each other (their project-wide views follow phase 13), and phase 16 builds on both.
 
 ### Progress
 
@@ -623,6 +630,14 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
     - The map of `epsilon` (re-read in 5 s) replayed 78 weeks, 18 months or 6 quarters; the end of December 2025 became the week of 29 December and then Q1 2026, and ▶ played the weeks in 9.3 s. The Code section's quarters were unchanged.
     - Measured on ksu24.front-new (read only): the map is 630 KB with days, against 585 KB with months, built in 164 ms; a week of the replay takes 0.15 ms in the UI model.
     - Fixed after the check: the toolbar wrapped "Side-by-side" under a long whitespace choice, and a selection with gaps drifted apart after its first commit (now padded level).
+- [x] Phase 19: blame beside each line of both diff viewers ("From use after phase 17", item 1; see Diffs).
+  - **Core.** `blame.rs`: the incremental blame parser (runs of lines and their commits, which `code/blame.rs` now sums instead of parsing on its own), the revisions of each side, the in-memory cache, and `diff_blame`, which takes the sections as the viewer shows them.
+  - **UI.** `src/diff/blame.ts` (the model, labels and bands), the column in `DiffView`'s hunks, and the gutter's two columns in `SideBySide`. A diff tab opened for a blamed commit picks the file it was opened for (`DiffTab.want`). The hover card has its own state, so moving the pointer never re-renders the diff.
+  - 166 tests in all: the parser, each kind of diff on throwaway repos (one commit, a root commit, an added file, a chain, a selection with gaps, a stray section, too many sections, a branch from its merge-base across a rename, whitespace), and the cache. Checked in a release build (screenshots in `output/phase19/`, not committed) on the phase 12 sandbox plus `theta`: a module written by four people over a year, renamed once, with a reindent and a branch that left before main changed the docstring.
+    - Ivan's commit, side by side: the left side read Olga, Ivan, Olga, Maria from December 2025 to January 2026; the right side added Ivan's lines in the link color. The four lines he only reindented were his, and with whitespace ignored they were Maria's again and the diff had one change.
+    - Hovering the left side's third line named Olga's first commit and its path then, `app\grades.py`. A click on Maria's run selected "feat(grades): the letter scale" in the Log. Alt+click on Olga's opened that commit's own diff of `app\grades.py`, 20 added lines, all its own.
+    - The branch compared with `origin/main` blamed its left side at the merge-base (Olga's docstring, not Petro's later one). The added lines read Maria, 2026-08-23. Turning blame off brought the gutter back to 110 px.
+    - A selection with a gap in `zeta` blamed each commit's section on its own.
 
 ## From daily use after M2 (2026-12-01)
 
@@ -717,6 +732,50 @@ The next day (2026-12-04) the author noted two more, from the log and a finalize
 4. **A commit's dot drawn twice.** Done. It was the mark of a commit new on origin since the repo was last opened: a green dot just after the graph, which read as a second node. The log now writes a small green "new" there; the catch-up bar keeps its dot beside the count.
    - Found while checking it: the log keeps each repo's view, and refs that moved while another repo was open (a background fetch) did not drop it, so opening that repo showed its old history under "2 new commits on origin" until ⟳. The UI now remembers which repos' refs moved, and the log reads such a repo again when it is opened.
 5. **From Finalize to the CI.** Done; see GitHub, "CI gate on finalize". The dialog links the running or failed check's own page and the commit on GitHub, so a Woodpecker pipeline is one click away instead of two. GitHub already hands its address over: a commit status's `targetUrl`, a check run's `detailsUrl`.
+
+## From use after phase 17 (2026-12-07)
+
+The author, with the side-by-side viewer in daily use, asked for two things. Both only read: **a file is never edited from refrail**, now or later (the author's words). That is also invariant 1, since refrail writes no working tree, so neither view has an edit mode, a save, a stage, or an "open in editor".
+
+1. **Blame beside each line of a diff** (phase 19, done; see Diffs). As planned, with two changes in the drawing: each column is 150 px, so the side-by-side gutter grows by 300 px rather than 240, and the diff's own commits are told by the link color and the hover card ("One of the commits of this diff") rather than by the words "this commit". The plan as written:
+   - Each side is blamed at its own revision, so the lines a change removed say who wrote them and when:
+     - one commit: the left side at its first parent, the right side at the commit (a root commit has no left side);
+     - a chain: the left side at the oldest one's parent, the right side at the newest;
+     - a branch against a base: the left side at their merge-base, the right side at the branch tip;
+     - a selection with gaps: each commit's section at its own parent and itself (up to 10 sections; past that blame is off, with a note);
+     - a rename: the left side under the old path. An added file has no left side and a deleted one no right side.
+   - The unified viewer reads context and added lines from the right side's blame and removed lines from the left's.
+   - **Core.** `git blame --incremental <oid> -- <path>`, with `-w` when the viewer ignores whitespace (git has no blame option for blank lines). The parser of `code/blame.rs` already reads this format. It keeps runs of lines (first line, count, commit) and the commits they point to: id, author, author time, summary, and the path at that commit, so a click can open the right file under a rename. A blame at a commit never changes, so an in-memory cache keyed by (repo, commit, path, whitespace) of the last 64 files needs no invalidation. A side's revision is resolved to a commit id (`rev-parse`, `merge-base`) first.
+   - **When.** The diff is drawn first and never waits. Both sides' blames start together and fill the gutter when they come back; the background Code job holds 2 of the 4 local git slots, so a viewer's blame is never stuck behind it.
+   - **UI.** A "Blame" toggle in the diff toolbar, remembered like the viewer.
+     - Each run of lines from one commit shows its date and author once, at its first line, on a band shaded by age (the file's newest lines strongest). Lines written by the diff's own commits are marked "this commit".
+     - Unified: a column before the two line-number columns. Side-by-side: a column beside each side's line numbers in the middle gutter, which grows by about 240 px while blame is on.
+     - Hovering shows the commit's id, author, date and time, and subject. A click selects the commit in the Log; Alt+click opens that commit's diff of the file.
+   - **Measured** (read only, this machine, one file each): the six files changed in the most commits blame in 0.14–0.63 s on ksu24.back (`CHANGELOG.md`, 16,274 lines and 763 commits, the slowest) and 0.38–0.67 s on django. ksu24.front-new's 11,000–12,000-line translation files take 0.33–0.95 s. django's `tests/admin_views/tests.py` (8,395 lines) takes 1.2 s, the slowest found. `-w` costs up to 40% more, and blaming at `HEAD~50` instead of the tip costs the same.
+2. **The Files tab** (phase 20, 4–6 agent hours, planned): a repo's folders and files as a revision has them, apart from any selection in the Log, and each file read only with its blame.
+   - A "Files" tab between Log and Stats, per repo (a project shows the same note as the Log).
+   - **Which revision.** A picker above the tree: the checked-out branch by default, then the local and origin branches and tags in the branch tree's order, and any commit opened from elsewhere ("Browse files at 3f2a1b9c"). The choice is remembered per repo. A branch that moves is read again, as the Log is.
+   - **The tree.** `git ls-tree -r -z --long <commit>`, once per tree id: 12,550 entries in 367 ms on ksu24.back, 7,010 in 225 ms on django, 3,612 in 112 ms on ksu24.front-new.
+     - Rows have one height and only those in view are drawn, so 12,550 files cost what 50 do.
+     - Folders holding one folder are compacted, as in the changes tree. Each folder shows its file count, each file its icon and, on hover, its size. Symlinks and submodules are marked as such.
+     - A filter box (Ctrl+P) narrows the tree to matching paths; Enter opens the first match.
+   - **A file.** `git cat-file blob <blob id>`.
+     - A NUL in the first 8,000 bytes makes it binary, as git decides: "Binary file, 24 KB".
+     - Over 2 MB, or with a line over 10,000 characters, it shows the first part and offers the rest. ksu24.back has two 7.8 MB JavaScript files of 34 lines each.
+     - Text is read as UTF-8, with bad bytes replaced and CR before LF dropped.
+   - **The viewer.** It reads like the side-by-side viewer with one pane: rows of one height, only those in view drawn, line numbers, and the blame column of phase 19 behind the same toggle. Drawing only the rows in view hides the rest from the webview's own Find, so the viewer brings its own:
+     - Ctrl+F finds in the file, marking every match with a count, and Enter or F3 goes to the next.
+     - Ctrl+G goes to a line.
+     - A click on a line number selects the line, Shift+click a range, and Ctrl+C copies it.
+     - Above it are the path as breadcrumbs (a click opens that folder in the tree), the revision, the size and line count, and buttons for Blame, History (the Log filtered to the path, as the map's card does) and Copy path.
+   - **From blame.** A click selects the commit in the Log, and Alt+click opens its diff of the file, as in phase 19. "Blame before this change" opens the file at that commit's parent, at the same line, as PyCharm's "Annotate Previous Revision".
+   - **Ways in.** The tab itself. "Open file" in a diff tab, at the right side's revision and its first change. "Open at this commit" in the details pane's file menu. "Open file" on a file's card in the map.
+   - Remembered per repo: the revision, the open folders, the file and where it was scrolled.
+   - Every read goes through `git.rs`: `ls-tree`, `cat-file`, `blame`, `rev-parse`, `merge-base`.
+   - **Left for later**, each its own few hours:
+     - The working tree as one more choice in the picker: files read from disk, uncommitted lines blamed as "Not committed yet". 1–1.5 hours.
+     - Syntax colors in the viewer and the diffs, after phase 18, since each theme needs its own token colors. 2–3 hours.
+     - A picture shown in place of "Binary file". Half an hour.
 
 ## Targets
 

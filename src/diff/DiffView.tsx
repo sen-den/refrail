@@ -1,21 +1,25 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import FileTree, { STATUS_TEXT, treeOrder } from "../FileTree";
-import { displayPath } from "../format";
-import type { DiffLine, DiffOptions, DiffSpec, FileChange, FileDiff, Hunk, Repo, Whitespace } from "../types";
+import { detailDate, displayPath } from "../format";
+import type { BlameCommit, DiffLine, DiffOptions, DiffSpec, FileChange, FileDiff, Hunk, Repo, SideBlame, Whitespace } from "../types";
+import { MAX_SECTIONS, blameLabel, blameModel, blameShade, sectionFiles, type BlameHover, type BlameModel } from "./blame";
 import { changeCount, changeRuns, hunkWords } from "./blocks";
 import SideBySide, { Marked, type SplitHandle } from "./SideBySide";
 import type { Range } from "./words";
 
 // A Diff tab: the files of the comparison as a tree on the left, the chosen file's diff on the
 // right, unified or side by side as in PyCharm, with the changed words of each changed block
-// marked. The viewer, its choice of the whole file or the changes, and whitespace are remembered.
+// marked, and on request who wrote each line. The viewer, its choice of the whole file or the
+// changes, whitespace and blame are remembered.
 
 export type DiffTab = {
   id: number;
   spec: DiffSpec;
-  /** The file shown; null until the list arrives and picks the first. */
+  /** The file shown; null until the list arrives and picks one. */
   file: FileChange | null;
+  /** The file to pick when the list arrives, rather than the first. */
+  want?: string | null;
   /** What is compared, for the header: a commit, "3 commits", "origin/dev...feature". */
   label: string;
 };
@@ -24,6 +28,37 @@ type Props = {
   repo: Repo;
   tab: DiffTab;
   onFile: (file: FileChange) => void;
+  /** A blamed line's commit, selected in the Log. */
+  onJump: (oid: string, name: string) => void;
+  /** A blamed line's commit, opened as its own diff of the file. */
+  onOpenCommit: (commit: BlameCommit) => void;
+};
+
+/** The card a blamed line shows on hover. */
+function BlameTip({ model, hover }: { model: BlameModel; hover: BlameHover }) {
+  const c = model.commits[hover.commit];
+  if (!c) return null;
+  const left = Math.max(8, Math.min(hover.x + 14, window.innerWidth - 540));
+  const top = hover.y + 18 + 110 > window.innerHeight ? hover.y - 118 : hover.y + 18;
+  return (
+    <div className="stats-tip blame-tip" style={{ left, top }}>
+      <b>{c.summary || "(no subject)"}</b>
+      <span>
+        <span className="hash">{c.oid.slice(0, 8)}</span> {c.author} &lt;{c.email}&gt;
+      </span>
+      <span>{c.time === null ? "No date" : detailDate(c.time)}</span>
+      {model.own[hover.commit] === 1 && <span className="blame-own">One of the commits of this diff</span>}
+      <span>Click: show it in the Log · Alt+click: its diff of {displayPath(c.path)}</span>
+    </div>
+  );
+}
+
+/** How blame reaches a hunk of the unified viewer. */
+type HunkBlame = {
+  model: BlameModel;
+  section: number;
+  onHover: (h: BlameHover | null) => void;
+  onPick: (commit: number, alt: boolean) => void;
 };
 
 /** Lines drawn before "Show all"; a lockfile diff can have tens of thousands. */
@@ -32,6 +67,7 @@ const FIRST_LINES = 4000;
 type Viewer = "unified" | "split";
 const VIEWER_KEY = "diff.viewer";
 const WHITESPACE_KEY = "diff.whitespace";
+const BLAME_KEY = "diff.blame";
 /** Per viewer: "1" to fold unchanged lines. The unified viewer folds them at first, the side-by-side one shows the whole file. */
 const COLLAPSE_KEY = (v: Viewer) => `diff.collapse.${v}`;
 const WHITESPACE: { value: Whitespace; label: string }[] = [
@@ -62,15 +98,56 @@ function Code({ line, words }: { line: DiffLine; words: Range[] | null }) {
 
 const KIND_CLASS: Record<DiffLine["kind"], string> = { " ": "ctx", "+": "add", "-": "del", "\\": "eof" };
 
-function HunkView({ hunk }: { hunk: Hunk }) {
+/** The commit of each line of a hunk: removed lines from the left side, the rest from the right. */
+function hunkOwners(hunk: Hunk, blame: HunkBlame): number[] {
+  return hunk.lines.map((l) =>
+    l.kind === "-" ? blame.model.at(blame.section, "left", l.old) : l.kind === "\\" ? -1 : blame.model.at(blame.section, "right", l.new),
+  );
+}
+
+function BlameCell({ owners, i, blame }: { owners: number[]; i: number; blame: HunkBlame }) {
+  const c = owners[i];
+  if (c < 0) return <span className="bl" />;
+  const first = i === 0 || owners[i - 1] !== c;
+  return (
+    <span
+      className={blame.model.own[c] ? "bl own" : "bl"}
+      style={{ background: blameShade(blame.model.age[c]) }}
+      onMouseMove={(e) => blame.onHover({ commit: c, x: e.clientX, y: e.clientY })}
+      onMouseLeave={() => blame.onHover(null)}
+      onClick={(e) => blame.onPick(c, e.altKey)}
+    >
+      {first ? blameLabel(blame.model.commits[c]) : ""}
+    </span>
+  );
+}
+
+/**
+ * The hover card, with its own state: a pointer moving over the lines re-renders the card, never
+ * the diff. The viewers reach it through `bind`.
+ */
+function BlameTipHost({ model, bind }: { model: BlameModel; bind: RefObject<((h: BlameHover | null) => void) | null> }) {
+  const [hover, setHover] = useState<BlameHover | null>(null);
+  useEffect(() => {
+    bind.current = setHover;
+    return () => {
+      bind.current = null;
+    };
+  }, [bind]);
+  return hover ? <BlameTip model={model} hover={hover} /> : null;
+}
+
+const HunkView = memo(function HunkView({ hunk, blame }: { hunk: Hunk; blame: HunkBlame | null }) {
   const words = useMemo(() => hunkWords(hunk), [hunk]);
   // The first line of each change, for F7.
   const firsts = useMemo(() => new Set(changeRuns(hunk).map(([start]) => start)), [hunk]);
+  const owners = useMemo(() => (blame ? hunkOwners(hunk, blame) : null), [hunk, blame]);
   return (
     <div className="dhunk">
       <div className="dhunk-head">{hunk.header}</div>
       {hunk.lines.map((line, i) => (
         <div key={i} className={`dl ${KIND_CLASS[line.kind]}`} data-change={firsts.has(i) ? "" : undefined}>
+          {owners && blame && <BlameCell owners={owners} i={i} blame={blame} />}
           <span className="ln">{line.old ?? ""}</span>
           <span className="ln">{line.new ?? ""}</span>
           <span className="sign">{line.kind === "\\" ? "" : line.kind}</span>
@@ -79,7 +156,7 @@ function HunkView({ hunk }: { hunk: Hunk }) {
       ))}
     </div>
   );
-}
+});
 
 /** Hunks cut to the first `limit` lines of the whole diff. */
 function limitHunks(diff: FileDiff, limit: number): FileDiff {
@@ -106,7 +183,7 @@ function lineCount(diff: FileDiff) {
   return diff.sections.reduce((n, s) => n + s.patches.reduce((m, p) => m + p.hunks.reduce((k, h) => k + h.lines.length, 0), 0), 0);
 }
 
-export default function DiffView({ repo, tab, onFile }: Props) {
+export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit }: Props) {
   const [files, setFiles] = useState<FileChange[] | null>(null);
   const [diff, setDiff] = useState<FileDiff | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -114,10 +191,59 @@ export default function DiffView({ repo, tab, onFile }: Props) {
   const [viewer, setViewerState] = useState<Viewer>(readViewer);
   const [collapse, setCollapseState] = useState(() => ({ unified: readCollapse("unified"), split: readCollapse("split") }));
   const [whitespace, setWhitespaceState] = useState<Whitespace>(readWhitespace);
+  const [blameOn, setBlameOnState] = useState(() => localStorage.getItem(BLAME_KEY) === "1");
+  /** The blame read for a file, under the key of what was asked. */
+  const [blame, setBlame] = useState<{ key: string; sides: SideBlame[] } | null>(null);
+  const [blameError, setBlameError] = useState<string | null>(null);
   const body = useRef<HTMLDivElement>(null);
   const split = useRef<SplitHandle>(null);
+  const tip = useRef<((h: BlameHover | null) => void) | null>(null);
   const specJson = JSON.stringify(tab.spec);
   const options: DiffOptions = { whole: !collapse[viewer], whitespace };
+
+  const setBlameOn = (on: boolean) => {
+    localStorage.setItem(BLAME_KEY, on ? "1" : "0");
+    setBlameOnState(on);
+  };
+
+  // What blame asks about this file; the same for the whole file and the changes only.
+  const sections = useMemo(() => (diff ? sectionFiles(diff) : null), [diff]);
+  const tooMany = (sections?.length ?? 0) > MAX_SECTIONS;
+  const blameKey = sections && sections.some((s) => s.oldPath || s.newPath) && !tooMany ? JSON.stringify([specJson, sections, whitespace]) : null;
+  useEffect(() => {
+    if (!blameOn || !blameKey || !sections || blame?.key === blameKey) return;
+    let cancelled = false;
+    setBlameError(null);
+    invoke<SideBlame[]>("diff_blame", { path: repo.path, spec: tab.spec, sections, whitespace })
+      .then((sides) => !cancelled && setBlame({ key: blameKey, sides }))
+      .catch((e) => !cancelled && setBlameError(String(e)));
+    return () => {
+      cancelled = true;
+    };
+    // The key holds the spec, the sections and whitespace.
+  }, [blameOn, blameKey, repo.path]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const own = useMemo(() => new Set(tab.spec.kind === "commits" ? tab.spec.oids : []), [specJson]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Only the blame of the file shown, never the last file's while the next one is read.
+  const model = useMemo(
+    () => (blameOn && blame && blame.key === blameKey ? blameModel(blame.sides, own) : null),
+    [blameOn, blame, blameKey, own],
+  );
+  const onHover = useCallback((h: BlameHover | null) => tip.current?.(h), []);
+  const onPick = useCallback(
+    (commit: number, alt: boolean) => {
+      const c = model?.commits[commit];
+      if (!c) return;
+      tip.current?.(null);
+      if (alt) onOpenCommit(c);
+      else onJump(c.oid, c.oid.slice(0, 8));
+    },
+    [model, onJump, onOpenCommit],
+  );
+  const hunkBlame = useMemo(
+    () => (model && diff ? diff.sections.map((_, section) => ({ model, section, onHover, onPick })) : null),
+    [model, diff, onHover, onPick],
+  );
 
   const setViewer = (v: Viewer) => {
     localStorage.setItem(VIEWER_KEY, v);
@@ -146,10 +272,10 @@ export default function DiffView({ repo, tab, onFile }: Props) {
 
   const ordered = useMemo(() => (files ? treeOrder(files) : []), [files]);
 
-  // A comparison opened without a file shows its first one.
+  // A comparison opened without a file shows the one it was opened for, or its first.
   useEffect(() => {
-    if (!tab.file && ordered.length > 0) onFile(ordered[0]);
-  }, [tab.file, ordered, onFile]);
+    if (!tab.file && ordered.length > 0) onFile(ordered.find((f) => f.path === tab.want) ?? ordered[0]);
+  }, [tab.file, tab.want, ordered, onFile]);
 
   const file = tab.file;
   useEffect(() => {
@@ -190,9 +316,12 @@ export default function DiffView({ repo, tab, onFile }: Props) {
     if (target !== undefined) box.scrollTop = target - third;
   };
 
-  const total = diff ? lineCount(diff) : 0;
-  const shown = diff && !showAll && total > FIRST_LINES ? limitHunks(diff, FIRST_LINES) : diff;
+  const total = useMemo(() => (diff ? lineCount(diff) : 0), [diff]);
+  // Kept between renders, so the hunks drawn are not drawn again when nothing changed.
+  const shown = useMemo(() => (diff && !showAll && total > FIRST_LINES ? limitHunks(diff, FIRST_LINES) : diff), [diff, showAll, total]);
   const titles = sideTitles(tab, file, diff);
+  const blamePending = blameOn && blameKey !== null && model === null && blameError === null;
+  const blameWarn = blameOn && blameError && <p className="placeholder warn">Blame failed: {blameError}</p>;
 
   return (
     <div
@@ -264,6 +393,21 @@ export default function DiffView({ repo, tab, onFile }: Props) {
               ))}
             </select>
             <button
+              className={blameOn && !tooMany ? "diff-toggle on" : "diff-toggle"}
+              title={
+                tooMany
+                  ? `Blame covers at most ${MAX_SECTIONS} commits of a selection with gaps`
+                  : blameOn
+                    ? "Who wrote each line: each side as its own revision has it. Click to hide"
+                    : "Show who wrote each line, each side as its own revision has it"
+              }
+              aria-pressed={blameOn && !tooMany}
+              disabled={tooMany}
+              onClick={() => setBlameOn(!blameOn)}
+            >
+              {blamePending ? "Blame…" : "Blame"}
+            </button>
+            <button
               className={collapse[viewer] ? "diff-toggle on" : "diff-toggle"}
               title={collapse[viewer] ? "Unchanged lines are folded; click to show the whole file" : "The whole file is shown; click to fold unchanged lines"}
               aria-pressed={collapse[viewer]}
@@ -284,16 +428,26 @@ export default function DiffView({ repo, tab, onFile }: Props) {
         {viewer === "split" ? (
           <div className="diff-body split">
             {error && <p className="placeholder warn">{error}</p>}
+            {blameWarn}
             {!error && file && !diff && <p className="placeholder">Reading the diff…</p>}
             {diff && diff.sections.every((s) => s.patches.length === 0) && <p className="placeholder">No changes to this file here.</p>}
             {diff && diff.sections.some((s) => s.patches.length > 0) && (
-              <SideBySide ref={split} diff={diff} titles={titles} onExpand={() => setCollapse(false)} />
+              <SideBySide
+                ref={split}
+                diff={diff}
+                titles={titles}
+                onExpand={() => setCollapse(false)}
+                blame={model}
+                onBlameHover={onHover}
+                onBlamePick={onPick}
+              />
             )}
             {diff?.truncated && <p className="placeholder warn">The diff is longer than 50,000 lines; the rest is not shown.</p>}
           </div>
         ) : (
-        <div className="diff-body" ref={body} tabIndex={0}>
+        <div className={model ? "diff-body with-blame" : "diff-body"} ref={body} tabIndex={0}>
           {error && <p className="placeholder warn">{error}</p>}
+          {blameWarn}
           {!error && file && !diff && <p className="placeholder">Reading the diff…</p>}
           {shown?.sections.map((section, s) => (
             <div key={s} className="dsec">
@@ -315,7 +469,7 @@ export default function DiffView({ repo, tab, onFile }: Props) {
                   {patch.binary && <p className="placeholder">Binary file; no text diff.</p>}
                   {!patch.binary && patch.hunks.length === 0 && <p className="placeholder">No changes to the content.</p>}
                   {patch.hunks.map((hunk, h) => (
-                    <HunkView key={h} hunk={hunk} />
+                    <HunkView key={h} hunk={hunk} blame={hunkBlame?.[s] ?? null} />
                   ))}
                 </div>
               ))}
@@ -333,6 +487,7 @@ export default function DiffView({ repo, tab, onFile }: Props) {
         </div>
         )}
       </div>
+      {model && <BlameTipHost model={model} bind={tip} />}
     </div>
   );
 }

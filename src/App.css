@@ -1295,6 +1295,47 @@ textarea {
   font-style: italic;
 }
 
+/* Blame: who wrote each line, before its numbers (blame.ts BLAME_W). */
+.with-blame .dl {
+  grid-template-columns: 150px 46px 46px 16px 1fr;
+}
+
+.dl .bl {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 8px 0 6px;
+  margin-right: 1px;
+  color: var(--muted);
+  font-size: 11px;
+  user-select: none;
+}
+
+.dl .bl[style] {
+  cursor: pointer;
+}
+
+.dl .bl.own {
+  color: var(--link);
+}
+
+.blame-tip {
+  max-width: 520px;
+}
+
+.blame-tip b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+
+.blame-tip .hash {
+  color: var(--link);
+}
+
+.blame-tip .blame-own {
+  color: var(--link);
+}
+
 .show-all {
   margin: 12px 10px;
 }

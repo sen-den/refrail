@@ -1,3 +1,4 @@
+pub mod blame;
 pub mod claude;
 pub mod code;
 pub mod commit;
@@ -531,6 +532,27 @@ async fn diff_file(
             &file,
             old_path.as_deref(),
             options.unwrap_or_default(),
+        )
+        .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// Who wrote each line of both sides of each section of a file's diff, for the viewers'
+/// blame column, blamed with `-w` when the viewer ignores whitespace.
+#[tauri::command]
+async fn diff_blame(
+    path: String,
+    spec: DiffSpec,
+    sections: Vec<blame::SectionFile>,
+    whitespace: Option<diff::Whitespace>,
+) -> Result<Vec<blame::SideBlame>, String> {
+    blocking(move || {
+        blame::diff_blame(
+            Path::new(&path),
+            &spec,
+            &sections,
+            whitespace.unwrap_or_default(),
         )
         .map_err(|e| e.to_string())
     })
@@ -1087,6 +1109,7 @@ pub fn run() {
             commit_branches,
             diff_files,
             diff_file,
+            diff_blame,
             repo_statuses,
             schedule_info,
             unread_open,

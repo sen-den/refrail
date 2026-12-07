@@ -141,7 +141,7 @@ fn check_ref(name: &str) -> Result<(), GitError> {
     }
 }
 
-fn check_spec(spec: &DiffSpec) -> Result<(), GitError> {
+pub(crate) fn check_spec(spec: &DiffSpec) -> Result<(), GitError> {
     match spec {
         DiffSpec::Commits { oids } => {
             if oids.is_empty() || oids.len() > commit::MAX_COMMITS {
