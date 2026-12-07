@@ -22,6 +22,8 @@ type Props = {
   oids: string[];
   /** Opens a file of the selection in a Diff tab. */
   onOpenDiff: (file: FileChange, label: string) => void;
+  /** Opens a file's history up to a commit in a History tab. */
+  onHistory: (path: string, rev: string) => void;
   /** For the order of "In N branches": the branch tree's refs, who you are. */
   refs: Refs | null;
   me: Identity | null;
@@ -76,8 +78,23 @@ function selectionLabel(oids: string[], details: CommitDetails[] | null): string
   return `${oids.length} commits, ${oids[oids.length - 1].slice(0, 8)}…${oids[0].slice(0, 8)}`;
 }
 
-export default function Details({ repo, oids, onOpenDiff, refs, me }: Props) {
+export default function Details({ repo, oids, onOpenDiff, onHistory, refs, me }: Props) {
   const [files, setFiles] = useState<FileChange[] | null>(null);
+  /** The menu of a right-click on a file. */
+  const [menu, setMenu] = useState<{ file: FileChange; x: number; y: number } | null>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const escape = (e: KeyboardEvent) => e.key === "Escape" && close();
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", escape);
+    window.addEventListener("blur", close);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", escape);
+      window.removeEventListener("blur", close);
+    };
+  }, [menu]);
   const [details, setDetails] = useState<CommitDetails[] | null>(null);
   const [branches, setBranches] = useState<Record<string, string[] | null>>({});
   const [error, setError] = useState<string | null>(null);
@@ -127,8 +144,37 @@ export default function Details({ repo, oids, onOpenDiff, refs, me }: Props) {
     <aside className="pane details">
       <div className="details-files">
         {error && <p className="placeholder warn">{error}</p>}
-        {files && <FileTree files={files} onOpen={(f) => onOpenDiff(f, selectionLabel(oids, details))} />}
+        {files && (
+          <FileTree
+            files={files}
+            onOpen={(f) => onOpenDiff(f, selectionLabel(oids, details))}
+            onMenu={(file, x, y) => setMenu({ file, x, y })}
+          />
+        )}
       </div>
+      {menu && (
+        <div className="context-menu" style={{ left: Math.min(menu.x, window.innerWidth - 240), top: menu.y }} onMouseDown={(e) => e.stopPropagation()}>
+          <button
+            className="menu-item"
+            onClick={() => {
+              onOpenDiff(menu.file, selectionLabel(oids, details));
+              setMenu(null);
+            }}
+          >
+            Open the diff
+          </button>
+          <button
+            className="menu-item"
+            title={`The commits that changed ${menu.file.path} up to ${oids[0].slice(0, 8)}, following renames`}
+            onClick={() => {
+              onHistory(menu.file.path, oids[0]);
+              setMenu(null);
+            }}
+          >
+            Show history
+          </button>
+        </div>
+      )}
       <div className="details-commits">
         {details?.map((d) => {
           const [subject, ...body] = d.message.split("\n");

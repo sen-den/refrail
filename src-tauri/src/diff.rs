@@ -129,7 +129,7 @@ impl Options {
     }
 }
 
-fn check_ref(name: &str) -> Result<(), GitError> {
+pub(crate) fn check_ref(name: &str) -> Result<(), GitError> {
     let is_oid = (4..=64).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_hexdigit());
     let is_ref = name.starts_with("refs/")
         && !name.contains("..")

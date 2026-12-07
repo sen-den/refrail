@@ -3547,3 +3547,168 @@ textarea {
 .pic-note.warn {
   color: var(--warn);
 }
+
+/* A file's history: its commits on the left, the selected one's diff of the file on the right. */
+.diff-tab.no-files {
+  grid-template-columns: 1fr;
+}
+
+.diff-history {
+  flex: none;
+  border: none;
+  background: none;
+  padding: 0 4px;
+  color: var(--link);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.diff-history:hover {
+  text-decoration: underline;
+}
+
+.history-tab {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(240px, 30%) 1fr;
+  border-top: 1px solid var(--border);
+}
+
+.history-side {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--border);
+}
+
+.history-head {
+  flex: none;
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.history-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.history-count {
+  flex: none;
+  color: var(--faint);
+}
+
+.history-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  outline: none;
+}
+
+.history-rows {
+  position: relative;
+}
+
+.hist-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 40px;
+  padding: 3px 10px;
+  box-sizing: border-box;
+  cursor: default;
+  border-bottom: 1px solid #222428;
+}
+
+.hist-row:hover {
+  background: #26282d;
+}
+
+.hist-row.selected,
+.hist-row.selected:hover {
+  background: var(--selected);
+}
+
+.hist-line,
+.hist-meta {
+  display: flex;
+  gap: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.hist-line {
+  align-items: baseline;
+  font-size: 13px;
+}
+
+.hist-meta {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.hist-row.selected .hist-meta {
+  color: #c9d3e6;
+}
+
+.hist-status {
+  flex: none;
+  width: 12px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  text-align: center;
+}
+
+.hist-status.s-A,
+.hist-status.s-C {
+  color: #73bd79;
+}
+
+.hist-status.s-M,
+.hist-status.s-T {
+  color: #70aeff;
+}
+
+.hist-status.s-R {
+  color: #43a3b8;
+}
+
+.hist-status.s-D {
+  color: #868a91;
+}
+
+.hist-row.selected .hist-status {
+  color: inherit;
+}
+
+.hist-subject {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hist-date,
+.hist-author {
+  flex: none;
+}
+
+.hist-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #43a3b8;
+}
+
+.hist-row.selected .hist-path {
+  color: inherit;
+}
+
+.history-diff {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}

@@ -8,6 +8,7 @@ pub mod discovery;
 pub mod git;
 pub mod github;
 pub mod graph;
+pub mod history;
 pub mod ops;
 pub mod picture;
 pub mod projects;
@@ -548,6 +549,19 @@ async fn diff_sides(
 ) -> Result<Vec<(Option<String>, Option<String>)>, String> {
     blocking(move || {
         blame::diff_sides(Path::new(&path), &spec, &sections).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// The commits that changed a file up to `rev`, following renames, each with its path then.
+#[tauri::command]
+async fn file_history(
+    path: String,
+    rev: String,
+    file: String,
+) -> Result<history::FileHistory, String> {
+    blocking(move || {
+        history::file_history(Path::new(&path), &rev, &file).map_err(|e| e.to_string())
     })
     .await
 }
@@ -1155,6 +1169,7 @@ pub fn run() {
             diff_blame,
             diff_sides,
             diff_picture,
+            file_history,
             commit_on_origin,
             repo_statuses,
             schedule_info,

@@ -126,6 +126,11 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
   - They are drawn through `<img>` from a blob URL, never inlined into the page, so an svg's scripts never run.
   - An svg is text to git: unified shows its text diff under the pictures, and side by side says its text is in the Unified viewer.
   - A diff with no text in it (pictures or other binary files only) is not blamed.
+- **A file's history** since phase 24: a History tab lists the commits that changed a file up to a revision, following renames, and shows the selected one's diff of the file beside the list, in the same viewers with blame (`src-tauri/src/history.rs`, `src/diff/HistoryView.tsx`).
+  - Ways in: "History" in a diff's file header (up to the diff's newest commit, or its right side), "Show history" in the details pane's right-click menu on a file (up to the newest selected commit), and "Show history" on a file's card on the code map (up to the trunk's tip). "Show in Log" stays as it was, the Log filtered to the path.
+  - `git log --follow -M --name-status -z <rev> -- <path>`: each commit with its author, date, subject, status and the path the file had in it, a rename with both names. At most 5,000 commits; past them the list says older ones are not listed.
+  - Each row shows the subject, then the date, the author, and the path when it differs from the file's path now. ↑ and ↓ (and Page Up/Down, Home, End) step through the list; the viewer keeps its choices and the list is read once. A double-click selects the commit in the Log.
+  - The diff is the commit's own, at the file as that commit named it; a pure rename says "No changes to the content". The same file and revision opened again goes back to its tab; two tabs of one file name show their revisions.
 
 ### Stats
 
@@ -703,6 +708,15 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
     - Side by side: the same pictures in place of the viewer. Under the svg, "Its text changes are in the Unified viewer."
     - With blame on, the png diffs asked for no blame; the svg's text line was blamed to Olga. The moved-lines check of 23a gave the same results in this build.
   - **Differs from the plan:** git sees an svg as text, so it would never have reached the picture view. An svg is drawn as pictures whether git calls it binary or not: unified keeps its text diff under the pictures, and side by side points to the Unified viewer for it. A diff with no text in it is no longer blamed: a picture's blame is noise.
+- [x] Phase 24: a file's history ("From use after phase 19"; see Diffs).
+  - **Core.** `history.rs`: `file_history(repo, rev, path)` reads `git log --follow -M --name-status -z --no-relative` up to `rev` (HEAD, a commit id or a full ref name, never an option or a range) into entries of commit, author, email, time, subject, status, the path then and, for a rename, the old path. A merge git shows without a diff keeps the path of the commit after it. The command `file_history`.
+  - **UI.** `src/diff/HistoryView.tsx`: the list (rows of 40 px, only those in view drawn) and `DiffView` beside it, without its file column (`hideFiles`) and given the entry's file rather than looking it up, so a commit that does not change the file never shows another one. `DiffView` gains the History button (`onHistory`); `FileTree` a right-click hook, which the details pane uses for "Open the diff" and "Show history"; the map's file card "Show history" (`onShowHistory`, through Stats, opening the repo first from a project).
+  - **Measured** (read only): `ksu24.back`'s `src/changelog/CHANGELOG.md` has 1,174 commits now, not 763, read whole in 0.19 s (198 KB); `django/db/models/sql/query.py`, 590 commits, in 0.30 s. So the cap is 5,000, not 1,000: the busiest file of the author's own repos would have been cut.
+  - 175 tests in all, five new: a file renamed once listed under both names (and from an older revision, under its old name only), a file deleted and added again (A, D, A), a path that never existed (an empty list), options and ranges refused, and a merge without a diff. Checked in a release build (screenshots in `output/phase24/`, not committed) on `theta`'s `app/marks.py`:
+    - The details pane's menu on the docstring commit opened "History: marks.py": 7 commits, from Petro's docstring down to Olga's "average and final grade", added as `app\grades.py`. The four older rows show their path; the rename row shows `app\grades.py → app\marks.py`.
+    - ↓ stepped through all seven with blame each time (Olga, Ivan, Maria, Petro as each commit had it). The rename showed as "renamed from app\grades.py", "No changes to the content". The older commits showed `app\grades.py`. Home went back to the top. The history was read once for the whole walk (counted from the page's IPC requests), and the viewer stayed unified.
+    - "History" in the diff of "the pass mark is 50 now" opened its history up to that commit: 6 commits. The map's card for `app/marks.py` offered "Show history", which went back to the first tab: the trunk's tip is the same commit. With both open, the tabs read "History: marks.py @ 84c461d7" and "@ 5b94a7d6".
+  - **Differs from the plan:** the cap (above). The plan's "under the list" is beside it, as its UI part says. A history is read up to the revision it was opened from, not HEAD, so a file deleted since or living on another branch still has one. Page Up/Down, Home and End step too, and a double-click selects the commit in the Log.
 
 ## From daily use after M2 (2026-12-01)
 
@@ -932,7 +946,7 @@ Written for whoever builds the next phase, agent or person, starting with no oth
 - **Check.** The same commit in both viewers: two pictures with their dimensions, then the svg alone on the right.
 - **Done when** moved runs and pictures show in both viewers and nothing else in a diff changes.
 
-### 24. A file's history (2–2.5 hours)
+### 24. A file's history (2–2.5 hours; done, see Progress)
 
 - **What.** "History" on a file opens a History tab:
   - the commits that changed it, following renames, each with date, author, subject and the path it had then;

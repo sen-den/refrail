@@ -10,6 +10,7 @@ import Details from "./Details";
 import Console from "./Console";
 import OpDialog from "./ops/OpDialog";
 import DiffView, { specLabel, type DiffTab } from "./diff/DiffView";
+import HistoryView, { historyTabTitle, type HistoryTab } from "./diff/HistoryView";
 import ComparePicker from "./ComparePicker";
 import StatsView, { type StatsScope } from "./stats/StatsView";
 import GithubDialog from "./GithubDialog";
@@ -55,8 +56,8 @@ function loadHidden(repoId: string): string[] {
     return [];
   }
 }
-/** "Log", "Stats", "Console", or a Diff tab as `diff:<id>`. */
-type Tab = (typeof TABS)[number] | `diff:${number}`;
+/** "Log", "Stats", "Console", a Diff tab as `diff:<id>` or a History tab as `history:<id>`. */
+type Tab = (typeof TABS)[number] | `diff:${number}` | `history:${number}`;
 /** Diff tabs kept open at most; opening another closes the oldest. */
 const MAX_DIFF_TABS = 10;
 /** Bases a branch is compared with, the first one the repo has. */
@@ -202,6 +203,7 @@ export default function App() {
   }, []);
   const [tab, setTab] = useState<Tab>("Log");
   const [diffTabs, setDiffTabs] = useState<DiffTab[]>([]);
+  const [historyTabs, setHistoryTabs] = useState<HistoryTab[]>([]);
   const diffTabId = useRef(0);
   const [discovery, setDiscovery] = useState<Discovery | null>(null);
   const [repos, setRepos] = useState<Repo[] | null>(null);
@@ -474,8 +476,9 @@ export default function App() {
     setRefs(null);
     setSelection([]);
     setJump(null);
-    // Diffs belong to the repo they were opened in.
+    // Diffs and histories belong to the repo they were opened in.
     setDiffTabs([]);
+    setHistoryTabs([]);
     setTab("Log");
   };
 
@@ -524,6 +527,25 @@ export default function App() {
     [openDiff],
   );
 
+  /** A file's history up to `rev` in its own tab; the same file and revision again goes back to it. */
+  const openHistory = useCallback((path: string, rev: string) => {
+    setHistoryTabs((tabs) => {
+      const same = tabs.find((t) => t.path === path && t.rev === rev);
+      if (same) {
+        setTab(`history:${same.id}`);
+        return tabs;
+      }
+      const id = ++diffTabId.current;
+      setTab(`history:${id}`);
+      return [...tabs, { id, path, rev }].slice(-MAX_DIFF_TABS);
+    });
+  }, []);
+
+  const closeHistory = (id: number) => {
+    setHistoryTabs((tabs) => tabs.filter((t) => t.id !== id));
+    if (tab === `history:${id}`) setTab("Log");
+  };
+
   const closeDiff = (id: number) => {
     setDiffTabs((tabs) => tabs.filter((t) => t.id !== id));
     if (tab === `diff:${id}`) setTab("Log");
@@ -550,7 +572,7 @@ export default function App() {
   const projectScope: StatsScope | null =
     project && projectRepos.length > 0 ? { id: `project:${project.name}`, name: project.name, repos: projectRepos, project: true } : null;
 
-  const diffActive = tab.startsWith("diff:") && !projectScope;
+  const diffActive = (tab.startsWith("diff:") || tab.startsWith("history:")) && !projectScope;
   // A Diff tab and the Stats tab take the details column too: the details describe the log's
   // selection. A project has no log of its own.
   const wide = diffActive || tab === "Stats" || projectScope !== null;
@@ -595,6 +617,13 @@ export default function App() {
     if (selectedProject) open(repo, true);
     else if (repo.id !== selectedId) open(repo);
     showPath(path);
+  };
+
+  /** A file's history from Stats: its repo is opened first when it is not open. */
+  const showHistoryIn = (repo: Repo, path: string, rev: string) => {
+    if (selectedProject) open(repo, true);
+    else if (repo.id !== selectedId) open(repo);
+    openHistory(path, rev);
   };
 
   // Hidden branches are kept per repo.
@@ -692,6 +721,16 @@ export default function App() {
               </button>
             </span>
           ))}
+          {!projectScope && historyTabs.map((t) => (
+            <span key={t.id} className={tab === `history:${t.id}` ? "tab diff active" : "tab diff"} title={`${t.path} up to ${t.rev}`}>
+              <button className="tab-name" onClick={() => setTab(`history:${t.id}`)}>
+                {historyTabTitle(t, historyTabs)}
+              </button>
+              <button className="tab-close" title="Close" onClick={() => closeHistory(t.id)}>
+                ×
+              </button>
+            </span>
+          ))}
         </nav>
         {projectScope && tab === "Log" && (
           <div className="placeholder">
@@ -740,6 +779,7 @@ export default function App() {
                 onJump={jumpIn}
                 onOperation={setOp}
                 onShowPath={showPathIn}
+                onShowHistory={showHistoryIn}
                 onShowAuthor={null}
                 github={null}
               />
@@ -752,6 +792,7 @@ export default function App() {
                 onJump={jumpIn}
                 onOperation={setOp}
                 onShowPath={showPathIn}
+                onShowHistory={showHistoryIn}
                 onShowAuthor={showAuthor}
                 github={github}
               />
@@ -779,7 +820,18 @@ export default function App() {
                   onOpenCommit={openBlamed}
                   onSpec={(spec) => setDiffSpec(t.id, spec)}
                   github={ghRepo}
+                  onHistory={openHistory}
                 />
+              </div>
+            ))}
+        {selected &&
+          !selected.error &&
+          !projectScope &&
+          historyTabs
+            .filter((t) => tab === `history:${t.id}`)
+            .map((t) => (
+              <div key={t.id} className="tab-body">
+                <HistoryView repo={selected} tab={t} onJump={onJump} onOpenCommit={openBlamed} github={ghRepo} />
               </div>
             ))}
       </main>
@@ -792,6 +844,7 @@ export default function App() {
           me={me}
           oids={selection}
           onOpenDiff={(file, label) => openDiff({ kind: "commits", oids: selection }, file, label)}
+          onHistory={openHistory}
         />
       ) : (
         <aside className="pane details" />

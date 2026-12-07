@@ -40,7 +40,17 @@ type Props = {
   onSpec: (spec: DiffSpec) => void;
   /** The repo on GitHub, for links to lines. */
   github: GithubRepo | null;
+  /** Opens the shown file's history up to the newest revision of the diff; none inside a History tab. */
+  onHistory?: ((path: string, rev: string) => void) | null;
+  /** Without the column of the diff's files: a History tab lists commits there instead. */
+  hideFiles?: boolean;
 };
+
+/** The revision a file's history is read up to from a diff: its newest commit, or the right side. */
+function newestRev(spec: DiffSpec): string {
+  if (spec.kind === "commits") return spec.oids[0];
+  return spec.kind === "compare" ? spec.head : spec.to;
+}
 
 /** The card a blamed line shows on hover. */
 function BlameTip({ model, hover }: { model: BlameModel; hover: BlameHover }) {
@@ -235,7 +245,7 @@ function lineCount(diff: FileDiff) {
   return diff.sections.reduce((n, s) => n + s.patches.reduce((m, p) => m + p.hunks.reduce((k, h) => k + h.lines.length, 0), 0), 0);
 }
 
-export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSpec, github }: Props) {
+export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSpec, github, onHistory = null, hideFiles = false }: Props) {
   /** The files of the spec they were listed for, so a switched comparison never picks from the last list. */
   const [listed, setListed] = useState<{ spec: string; files: FileChange[] } | null>(null);
   const [diff, setDiff] = useState<FileDiff | null>(null);
@@ -419,7 +429,7 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
 
   return (
     <div
-      className="diff-tab"
+      className={hideFiles ? "diff-tab no-files" : "diff-tab"}
       onKeyDown={(e) => {
         // Alt+Up/Down walk the files, as the IDE's "previous/next file" do; F7 the changes.
         if (e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
@@ -431,10 +441,12 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
         }
       }}
     >
-      <div className="diff-files">
-        <div className="diff-files-head">{files ? `${files.length} ${files.length === 1 ? "file" : "files"}` : "Reading…"}</div>
-        {files && <FileTree files={files} selected={file?.path} onSelect={onFile} />}
-      </div>
+      {!hideFiles && (
+        <div className="diff-files">
+          <div className="diff-files-head">{files ? `${files.length} ${files.length === 1 ? "file" : "files"}` : "Reading…"}</div>
+          {files && <FileTree files={files} selected={file?.path} onSelect={onFile} />}
+        </div>
+      )}
       <div className="diff-main">
         <div className="diff-head">
           <div className="diff-title">
@@ -445,6 +457,15 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
                   {STATUS_TEXT[file.status]}
                   {file.oldPath && ` from ${displayPath(file.oldPath)}`}
                 </span>
+                {onHistory && (
+                  <button
+                    className="link diff-history"
+                    title={`The commits that changed this file up to ${shortRev(newestRev(tab.spec))}, following renames`}
+                    onClick={() => onHistory(file.path, newestRev(tab.spec))}
+                  >
+                    History
+                  </button>
+                )}
               </>
             ) : (
               <span className="diff-status">No file</span>

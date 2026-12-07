@@ -73,9 +73,11 @@ type Props = {
   onSelect?: (file: FileChange) => void;
   /** Double click (or Enter on the selected file): open its diff. */
   onOpen?: (file: FileChange) => void;
+  /** A right-click on a file, at the pointer. */
+  onMenu?: (file: FileChange, x: number, y: number) => void;
 };
 
-export default function FileTree({ files, selected, onSelect, onOpen }: Props) {
+export default function FileTree({ files, selected, onSelect, onOpen, onMenu }: Props) {
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const [opened, setOpened] = useState<Set<string>>(new Set());
   const [shownFor, setShownFor] = useState(files);
@@ -125,6 +127,13 @@ export default function FileTree({ files, selected, onSelect, onOpen }: Props) {
           title={`${displayPath(f.path)} (${STATUS_TEXT[f.status]}${f.oldPath ? ` from ${displayPath(f.oldPath)}` : ""})${onOpen ? "\nDouble-click: open the diff" : ""}`}
           onClick={() => onSelect?.(f)}
           onDoubleClick={() => onOpen?.(f)}
+          onContextMenu={
+            onMenu &&
+            ((e) => {
+              e.preventDefault();
+              onMenu(f, e.clientX, e.clientY);
+            })
+          }
         >
           <FileIcon name={fileName(f.path)} />
           {fileName(f.path)}

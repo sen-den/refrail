@@ -186,6 +186,25 @@ export type FileChange = {
   status: "A" | "M" | "D" | "R" | "C" | "T";
 };
 
+/** A commit of a file's history (history::HistoryEntry), with the path the file had in it. */
+export type HistoryEntry = {
+  oid: string;
+  author: string;
+  email: string;
+  /** Author time in seconds. */
+  time: number;
+  subject: string;
+  path: string;
+  /** The path before this commit renamed or copied the file. */
+  oldPath: string | null;
+  /** A, M, D, R, C or T; empty for a merge git shows without a diff. */
+  status: string;
+};
+
+/** The commits that changed a file, newest first (history::FileHistory). */
+export type FileHistory = { entries: HistoryEntry[]; more: boolean };
+
+
 /** What a Diff tab compares (diff::DiffSpec). Commits are newest first. */
 export type DiffSpec =
   | { kind: "commits"; oids: string[] }
