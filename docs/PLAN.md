@@ -143,6 +143,10 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
   - Blame: the left side at HEAD, the right side as on disk, its new lines "Not committed yet". History reads up to HEAD (under the old name of a staged rename); a file HEAD does not have has none.
   - The index is never written: the list comes from `git status --porcelain=v2` and the diffs from the plumbing `git diff-index -p HEAD`, which leave it alone; porcelain `git diff HEAD` rewrites it after a file is only touched, even with optional locks off. An untracked file is diffed with `git diff --no-index` against `/dev/null`, up to 2 MiB.
   - The rail's orange dot says how many entries `git status` lists ("2 uncommitted changes; right-click: Changes"); an untracked folder counts once.
+- **Viewed files** since phase 28, as on GitHub: each file in a diff tab's list has a "Viewed" box at the end of its row, and the file's header has one too. A ticked file is dimmed in the list and its diff folds into a bar ("Viewed. It unticks itself when the file changes." and "Show the diff"); the list's head says "1 of 2 viewed". Ticking the shown file from its header opens the next file not viewed.
+  - A tick holds the file's version: its blob id on the right side (the left side's for a deletion), or for a worktree file its size and modified time. When the list is read again with another version, the tick is gone for good.
+  - Ticks are kept in the webview's storage by repo, what the tab compares as named (`compare:refs/remotes/origin/main...refs/heads/feature/retakes`, so a branch that moves keeps its ticks) and path; at most 5,000, the oldest dropped first.
+  - A tab that compares branches reads its list, the open file and its blame again, quietly, whenever the repo's refs move; that is when a changed file loses its tick.
 
 ### Stats
 
@@ -757,6 +761,14 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
     - The worktree's index (`.git/worktrees/theta-retakes/index`): the same SHA-256 and modified time before opening the tab and after all of the above, and no `index.lock`.
     - `theta`'s own checkout from the repo's menu: "Changes: theta (main)", "main 0 ahead, 0 behind origin/main", "No uncommitted changes: the worktree matches HEAD." The rail's dots: "2 uncommitted changes" on the worktree, "7010 uncommitted changes" on the django clone made with `--no-checkout`.
   - **Differs from the plan:** the diffs come from plumbing `git diff-index`, not `git diff HEAD`: measured, porcelain `diff` rewrites the index after a file is only touched even with `GIT_OPTIONAL_LOCKS=0`, which the plan took for safe. The list comes from `git status --porcelain=v2` (it refreshes in memory only), since `diff-index --name-status` lists touched files as modified and the untracked ones would be a second call. An untracked file is diffed by `git diff --no-index`, so git decides what is binary. The polling check counts the IPC requests, because the Console logs operations, not read-only calls. The main checkout's "Changes" is in the repo row's menu, since that row is the main checkout. The header leaves the file count to the list's head. The dot counts status entries, not files.
+- [x] Phase 28: viewed files ("From use after phase 19"; see Diffs).
+  - **Core.** `FileChange.version` (left out of the JSON when there is none). The listings read `--raw --no-abbrev` where they read `--name-status` (`git log` for commits, `git diff` for comparisons), in the same order, and `parse_change_tokens` reads both forms; a file's version is its right blob, or its left one when deleted. Folding commits into one change keeps the newest version, also for a rename changed again. A worktree's files get `disk_version`: size and modified time in ms, or "deleted".
+  - **UI.** `diff/viewed.ts` keeps the ticks (`refrail.viewed` in local storage) keyed by repo id, `tabKey(spec)` and path. `FileTree` takes `viewed` and `onViewed`, and keeps its folders open when the same paths are read again. `DiffView` takes the refs `version` from `App`, so a comparison's list, file and blame are read again when the refs move.
+  - 185 tests in all, one new: a branch that changes a file, deletes one, renames one and then changes it, with main moved on; the comparison, all differences and the three commits as one change each list their files with the blob `git rev-parse <rev>:<path>` gives (the base's for a deletion). The worktree test checks each file's size and time, and "deleted". Checked in a release build (screenshots in `output/phase28/`, not committed) on `theta`, `feature/retakes` compared with `origin/main` from the branch menu, with `app/rules.md` committed on the branch first so it has two files:
+    - "Viewed" in `marks.py`'s header: ticked, dimmed, "1 of 2 viewed", and `rules.md` opened. `rules.md` ticked in the list: "2 of 2 viewed"; `marks.py` opened again shows the fold bar.
+    - A sandbox commit on the branch changing `marks.py`: the list was read again before the check could look (the refs watcher's event, no ⟳ needed); `marks.py` unticked with its diff open again ("3 changes" now), `rules.md` still ticked, and only its tick left in storage.
+    - The app stopped, rebuilt and started again: the comparison opened anew shows "1 of 2 viewed", `rules.md` ticked and folded.
+  - **Differs from the plan:** no ⟳ is needed: the tab already reads its list again when the refs watcher reports a move, which the plan did not count on. A deletion's version is the blob it deleted. Ticking from the header moves on to the next file not viewed, since the tab shows one file and a folded one would leave the pane empty. A stale tick is removed, so a file that changes back stays unticked.
 
 ## From daily use after M2 (2026-12-01)
 
@@ -1059,7 +1071,7 @@ Written for whoever builds the next phase, agent or person, starting with no oth
   - The tab hidden, the polling stops (the Console shows no more status calls).
 - **Done when** an edit shows up without a click and the index is provably untouched.
 
-### 28. Viewed files (1.5–2 hours)
+### 28. Viewed files (1.5–2 hours; done, see Progress)
 
 - **What.** As on GitHub, each file in a diff tab's tree has a "Viewed" box.
   - A ticked file dims and its diff folds, and the tab says "4 of 9 viewed".

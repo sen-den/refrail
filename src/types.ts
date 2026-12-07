@@ -196,6 +196,8 @@ export type FileChange = {
   oldPath: string | null;
   /** "?": untracked, in a worktree's Changes. */
   status: "A" | "M" | "D" | "R" | "C" | "T" | "?";
+  /** What the file is now, in a diff tab's list: its blob id, or a worktree file's size and time. */
+  version?: string;
 };
 
 /** A commit of a file's history (history::HistoryEntry), with the path the file had in it. */

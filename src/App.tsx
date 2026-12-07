@@ -831,6 +831,7 @@ export default function App() {
                 <DiffView
                   repo={selected}
                   tab={t}
+                  version={version}
                   onFile={(f) => setDiffFile(t.id, f)}
                   onJump={onJump}
                   onOpenCommit={openBlamed}

@@ -76,15 +76,20 @@ type Props = {
   onOpen?: (file: FileChange) => void;
   /** A right-click on a file, at the pointer. */
   onMenu?: (file: FileChange, x: number, y: number) => void;
+  /** Paths ticked "Viewed", dimmed; with `onViewed` each file has its box. */
+  viewed?: Set<string> | null;
+  onViewed?: (file: FileChange, on: boolean) => void;
 };
 
-export default function FileTree({ files, selected, onSelect, onOpen, onMenu }: Props) {
+export default function FileTree({ files, selected, onSelect, onOpen, onMenu, viewed = null, onViewed }: Props) {
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const [opened, setOpened] = useState<Set<string>>(new Set());
-  const [shownFor, setShownFor] = useState(files);
-  if (shownFor !== files) {
+  // The same paths read again (a worktree that changed, a branch that moved) keep the folders.
+  const paths = files.map((f) => f.path).join("\n");
+  const [shownFor, setShownFor] = useState(paths);
+  if (shownFor !== paths) {
     // Another list: forget which folders were toggled.
-    setShownFor(files);
+    setShownFor(paths);
     setClosed(new Set());
     setOpened(new Set());
   }
@@ -120,6 +125,8 @@ export default function FileTree({ files, selected, onSelect, onOpen, onMenu }: 
     for (const f of [...dir.files].sort((a, b) => a.path.localeCompare(b.path))) {
       const classes = ["ft-row", "ft-file", `s-${f.status}`];
       if (f.path === selected) classes.push("selected");
+      const ticked = !!viewed?.has(f.path);
+      if (ticked) classes.push("viewed");
       out.push(
         <li
           key={`f${f.path}`}
@@ -139,6 +146,16 @@ export default function FileTree({ files, selected, onSelect, onOpen, onMenu }: 
           <FileIcon name={fileName(f.path)} />
           {fileName(f.path)}
           {f.oldPath && fileName(f.oldPath) !== fileName(f.path) && <span className="ft-count">← {fileName(f.oldPath)}</span>}
+          {onViewed && (
+            <input
+              type="checkbox"
+              className="ft-viewed"
+              checked={ticked}
+              title={ticked ? "Viewed; untick to show it again" : "Viewed: dim this file and fold its diff until its content changes"}
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => onViewed(f, e.target.checked)}
+            />
+          )}
         </li>,
       );
     }

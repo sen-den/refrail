@@ -4,6 +4,7 @@ import FileTree, { STATUS_TEXT, treeOrder } from "../FileTree";
 import { detailDate, displayPath } from "../format";
 import type { BlameCommit, DiffLine, DiffOptions, DiffSpec, FileChange, FileDiff, GithubRepo, Hunk, Repo, SideBlame, Whitespace, WorktreeStatus } from "../types";
 import { ago } from "../RepoRail";
+import { setViewed, tabKey, viewedPaths } from "./viewed";
 import { MAX_SECTIONS, blameLabel, blameModel, blameShade, sectionFiles, type BlameHover, type BlameModel } from "./blame";
 import { changeCount, changeRuns, hunkWords } from "./blocks";
 import SideBySide, { Marked, type NumberHandler, type SplitHandle } from "./SideBySide";
@@ -49,6 +50,8 @@ type Props = {
   given?: FileDiff | null;
   /** Lines picked on their numbers, opened as their own history at their side's commit. */
   onLineHistory?: ((path: string, rev: string, from: number, to: number) => void) | null;
+  /** Bumped when the repo's refs move: a tab comparing branches by name reads its files again. */
+  version?: number;
 };
 
 /** The revision a file's history is read up to from a diff: its newest commit, the right side, or a worktree's HEAD. */
@@ -273,7 +276,7 @@ function lineCount(diff: FileDiff) {
   return diff.sections.reduce((n, s) => n + s.patches.reduce((m, p) => m + p.hunks.reduce((k, h) => k + h.lines.length, 0), 0), 0);
 }
 
-export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSpec, github, onHistory = null, hideFiles = false, given = null, onLineHistory = null }: Props) {
+export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSpec, github, onHistory = null, hideFiles = false, given = null, onLineHistory = null, version = 0 }: Props) {
   /** The files of the spec they were listed for, so a switched comparison never picks from the last list. */
   const [listed, setListed] = useState<{ spec: string; files: FileChange[] } | null>(null);
   const [diff, setDiff] = useState<FileDiff | null>(null);
@@ -341,7 +344,7 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
   const blameBase =
     sections && textual && sections.some((s) => s.oldPath || s.newPath) && !tooMany ? JSON.stringify([specJson, sections, whitespace]) : null;
   // A worktree's file is blamed again when it changes; the last blame shows meanwhile.
-  const blameKey = blameBase && live ? `${blameBase}#${rev}` : blameBase;
+  const blameKey = blameBase && tab.spec.kind !== "commits" ? `${blameBase}#${rev}:${version}` : blameBase;
   useEffect(() => {
     if (!blameOn || !blameKey || !sections || blame?.key === blameKey) return;
     let cancelled = false;
@@ -399,8 +402,9 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
     return () => {
       cancelled = true;
     };
-    // The spec is compared by value; a worktree's list is read again when it changes.
-  }, [repo.path, specJson, rev]); // eslint-disable-line react-hooks/exhaustive-deps
+    // The spec is compared by value; a worktree's list is read again when it changes, and any
+    // list when the refs move.
+  }, [repo.path, specJson, rev, version]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A worktree's Changes ask git how it stands every 2 s while they show (this tab is mounted
   // only while it is the open one, and a minimized window is not visible), and read the list and
@@ -445,9 +449,9 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
   }, [tab.file, tab.want, ordered, onFile]);
 
   const file = tab.file;
-  // A worktree file whose status changed (an untracked file added, say) is shown as listed now.
+  // A file whose status changed (an untracked file added, a branch that moved) is shown as listed now.
   useEffect(() => {
-    if (!live || !file || !files) return;
+    if (!file || !files) return;
     const now = files.find((f) => f.path === file.path);
     if (now && (now.status !== file.status || now.oldPath !== file.oldPath)) onFile(now);
   }, [files]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -493,7 +497,29 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
     return () => {
       cancelled = true;
     };
-  }, [repo.path, specJson, file?.path, file?.oldPath, options.whole, options.whitespace, given, rev]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [repo.path, specJson, file?.path, file?.oldPath, options.whole, options.whitespace, given, rev, version]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // "Viewed" ticks, kept by repo, what the tab compares and path, each with the file's version.
+  const viewKey = tabKey(tab.spec);
+  const [viewedTick, setViewedTick] = useState(0);
+  const viewed = useMemo(
+    () => (files ? viewedPaths(repo.id, viewKey, files) : new Set<string>()),
+    [files, repo.id, viewKey, viewedTick], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const canView = !hideFiles && !given && files !== null;
+  /** The viewed file shown anyway. */
+  const [unfolded, setUnfolded] = useState<string | null>(null);
+  const folded = canView && !!file && viewed.has(file.path) && unfolded !== file.path;
+  /** Ticks a file; from the header, the shown file then gives way to the next one not viewed. */
+  const markViewed = (f: FileChange, on: boolean, next: boolean) => {
+    setViewed(repo.id, viewKey, f, on);
+    setViewedTick((t) => t + 1);
+    setUnfolded(null);
+    if (!on || !next || file?.path !== f.path) return;
+    const at = ordered.findIndex((x) => x.path === f.path);
+    const after = [...ordered.slice(at + 1), ...ordered.slice(0, Math.max(at, 0))].find((x) => !viewed.has(x.path));
+    if (after) onFile(after);
+  };
 
   const index = file ? ordered.findIndex((f) => f.path === file.path) : -1;
   const step = (by: number) => {
@@ -543,11 +569,21 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
     >
       {!hideFiles && (
         <div className="diff-files">
-          <div className="diff-files-head">{files ? `${files.length} ${files.length === 1 ? "file" : "files"}` : "Reading…"}</div>
+          <div className="diff-files-head">
+            {!files ? "Reading…" : viewed.size > 0 ? `${viewed.size} of ${files.length} viewed` : `${files.length} ${files.length === 1 ? "file" : "files"}`}
+          </div>
           {files && live && files.length === 0 ? (
             <p className="placeholder">No uncommitted changes: the worktree matches HEAD.</p>
           ) : (
-            files && <FileTree files={files} selected={file?.path} onSelect={onFile} />
+            files && (
+              <FileTree
+                files={files}
+                selected={file?.path}
+                onSelect={onFile}
+                viewed={canView ? viewed : null}
+                onViewed={canView ? (f, on) => markViewed(f, on, false) : undefined}
+              />
+            )
           )}
         </div>
       )}
@@ -569,6 +605,12 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
                   >
                     History
                   </button>
+                )}
+                {canView && (
+                  <label className="viewed-box" title="Viewed: fold this file and dim it in the list until its content changes; the next file not viewed opens">
+                    <input type="checkbox" checked={viewed.has(file.path)} onChange={(e) => markViewed(file, e.target.checked, true)} />
+                    Viewed
+                  </label>
                 )}
               </>
             ) : (
@@ -686,7 +728,16 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
             </div>
           </div>
         </div>
-        {viewer === "split" ? (
+        {folded ? (
+          <div className="diff-body">
+            <div className="viewed-fold">
+              <span>Viewed. It unticks itself when the file changes.</span>
+              <button className="link" onClick={() => setUnfolded(file!.path)}>
+                Show the diff
+              </button>
+            </div>
+          </div>
+        ) : viewer === "split" ? (
           <div className="diff-body split">
             {error && <p className="placeholder warn">{error}</p>}
             {blameWarn}

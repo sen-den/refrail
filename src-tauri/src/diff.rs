@@ -190,7 +190,7 @@ pub fn files(repo: &Path, spec: &DiffSpec) -> Result<Vec<FileChange>, GitError> 
     }
 }
 
-/// The files `git diff <revs>` changes, by path.
+/// The files `git diff <revs>` changes, by path, each with its blob id.
 fn tree_files(repo: &Path, revs: &[&str]) -> Result<Vec<FileChange>, GitError> {
     let mut args = vec![
         "-c",
@@ -200,12 +200,13 @@ fn tree_files(repo: &Path, revs: &[&str]) -> Result<Vec<FileChange>, GitError> {
         "--no-ext-diff",
         "-M",
         "-z",
-        "--name-status",
+        "--raw",
+        "--no-abbrev",
         "--end-of-options",
     ];
     args.extend(revs);
     let out = git(args).cwd(repo).run()?;
-    let mut files = commit::parse_name_status_tokens(&String::from_utf8_lossy(&out));
+    let mut files = commit::parse_change_tokens(&String::from_utf8_lossy(&out));
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
 }
@@ -737,6 +738,95 @@ mod tests {
         };
         let added = file_diff(&repo, &back, "main-only.txt", None, Options::default()).unwrap();
         assert_eq!(kinds(&added), ["+main moved on"]);
+    }
+
+    #[test]
+    fn lists_each_file_with_its_blob() {
+        let sb = Sandbox::new();
+        let repo = sb.repo("repo");
+        for (file, text) in [
+            ("keep.txt", "kept\n"),
+            ("gone.txt", "to be removed\n"),
+            ("shared.txt", "one\ntwo\nthree\nfour\nfive\nsix\n"),
+        ] {
+            std::fs::write(repo.join(file), text).unwrap();
+        }
+        git_ok(&repo, &["add", "."]);
+        sb.git_timed(&repo, &["commit", "-q", "-m", "base"]);
+        git_ok(&repo, &["switch", "-q", "-c", "feature"]);
+        let first = sb.commit(&repo, "keep.txt", "keep changed");
+        git_ok(&repo, &["rm", "-q", "gone.txt"]);
+        git_ok(&repo, &["mv", "shared.txt", "moved.txt"]);
+        sb.git_timed(&repo, &["commit", "-q", "-m", "remove and move"]);
+        // A line added, so the file is still seen as the renamed one.
+        std::fs::write(
+            repo.join("moved.txt"),
+            "one\ntwo\nthree\nfour\nfive\nsix\nseven\n",
+        )
+        .unwrap();
+        git_ok(&repo, &["add", "moved.txt"]);
+        sb.git_timed(&repo, &["commit", "-q", "-m", "moved, then changed"]);
+        let last = git_ok(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        git_ok(&repo, &["switch", "-q", "main"]);
+        sb.commit(&repo, "main-only.txt", "main moved on");
+
+        let blob = |rev: &str, path: &str| {
+            git_ok(&repo, &["rev-parse", &format!("{rev}:{path}")])
+                .trim()
+                .to_string()
+        };
+        // Each file's blob id at `now`, or at `then` for a deletion.
+        let check = |spec: DiffSpec, now: &str, then: &str, want: &[(&str, char)]| {
+            let listed = files(&repo, &spec).unwrap();
+            let got: Vec<(&str, char)> =
+                listed.iter().map(|f| (f.path.as_str(), f.status)).collect();
+            assert_eq!(got, want, "{spec:?}");
+            for f in &listed {
+                let at = if f.status == 'D' { then } else { now };
+                assert_eq!(
+                    f.version.as_deref(),
+                    Some(blob(at, &f.path).as_str()),
+                    "{spec:?} {}",
+                    f.path
+                );
+            }
+        };
+        check(
+            DiffSpec::Compare {
+                base: "refs/heads/main".into(),
+                head: "refs/heads/feature".into(),
+            },
+            "feature",
+            "main~1",
+            &[("gone.txt", 'D'), ("keep.txt", 'M'), ("moved.txt", 'R')],
+        );
+        check(
+            DiffSpec::Between {
+                from: "refs/heads/main".into(),
+                to: "refs/heads/feature".into(),
+            },
+            "feature",
+            "main",
+            &[
+                ("gone.txt", 'D'),
+                ("keep.txt", 'M'),
+                ("main-only.txt", 'D'),
+                ("moved.txt", 'R'),
+            ],
+        );
+        // Three commits as one change: the rename then the change keeps the rename, with the
+        // file as the newest commit has it.
+        let middle = git_ok(&repo, &["rev-parse", "feature~1"])
+            .trim()
+            .to_string();
+        check(
+            DiffSpec::Commits {
+                oids: vec![last.clone(), middle, first.clone()],
+            },
+            &last,
+            &format!("{first}~1"),
+            &[("gone.txt", 'D'), ("keep.txt", 'M'), ("moved.txt", 'R')],
+        );
     }
 
     #[test]

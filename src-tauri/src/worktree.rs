@@ -113,6 +113,7 @@ pub fn parse_status(text: &str) -> Listed {
                 path: path.to_string(),
                 old_path: None,
                 status,
+                ..Default::default()
             });
         } else if let Some(rest) = token.strip_prefix("2 ") {
             // XY sub mH mI mW hH hI Xscore path, then the original path as its own token.
@@ -127,6 +128,7 @@ pub fn parse_status(text: &str) -> Listed {
                     path: original,
                     old_path: None,
                     status: 'D',
+                    ..Default::default()
                 });
                 continue;
             }
@@ -134,6 +136,7 @@ pub fn parse_status(text: &str) -> Listed {
                 path: path.to_string(),
                 old_path: Some(original),
                 status: if score.starts_with('C') { 'C' } else { 'R' },
+                ..Default::default()
             });
         } else if let Some(rest) = token.strip_prefix("u ") {
             // An unmerged file: XY sub m1 m2 m3 mW h1 h2 h3 path.
@@ -142,6 +145,7 @@ pub fn parse_status(text: &str) -> Listed {
                     path: path.to_string(),
                     old_path: None,
                     status: 'M',
+                    ..Default::default()
                 });
             }
         } else if let Some(path) = token.strip_prefix("? ") {
@@ -149,6 +153,7 @@ pub fn parse_status(text: &str) -> Listed {
                 path: path.to_string(),
                 old_path: None,
                 status: '?',
+                ..Default::default()
             });
         }
     }
@@ -174,7 +179,27 @@ fn read_status(dir: &Path) -> Result<(Vec<u8>, Listed), GitError> {
 /// The files the Changes tab lists: changed against HEAD, staged or not, and untracked.
 pub fn files(repo: &Path, worktree: &str) -> Result<Vec<FileChange>, GitError> {
     let dir = dir(repo, worktree)?;
-    Ok(read_status(&dir)?.1.files)
+    let mut files = read_status(&dir)?.1.files;
+    for file in &mut files {
+        file.version = Some(disk_version(&dir.join(&file.path)));
+    }
+    Ok(files)
+}
+
+/// What a worktree file is now, for a "Viewed" tick: its size and modified time (ms), or
+/// "deleted". A file rewritten with the same bytes counts as changed.
+pub(crate) fn disk_version(path: &Path) -> String {
+    match fs::metadata(path) {
+        Ok(meta) => {
+            let ms = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_millis());
+            format!("{}:{ms}", meta.len())
+        }
+        Err(_) => "deleted".into(),
+    }
 }
 
 /// (trunk oid, HEAD) -> (ahead, behind): HEAD moves far less often than the tab asks.
@@ -623,6 +648,16 @@ mod tests {
                 ("new.txt", None, '?'),
             ],
             "the ignored and the only touched files are left out"
+        );
+        // Each with what it is on disk, for a "Viewed" tick.
+        for f in &listed {
+            let on_disk = disk_version(&wt.join(&f.path));
+            assert_eq!(f.version.as_deref(), Some(on_disk.as_str()), "{}", f.path);
+        }
+        assert_eq!(listed[3].version.as_deref(), Some("deleted"));
+        assert!(
+            listed[0].version.as_deref().unwrap().starts_with("8:"),
+            "one\nTWO\n is 8 bytes"
         );
 
         let diff_of = |path: &str, old: Option<&str>| {

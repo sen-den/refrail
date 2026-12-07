@@ -83,7 +83,7 @@ fn parse_details(text: &str) -> Vec<CommitDetails> {
         .collect()
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FileChange {
     pub path: String,
@@ -91,6 +91,11 @@ pub struct FileChange {
     pub old_path: Option<String>,
     /// `A`dded, `M`odified, `D`eleted, `R`enamed, `C`opied, `T`ype changed.
     pub status: char,
+    /// What the file's content is now, so a "Viewed" tick can tell it changed: the blob id on
+    /// the right side (the left side's for a deletion), or for a worktree file its size and
+    /// modified time. None where nobody asks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 /// Files changed by the commits, merged into one list as if they were one change: each
@@ -108,7 +113,8 @@ pub fn changed_files(repo: &Path, oids: &[String]) -> Result<Vec<FileChange>, Gi
         "--no-walk=unsorted",
         "-z",
         "--format=%x01%H",
-        "--name-status",
+        "--raw",
+        "--no-abbrev",
         "-M",
         "--diff-merges=first-parent",
         "--end-of-options",
@@ -134,18 +140,30 @@ fn parse_name_status(text: &str) -> Vec<(String, Vec<FileChange>)> {
     let mut commits = Vec::new();
     for record in text.split('\x01').filter(|r| !r.is_empty()) {
         let (oid, rest) = record.split_once('\0').unwrap_or((record, ""));
-        commits.push((oid.trim().to_string(), parse_name_status_tokens(rest)));
+        commits.push((oid.trim().to_string(), parse_change_tokens(rest)));
     }
     commits
 }
 
 /// `<status>\0<path>\0` tokens (`R100\0<old>\0<new>\0` for renames and copies), as
-/// `--name-status -z` prints them.
-pub(crate) fn parse_name_status_tokens(text: &str) -> Vec<FileChange> {
+/// `--name-status -z` prints them, or `:<mode> <mode> <blob> <blob> <status>\0<path>\0` as
+/// `--raw -z` does, which gives each file its blob id.
+pub(crate) fn parse_change_tokens(text: &str) -> Vec<FileChange> {
     let mut tokens = text.split('\0');
     let mut changes = Vec::new();
     while let Some(status) = tokens.next() {
         let status = status.trim_start_matches('\n');
+        let (status, version) = match status.strip_prefix(':') {
+            Some(raw) => {
+                let fields: Vec<&str> = raw.split(' ').collect();
+                let [_, _, old, new, status] = fields[..] else {
+                    continue;
+                };
+                let version = if status.starts_with('D') { old } else { new };
+                (status, Some(version.to_string()))
+            }
+            None => (status, None),
+        };
         let Some(kind) = status.chars().next() else {
             continue;
         };
@@ -156,12 +174,14 @@ pub(crate) fn parse_name_status_tokens(text: &str) -> Vec<FileChange> {
                 path: second.to_string(),
                 old_path: Some(first.to_string()),
                 status: kind,
+                version,
             }
         } else {
             FileChange {
                 path: first.to_string(),
                 old_path: None,
                 status: kind,
+                version,
             }
         };
         changes.push(change);
@@ -200,7 +220,11 @@ fn combine(commits: Vec<&Vec<FileChange>>) -> Vec<FileChange> {
                         status: 'M',
                         ..change
                     }),
-                    ('R', 'M') => Some(before),
+                    // Still the rename, with what the file is now.
+                    ('R', 'M') => Some(FileChange {
+                        version: change.version,
+                        ..before
+                    }),
                     _ => Some(change),
                 },
             };
@@ -306,6 +330,7 @@ mod tests {
     #[test]
     fn combines_statuses_in_order() {
         let ch = |p: &str, s: char, old: Option<&str>| FileChange {
+            version: None,
             path: p.into(),
             old_path: old.map(String::from),
             status: s,
