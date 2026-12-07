@@ -1,6 +1,6 @@
 [package]
 name = "refrail"
-version = "0.1.3"
+version = "0.1.4"
 description = "A lightweight git viewer that only ever moves refs"
 authors = ["Denis Senchishen"]
 edition = "2024"

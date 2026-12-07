@@ -431,10 +431,11 @@ All three run the headless `claude -p` CLI in the repo with the user's own Claud
   - Gone: `tauri-plugin-updater`, `tauri-plugin-process`, the status bar's update item, the update key in tauri.conf.json, the signing step and `latest.json`. A new version is a new download (docs/INSTALL.md).
   - What the bare exe gives up: a Start menu entry and an uninstall entry, and on Windows the notifications show under PowerShell's name and icon, since only an installed app has its own identity.
 - `v0.1.2` (2026-12-01) is the first published release. The `v0.1.0` and `v0.1.1` drafts, which held the installers and the update files, were deleted unpublished; their tags stay.
-- `v0.1.3` (2026-12-03), with phases 12 to 16, is the latest.
+- `v0.1.3` (2026-12-03), with phases 12 to 16.
   - The author then ran 0.1.2 thinking it was 0.1.3: the new file was started while 0.1.2 ran, and a second start only shows the window already running.
   - So the status bar's right end now shows the running version (from the release after 0.1.3), and docs/INSTALL.md says to quit the old one first.
   - Builds between releases share the version, so the commit the build was made from comes next to it: `v0.1.3 · 677ef77`, with a `+` when the tree had changes not committed. Vite asks git once when it starts and writes the answer into the UI. A build without git shows the version alone.
+- `v0.1.4` (2026-12-07), with phases 17 and 19 to 34 and the blame column's dragged width, is the latest.
 
 ## Stack
 
