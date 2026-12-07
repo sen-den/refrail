@@ -235,6 +235,11 @@ export type DiffSpec =
   /** A worktree's uncommitted changes against its HEAD, untracked files included. */
   | { kind: "worktree"; path: string };
 
+/** Whether a branch merges into the trunk without conflicts (merge::MergeCheck). */
+export type MergeCheck = { clean: boolean; conflicts: string[] };
+/** One branch's answer from `merge_checks`: serde's form of a Rust Result. */
+export type MergeAnswer = { Ok: MergeCheck } | { Err: string };
+
 /** How a worktree stands (worktree::WorktreeStatus), asked every 2 s while its Changes tab shows. */
 export type WorktreeStatus = {
   /** Changes with anything the tab shows. */

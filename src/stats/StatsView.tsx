@@ -14,6 +14,7 @@ import type {
   GithubBoard,
   GithubRepo,
   Hotspot,
+  MergeAnswer,
   OpRequest,
   PullRequest,
   Repo,
@@ -367,12 +368,28 @@ function BranchBoard({
       cancelled = true;
     };
   }, [board, github, repo.path]);
+  // Whether each branch merges into the trunk, after the board is drawn: only those both ahead
+  // and behind need git (the rest are already in the trunk or a fast-forward).
+  const [merges, setMerges] = useState<{ board: Board; found: Map<string, MergeAnswer> } | null>(null);
+  useEffect(() => {
+    const trunkTip = board.trunkTip;
+    const asked = board.branches.filter((b) => b.ahead > 0 && b.behind > 0).map((b) => b.tip);
+    if (!trunkTip || asked.length === 0) return;
+    let cancelled = false;
+    invoke<MergeAnswer[]>("merge_checks", { path: repo.path, trunk: trunkTip, branches: asked })
+      .then((answers) => !cancelled && setMerges({ board, found: new Map(asked.map((tip, i) => [tip, answers[i]])) }))
+      .catch((e) => !cancelled && setMerges({ board, found: new Map(asked.map((tip) => [tip, { Err: String(e) }])) }));
+    return () => {
+      cancelled = true;
+    };
+  }, [board, repo.path]);
+  const mergeOf = (tip: string): MergeAnswer | null => (merges?.board === board ? (merges.found.get(tip) ?? null) : null);
   const ghData = github && gh?.board === board ? gh.data : null;
   const prs = new Map<string, PullRequest>();
   for (const pr of ghData?.prs ?? []) if (!prs.has(pr.head)) prs.set(pr.head, pr);
   const ciOf = (oid: string) => ghData?.ci[oid] ?? null;
-  const columns = github ? 8 : 6;
-  const rowProps = { trunk: board.trunk, github, onJump, onOperation, prs, ciOf };
+  const columns = github ? 9 : 7;
+  const rowProps = { trunk: board.trunk, github, onJump, onOperation, prs, ciOf, mergeOf };
   const open = board.branches.filter((b) => b.ahead > 0);
   const contained = board.branches.filter((b) => b.ahead === 0);
   const trunk = board.trunk;
@@ -419,6 +436,12 @@ function BranchBoard({
               </th>
               <th className="num" title={trunk ? `Commits of origin/${trunk} the branch does not have; ✓ means it contains the tip of origin/${trunk}` : undefined}>
                 Behind {trunk ?? ""}
+              </th>
+              <th
+                className="merge-col"
+                title={trunk ? `Whether the branch merges into origin/${trunk} without conflicts (git merge-tree, with nothing written to the repo)` : undefined}
+              >
+                Merges
               </th>
               <th className="num" title="The time: lines of the branch's own commits">
                 Time
@@ -471,12 +494,14 @@ function BoardRow({
   ciOf,
   onJump,
   onOperation,
+  mergeOf,
 }: {
   b: BoardBranch;
   trunk: string | null;
   github: GithubRepo | null;
   prs: Map<string, PullRequest>;
   ciOf: (oid: string) => Ci | null;
+  mergeOf: (tip: string) => MergeAnswer | null;
   onJump: (oid: string, name: string) => void;
   onOperation: (request: OpRequest) => void;
 }) {
@@ -515,6 +540,9 @@ function BoardRow({
       </td>
       <td className="num">{count(b.ahead)}</td>
       <td className="num">{b.behind === 0 ? <span title={`Contains the tip of origin/${trunk}`}>✓</span> : count(b.behind)}</td>
+      <td className="merge-col">
+        <MergeMark b={b} trunk={trunk} answer={mergeOf(b.tip)} />
+      </td>
       <td className="num" title={b.own > 0 ? `${b.timed} of ${plural(b.own, "own commit has", "own commits have")} a time: line` : undefined}>
         {b.timed > 0 ? hours(b.hours) : "—"}
       </td>
@@ -540,6 +568,22 @@ function BoardRow({
       {github && <td className="ci-col">{ci && <CiMark ci={ci} repo={github} oid={b.tip} />}</td>}
       <td className="act">{action}</td>
     </tr>
+  );
+}
+
+/** A board row's merge answer: ✓, "2 conflicts" with the files in its tooltip, or still checking. */
+function MergeMark({ b, trunk, answer }: { b: BoardBranch; trunk: string | null; answer: MergeAnswer | null }) {
+  if (!trunk) return null;
+  if (b.ahead === 0) return <span className="muted" title={`Already in origin/${trunk}`}>✓</span>;
+  if (b.behind === 0) return <span title={`Contains the tip of origin/${trunk}: finalizing is a fast-forward`}>✓</span>;
+  if (!answer) return <span className="muted" title={`Checking whether it merges into origin/${trunk}…`}>…</span>;
+  if ("Err" in answer) return <span className="muted" title={`Could not tell: ${answer.Err}`}>?</span>;
+  if (answer.Ok.clean) return <span title={`Merges into origin/${trunk} without conflicts`}>✓</span>;
+  const n = answer.Ok.conflicts.length;
+  return (
+    <span className="warn" title={`Conflicts with origin/${trunk} in:\n${answer.Ok.conflicts.join("\n")}`}>
+      {plural(n, "conflict", "conflicts")}
+    </span>
   );
 }
 

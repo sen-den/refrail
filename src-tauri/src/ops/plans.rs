@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 use super::{Check, Choice, Draft, FollowUp, Link, Request, Step, checked_out};
 use crate::git::{self, GitError, git};
 use crate::github::{Ci, CiSource, CiState};
+use crate::merge;
 use crate::schedule::rules::TRUNKS;
 
 pub(super) fn draft(repo: &Path, request: &Request, ci: &dyn CiSource) -> Result<Draft, GitError> {
@@ -197,6 +198,20 @@ fn has_origin(repo: &Path) -> Result<bool, GitError> {
 }
 
 /// A prompt for a Claude session to do what refrail will not.
+/// Whether `tip` merges into origin's trunk: a fact when it does, a warning naming the files
+/// when it does not. `after` follows a clean answer.
+fn merge_fact(d: &mut Draft, repo: &Path, trunk: &str, dev: &str, tip: &str, after: &str) {
+    match merge::check(repo, dev, tip) {
+        Ok(found) if found.clean => d
+            .facts
+            .push(format!("{}{after}", merge::describe(trunk, &found))),
+        Ok(found) => d.warnings.push(merge::describe(trunk, &found)),
+        Err(e) => d.facts.push(format!(
+            "Whether it merges cleanly with origin/{trunk} is unknown: {e}"
+        )),
+    }
+}
+
 fn handoff(place: &str, branch: &str, trunk: &str, why: &str) -> String {
     format!(
         "In {place}, rebase the branch {branch} onto origin/{trunk}. refrail could not do it: {why}. \
@@ -264,6 +279,7 @@ fn finalize(
         ));
     }
     if behind > 0 {
+        merge_fact(&mut d, repo, &trunk, &dev, &tip, "");
         let message = format!(
             "{branch} cannot be finalized yet: it is {} behind origin/{trunk}. Please rebase it onto origin/{trunk} \
              (git fetch origin && git rebase origin/{trunk}), push it with --force-with-lease, and ask again.",
@@ -427,6 +443,14 @@ fn rebase(repo: &Path, branch: &str) -> Result<Draft, GitError> {
         short(&dev),
         plural(behind, "commit", "commits")
     ));
+    merge_fact(
+        &mut d,
+        repo,
+        &trunk,
+        &dev,
+        &old,
+        " A replayed commit can still conflict on its own; the replay then stops and no ref moves.",
+    );
     d.facts.push(
         "No working tree is touched: git replay writes the new commits and only the branch ref moves."
             .into(),
@@ -968,6 +992,15 @@ mod tests {
                 .unwrap()
                 .contains("1 commit behind origin/dev")
         );
+        // Whether a rebase would be easy is said under the block.
+        assert!(
+            stale
+                .facts
+                .iter()
+                .any(|f| f == "Merges cleanly with origin/dev."),
+            "{:?}",
+            stale.facts
+        );
 
         let plan = s.plan(Request::Finalize {
             branch: "feature".into(),
@@ -1160,6 +1193,13 @@ mod tests {
             branch: "topic".into(),
         });
         assert!(plan.blocked.is_none(), "{:?}", plan.blocked);
+        assert!(
+            plan.facts
+                .iter()
+                .any(|f| f.starts_with("Merges cleanly with origin/dev. A replayed commit")),
+            "{:?}",
+            plan.facts
+        );
         let result = s.run(&plan);
         assert!(result.ok, "{}", result.message);
         let topic = s.at(&s.mine, "refs/heads/topic").unwrap();

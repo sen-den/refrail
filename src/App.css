@@ -2381,6 +2381,12 @@ textarea {
   margin: 0;
 }
 
+/* Whether the branch merges into the trunk: ✓, or "2 conflicts" with the files on hover. */
+.stats-table.board .merge-col {
+  text-align: center;
+  white-space: nowrap;
+}
+
 .stats-table .group-row td {
   padding-top: 10px;
 }

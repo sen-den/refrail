@@ -9,6 +9,7 @@ pub mod git;
 pub mod github;
 pub mod graph;
 pub mod history;
+pub mod merge;
 pub mod ops;
 pub mod picture;
 pub mod projects;
@@ -682,6 +683,17 @@ async fn commit_on_origin(path: String, oid: String) -> Result<bool, String> {
     blocking(move || blame::on_origin(Path::new(&path), &oid).map_err(|e| e.to_string())).await
 }
 
+/// Whether each branch tip merges into the trunk's tip without conflicts, for the branch board:
+/// `git merge-tree` with its objects in a throwaway folder, at most 4 at once.
+#[tauri::command]
+async fn merge_checks(
+    path: String,
+    trunk: String,
+    branches: Vec<String>,
+) -> Result<Vec<Result<merge::MergeCheck, String>>, String> {
+    blocking(move || Ok(merge::check_all(Path::new(&path), &trunk, &branches))).await
+}
+
 /// How a worktree stands, for its Changes tab: a fingerprint that changes with anything the
 /// tab shows, the number of files, the branch and its distance from origin's trunk.
 #[tauri::command]
@@ -1255,6 +1267,7 @@ pub fn run() {
             graph_load,
             graph_cancel,
             worktree_status,
+            merge_checks,
             graph_rows,
             graph_find,
             graph_gap,

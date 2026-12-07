@@ -177,6 +177,7 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
     - Order: branches with commits the trunk lacks come first, newest first. Branches the trunk already contains are folded under "Already in origin/dev".
     - Each open row's button opens the finalize plan: "Finalize" when the branch contains the trunk's tip, "Behind N" when it must be rebased first (the plan then offers the message for its author). Clicking a row shows its tip in the log.
     - PR numbers and CI status wait for phase 7.
+    - **Merges** since phase 29: whether the branch merges into the trunk without conflicts. ✓, or "2 conflicts" in amber with the files in its tooltip. Only a branch both ahead and behind needs git (a branch already in the trunk, or containing its tip, is ✓ outright); those are asked after the board is drawn, "…" until then. A project's board has no such column.
   - **Layout.** The Stats tab takes the details column, as a Diff tab does. It has four views (Branches, Activity, Time, Hotspots) and a period of 7, 30 or 90 days, both remembered. Reloading after a ref moved keeps the previous view on screen, dimmed.
 - How phase 12 extended the periods:
   - **Periods.** 7, 30 and 90 days, 6 months (182 days), 1 year (365 days) and all time. All time starts on the day of the first commit counted and goes through `rev-list` with no date limit.
@@ -300,6 +301,7 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
     - Tags are deleted only here, not on origin. A local branch with commits on no origin branch gets a warning before it goes.
     - The cleanup lists every local and origin branch merged into the trunk, with checkboxes. Branches pointing at the trunk's own tip (just created) start unticked, and checked-out ones cannot be ticked.
   - **Create a branch or tag.** It runs `git branch --no-track <name> <commit>` or `git tag <name> <commit>`. The optional push is `git push --set-upstream origin refs/heads/<name>:refs/heads/<name>` (for a tag, `git push origin refs/tags/<name>:refs/tags/<name>`). Names go through `git check-ref-format`.
+  - **Will it merge?** Since phase 29 the rebase plan, and a finalize plan blocked because the branch is behind, say whether the branch merges into the trunk: "Merges cleanly with origin/dev." as a fact, or "Conflicts with origin/dev in 2 files: a, b." as a warning. The rebase plan adds that a replayed commit can still conflict on its own, and the replay then stops with no ref moved. It comes from `git merge-tree --write-tree`, whose merged trees and blobs go to a throwaway object folder (`GIT_OBJECT_DIRECTORY`, the repo's own objects as an alternate), deleted afterwards, so the repo is only read.
   - **Where they live.**
     - Branch tree: each branch's context menu offers Finalize, Rebase, Delete and New branch here; the two buttons over the tree are Sync and Clean up.
     - Log: a row's context menu offers a new branch or tag at that commit.
@@ -769,6 +771,15 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
     - A sandbox commit on the branch changing `marks.py`: the list was read again before the check could look (the refs watcher's event, no ⟳ needed); `marks.py` unticked with its diff open again ("3 changes" now), `rules.md` still ticked, and only its tick left in storage.
     - The app stopped, rebuilt and started again: the comparison opened anew shows "1 of 2 viewed", `rules.md` ticked and folded.
   - **Differs from the plan:** no ⟳ is needed: the tab already reads its list again when the refs watcher reports a move, which the plan did not count on. A deletion's version is the blob it deleted. Ticking from the header moves on to the next file not viewed, since the tab shows one file and a folded one would leave the pane empty. A stale tick is removed, so a file that changes back stays unticked.
+- [x] Phase 29: will it merge cleanly ("From use after phase 19"; see Stats and Operations).
+  - **Core.** `merge.rs`: `check(repo, trunk, branch)` runs `git merge-tree --write-tree --name-only --no-messages -z` with `GIT_OBJECT_DIRECTORY` set to a new folder under the temp directory and `GIT_ALTERNATE_OBJECT_DIRECTORIES` to the repo's objects (`rev-parse --path-format=absolute --git-path objects`, the common folder for a linked worktree); the folder is removed when the check ends, however it ends. Exit 0 with a tree id is clean; exit 1 with a tree id lists the conflicting files; anything else is an error. Answers are kept in memory per repo and pair of commit ids (never names, which move), at most 2,000. `check_all` runs several within the local git limit, each answer on its own. `describe` words the answer for a plan; `plans::merge_fact` puts it in the rebase plan and in finalize's "behind" block. The command `merge_checks`.
+  - **UI.** The board's "Merges" column (`MergeMark`), filled by one `merge_checks` call after the board is drawn, for the branches both ahead and behind.
+  - 186 tests in all, one new: a clean branch, one clashing in two files (both listed) and one main already has, with `count-objects -v` and `for-each-ref` the same before and after and no folder left; an unknown branch fails on its own among several; an option in place of a revision is refused; by commit id the answer is kept, by name it is not. The finalize and rebase tests now also check the "Merges cleanly" fact. Checked in a release build (screenshots in `output/phase29/`, not committed) on a sandbox repo, `kappa`, with a bare origin: `feature/clean` adds a file, `feature/clash` changes `marks.py` and `limits.py`, and main changed both after they left:
+    - The board: `feature/clean` ✓ ("Merges into origin/main without conflicts"), `feature/clash` "2 conflicts" ("limits.py", "marks.py"), answered 0.1 s after the board was drawn. `git merge-tree` from the shell gives the same.
+    - "Behind 1" on `feature/clash`: the finalize plan is blocked, with "Conflicts with origin/main in 2 files: limits.py, marks.py." above the block.
+    - Rebase from the branch menu: `feature/clean` says it merges cleanly, with the replay caveat; `feature/clash` warns of the two files.
+    - `kappa`'s `count-objects -v` and `for-each-ref`: the same hash before and after; no `refrail-merge-*` folder left in the temp directory.
+  - **Differs from the plan:** a conflict is a warning, not a fact, so it stands out in amber in the plan. Branches already in the trunk or containing its tip are answered without git. A project's board has no Merges column (its operations live in each repo's own Stats). An exit code of 1 alone is not trusted: git also exits 1 for a revision it cannot merge, so the tree id must come first.
 
 ## From daily use after M2 (2026-12-01)
 
@@ -1086,7 +1097,7 @@ Written for whoever builds the next phase, agent or person, starting with no oth
   - After ⟳, that file is unticked and the other is still ticked.
 - **Done when** the ticks survive a restart of the app and only changed files lose them.
 
-### 29. Will it merge cleanly? (2 hours)
+### 29. Will it merge cleanly? (2 hours; done, see Progress)
 
 - **What.** Whether a branch merges into origin's trunk without conflicts, and if not, which files conflict.
   - A column on the branch board in Stats: ✓, or "2 conflicts" with the files in its tooltip.

@@ -1,0 +1,262 @@
+//! Whether a branch merges into the trunk without conflicts: `git merge-tree --write-tree`, run
+//! with its new objects sent to a throwaway folder, so the repo is only read.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex, PoisonError};
+
+use serde::Serialize;
+
+use crate::git::{self, GitError, git};
+
+/// What a merge of the branch into the trunk would give.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeCheck {
+    pub clean: bool,
+    /// The files that conflict, as git names them.
+    pub conflicts: Vec<String>,
+}
+
+/// (repo, trunk tip, branch tip) -> the answer: neither tip can change under its id, so only
+/// full commit ids are kept, never names.
+type Checked = HashMap<(PathBuf, String, String), MergeCheck>;
+
+static CHECKED: LazyLock<Mutex<Checked>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Answers kept; past this many the cache starts again.
+const KEPT: usize = 2000;
+
+static FOLDERS: AtomicU64 = AtomicU64::new(0);
+
+/// A folder for merge-tree's objects, removed when dropped.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Result<Self, GitError> {
+        let n = FOLDERS.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("refrail-merge-{}-{n}", std::process::id()));
+        // A folder left by a crashed run of the same process id starts empty.
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).map_err(|e| GitError::Output {
+            command: "refrail".into(),
+            message: format!("cannot create {}: {e}", dir.display()),
+        })?;
+        Ok(Scratch(dir))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The repo's object folder, absolute (the common one for a linked worktree).
+fn objects(repo: &Path) -> Result<PathBuf, GitError> {
+    let text = git([
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-path",
+        "objects",
+    ])
+    .cwd(repo)
+    .text()?;
+    Ok(PathBuf::from(text.trim()))
+}
+
+fn is_oid(rev: &str) -> bool {
+    matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Whether `branch` merges into `trunk` (commit ids, or names git resolves) without conflicts.
+/// Asked again for the same two commit ids, the kept answer comes back without running git.
+pub fn check(repo: &Path, trunk: &str, branch: &str) -> Result<MergeCheck, GitError> {
+    for rev in [trunk, branch] {
+        if rev.is_empty() || rev.starts_with('-') {
+            return Err(GitError::Output {
+                command: "refrail".into(),
+                message: format!("not a revision: {rev:?}"),
+            });
+        }
+    }
+    let key = (repo.to_path_buf(), trunk.to_string(), branch.to_string());
+    let kept = |k: &(PathBuf, String, String)| {
+        CHECKED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(k)
+            .cloned()
+    };
+    let cacheable = is_oid(trunk) && is_oid(branch);
+    if cacheable && let Some(found) = kept(&key) {
+        return Ok(found);
+    }
+    let scratch = Scratch::new()?;
+    let command = git([
+        "-c",
+        "core.quotePath=false",
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "-z",
+        trunk,
+        branch,
+    ])
+    .cwd(repo)
+    .env("GIT_OBJECT_DIRECTORY", &scratch.0)
+    .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", objects(repo)?);
+    let describe = command.describe();
+    let out = command.output()?;
+    drop(scratch);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let mut tokens = stdout.split('\0');
+    // Each answer starts with the merged tree's id; exit 1 without one is git refusing the
+    // revisions ("not something we can merge").
+    let tree = tokens.next().is_some_and(is_oid);
+    let found = match out.status.code() {
+        Some(0) if tree => MergeCheck {
+            clean: true,
+            conflicts: Vec::new(),
+        },
+        // Then each conflicting file once.
+        Some(1) if tree => MergeCheck {
+            clean: false,
+            conflicts: tokens.filter(|p| !p.is_empty()).map(String::from).collect(),
+        },
+        code => {
+            return Err(GitError::Failed {
+                command: describe,
+                code,
+                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            });
+        }
+    };
+    if cacheable {
+        let mut all = CHECKED.lock().unwrap_or_else(PoisonError::into_inner);
+        if all.len() >= KEPT {
+            all.clear();
+        }
+        all.insert(key, found.clone());
+    }
+    Ok(found)
+}
+
+/// Several branches against one trunk, in parallel within the local git limit; each answer on
+/// its own, so one branch git cannot read leaves the others.
+pub fn check_all(repo: &Path, trunk: &str, branches: &[String]) -> Vec<Result<MergeCheck, String>> {
+    git::parallel_map(branches.iter().collect(), |b| {
+        check(repo, trunk, b).map_err(|e| e.to_string())
+    })
+}
+
+/// "Merges cleanly with origin/dev." or "Conflicts with origin/dev in 2 files: a, b." for a plan.
+pub fn describe(trunk_name: &str, found: &MergeCheck) -> String {
+    if found.clean {
+        return format!("Merges cleanly with origin/{trunk_name}.");
+    }
+    let n = found.conflicts.len();
+    let shown: Vec<&str> = found.conflicts.iter().take(5).map(String::as_str).collect();
+    let more = if n > shown.len() {
+        format!(" and {} more", n - shown.len())
+    } else {
+        String::new()
+    };
+    format!(
+        "Conflicts with origin/{trunk_name} in {n} {}: {}{more}.",
+        if n == 1 { "file" } else { "files" },
+        shown.join(", ")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::{Sandbox, git_ok};
+
+    /// What the repo's objects and refs are, to compare before and after.
+    fn snapshot(repo: &Path) -> (String, String) {
+        (
+            git_ok(repo, &["count-objects", "-v"]),
+            git_ok(repo, &["for-each-ref"]),
+        )
+    }
+
+    fn leftovers() -> Vec<String> {
+        let prefix = format!("refrail-merge-{}-", std::process::id());
+        fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(&prefix))
+            .collect()
+    }
+
+    #[test]
+    fn tells_a_clean_merge_from_a_conflicting_one_and_writes_nothing() {
+        let sb = Sandbox::new();
+        let repo = sb.repo("repo");
+        fs::write(repo.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        fs::write(repo.join("b.txt"), "alpha\nbeta\n").unwrap();
+        git_ok(&repo, &["add", "."]);
+        sb.git_timed(&repo, &["commit", "-q", "-m", "base"]);
+        let base = git_ok(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+
+        git_ok(&repo, &["switch", "-q", "-c", "clean"]);
+        sb.commit(&repo, "c.txt", "a file of its own");
+        git_ok(&repo, &["switch", "-q", "-c", "clashing", &base]);
+        fs::write(repo.join("a.txt"), "one\nTWO on the branch\nthree\n").unwrap();
+        fs::write(repo.join("b.txt"), "alpha\nBETA on the branch\n").unwrap();
+        sb.git_timed(&repo, &["commit", "-q", "-am", "branch edits"]);
+        git_ok(&repo, &["switch", "-q", "main"]);
+        fs::write(repo.join("a.txt"), "one\nTWO on main\nthree\n").unwrap();
+        fs::write(repo.join("b.txt"), "alpha\nBETA on main\n").unwrap();
+        sb.git_timed(&repo, &["commit", "-q", "-am", "main edits"]);
+        git_ok(&repo, &["branch", "merged", "HEAD~1"]);
+
+        let before = snapshot(&repo);
+        let clean = check(&repo, "main", "clean").unwrap();
+        assert!(clean.clean);
+        assert!(clean.conflicts.is_empty());
+        let clashing = check(&repo, "main", "clashing").unwrap();
+        assert!(!clashing.clean);
+        assert_eq!(clashing.conflicts, ["a.txt", "b.txt"]);
+        let merged = check(&repo, "main", "merged").unwrap();
+        assert!(merged.clean, "a branch main already has merges cleanly");
+        assert_eq!(snapshot(&repo), before, "no object and no ref written");
+        assert!(leftovers().is_empty(), "the object folder is gone");
+
+        assert_eq!(
+            describe("main", &clashing),
+            "Conflicts with origin/main in 2 files: a.txt, b.txt."
+        );
+        assert_eq!(describe("main", &clean), "Merges cleanly with origin/main.");
+        let all = check_all(
+            &repo,
+            "main",
+            &["clean".into(), "clashing".into(), "nope".into()],
+        );
+        assert!(all[0].as_ref().unwrap().clean);
+        assert!(!all[1].as_ref().unwrap().clean);
+        assert!(all[2].is_err(), "an unknown branch fails on its own");
+        assert!(check(&repo, "main", "--output=x").is_err());
+
+        // By commit id the answer is kept: asked again, it comes back with no git and no folder.
+        let tip = |r: &str| git_ok(&repo, &["rev-parse", r]).trim().to_string();
+        let (main, clashing) = (tip("main"), tip("clashing"));
+        assert!(!check(&repo, &main, &clashing).unwrap().clean);
+        assert!(CHECKED.lock().unwrap().contains_key(&(
+            repo.clone(),
+            main.clone(),
+            clashing.clone()
+        )));
+        assert!(!CHECKED.lock().unwrap().contains_key(&(
+            repo.clone(),
+            "main".into(),
+            "clashing".into()
+        )));
+    }
+}
