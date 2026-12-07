@@ -9,6 +9,7 @@ use crate::git::{self, GitError, git};
 use crate::github::{Ci, CiSource, CiState};
 use crate::merge;
 use crate::schedule::rules::TRUNKS;
+use crate::stats::spent;
 
 pub(super) fn draft(repo: &Path, request: &Request, ci: &dyn CiSource) -> Result<Draft, GitError> {
     match request {
@@ -197,7 +198,144 @@ fn has_origin(repo: &Path) -> Result<bool, GitError> {
         .any(|l| l.trim() == "origin"))
 }
 
-/// A prompt for a Claude session to do what refrail will not.
+// ---------------------------------------------------------------------------------------------
+// The team's commit rules
+
+/// The types a subject may start with: `type(scope): text`.
+const COMMIT_TYPES: [&str; 11] = [
+    "feat", "fix", "docs", "style", "refactor", "perf", "test", "build", "ci", "chore", "revert",
+];
+/// The trunk's newest non-merge commits read to tell whether the repo writes `time:` lines.
+const TIME_SAMPLE: usize = 200;
+/// The share of them with a `time:` line from which the repo counts as writing them.
+const TIME_SHARE: f64 = 0.3;
+/// A finalize's own commits read for the rules; past them the rest is not looked at.
+const RULES_MAX: usize = 500;
+/// Commits named in a rule's warning.
+const NAMED: usize = 5;
+
+/// Whether a subject is `type(scope): text`: a known type, an optional scope in parentheses, an
+/// optional `!`, then a colon, a space and some text.
+fn conventional(subject: &str) -> bool {
+    let Some((head, text)) = subject.split_once(':') else {
+        return false;
+    };
+    if !text.starts_with(' ') || text.trim().is_empty() {
+        return false;
+    }
+    let head = head.strip_suffix('!').unwrap_or(head);
+    let kind = match head.split_once('(') {
+        None => head,
+        Some((kind, scope)) => match scope.strip_suffix(')') {
+            Some(scope) if !scope.is_empty() && !scope.contains(['(', ')']) => kind,
+            _ => return false,
+        },
+    };
+    COMMIT_TYPES.contains(&kind)
+}
+
+/// A commit for a rule's warning: its short id and subject.
+struct Own {
+    oid: String,
+    subject: String,
+    timed: bool,
+}
+
+/// The first few as a1b2c3d4 "wip", then "and 3 more".
+fn named(commits: &[&Own]) -> String {
+    let shown: Vec<String> = commits
+        .iter()
+        .take(NAMED)
+        .map(|c| format!("{} \"{}\"", short(&c.oid), c.subject))
+        .collect();
+    let more = commits.len().saturating_sub(NAMED);
+    if more > 0 {
+        format!("{} and {more} more", shown.join(", "))
+    } else {
+        shown.join(", ")
+    }
+}
+
+/// Non-merge commits of `tip` that `base` lacks (at most `max`), newest first, each with
+/// whether its message has a `time:` line.
+fn own_commits(repo: &Path, base: &str, tip: &str, max: usize) -> Result<Vec<Own>, GitError> {
+    let max = format!("--max-count={max}");
+    let mut args = vec![
+        "log",
+        "--no-merges",
+        &max,
+        "--format=%H%x00%s%x00%B%x01",
+        "--end-of-options",
+        tip,
+    ];
+    let not = format!("^{base}");
+    if !base.is_empty() {
+        args.push(&not);
+    }
+    let text = git(args).cwd(repo).text()?;
+    Ok(text
+        .split('\x01')
+        .filter_map(|record| {
+            let mut fields = record.trim_start_matches('\n').splitn(3, '\0');
+            let oid = fields.next()?.trim();
+            if oid.is_empty() {
+                return None;
+            }
+            let subject = fields.next().unwrap_or_default().to_string();
+            let timed = !spent::values(fields.next().unwrap_or_default()).is_empty();
+            Some(Own {
+                oid: oid.to_string(),
+                subject,
+                timed,
+            })
+        })
+        .collect())
+}
+
+/// The team's commit rules over what a finalize brings onto the trunk, as warnings that never
+/// block: subjects that are not `type(scope): text`, and, in a repo whose trunk writes them,
+/// commits with no `time:` line.
+fn rules_warnings(
+    d: &mut Draft,
+    repo: &Path,
+    trunk: &str,
+    dev: &str,
+    tip: &str,
+) -> Result<(), GitError> {
+    let own = own_commits(repo, dev, tip, RULES_MAX)?;
+    if own.is_empty() {
+        return Ok(());
+    }
+    let total = own.len();
+    let of = |n: usize| format!("{n} of {}", plural(total as u32, "commit", "commits"));
+    let untyped: Vec<&Own> = own.iter().filter(|c| !conventional(&c.subject)).collect();
+    if !untyped.is_empty() {
+        d.warnings.push(format!(
+            "{} {} not start with type(scope): {}.",
+            of(untyped.len()),
+            if untyped.len() == 1 { "does" } else { "do" },
+            named(&untyped)
+        ));
+    }
+    let trunk_commits = own_commits(repo, "", dev, TIME_SAMPLE)?;
+    let timed = trunk_commits.iter().filter(|c| c.timed).count();
+    let share = timed as f64 / trunk_commits.len().max(1) as f64;
+    if share >= TIME_SHARE {
+        let untimed: Vec<&Own> = own.iter().filter(|c| !c.timed).collect();
+        if !untimed.is_empty() {
+            d.warnings.push(format!(
+                "{} {} no time: line, which {}% of origin/{trunk}'s last {} have: {}.",
+                of(untimed.len()),
+                if untimed.len() == 1 { "has" } else { "have" },
+                (share * 100.0).round(),
+                plural(trunk_commits.len() as u32, "commit", "commits"),
+                named(&untimed)
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Whether `tip` merges into origin's trunk: a fact when it does, a warning naming the files
 /// when it does not. `after` follows a clean answer.
 fn merge_fact(d: &mut Draft, repo: &Path, trunk: &str, dev: &str, tip: &str, after: &str) {
@@ -212,6 +350,7 @@ fn merge_fact(d: &mut Draft, repo: &Path, trunk: &str, dev: &str, tip: &str, aft
     }
 }
 
+/// A prompt for a Claude session to do what refrail will not.
 fn handoff(place: &str, branch: &str, trunk: &str, why: &str) -> String {
     format!(
         "In {place}, rebase the branch {branch} onto origin/{trunk}. refrail could not do it: {why}. \
@@ -264,6 +403,7 @@ fn finalize(
     }
     let behind = count(repo, &tip, &dev)?;
     let by = authors(repo, &dev, &tip)?;
+    rules_warnings(&mut d, repo, &trunk, &dev, &tip)?;
     if behind > 0 {
         d.facts.push(format!(
             "origin/{branch} has {} by {by} that origin/{trunk} does not.",
@@ -1007,6 +1147,7 @@ mod tests {
             ignore_ci: false,
         });
         assert!(plan.blocked.is_none(), "{:?}", plan.blocked);
+        assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
         assert_eq!(
             plan.steps.last().unwrap().command,
             format!("git push origin {tip}:refs/heads/dev")
@@ -1068,6 +1209,107 @@ mod tests {
                 .collect(),
             total: names.len() as u32,
         })
+    }
+
+    #[test]
+    fn reads_the_subject_rule() {
+        for good in [
+            "feat: a thing",
+            "fix(marks): round",
+            "refactor(ops/plans)!: move it",
+            "feat!: breaking",
+            "revert: \"feat: x\"",
+        ] {
+            assert!(conventional(good), "{good}");
+        }
+        for bad in [
+            "Fixed stuff",
+            "wip",
+            "feat:no space",
+            "feat: ",
+            "feature: no such type",
+            "Feat: capital",
+            "fix(): empty scope",
+            "fix(a)(b): two scopes",
+            "fix(marks) : space before",
+            "fix (marks): space after the type",
+        ] {
+            assert!(!conventional(bad), "{bad}");
+        }
+    }
+
+    /// Commits `messages` by Olga on a new `branch` from `from` in team, pushed.
+    fn push_messages(s: &Setup, branch: &str, from: &str, messages: &[&str]) {
+        git_ok(&s.team, &["checkout", "-q", "-B", branch, from]);
+        for (i, m) in messages.iter().enumerate() {
+            s.sb.commit_by(&s.team, &format!("{branch}-{i}.txt"), m, OLGA);
+        }
+        git_ok(&s.team, &["push", "-q", "-f", "origin", branch]);
+    }
+
+    #[test]
+    fn finalize_warns_of_the_teams_commit_rules_and_still_runs() {
+        let branch = [
+            "feat(marks): good\n\ntime: 1h",
+            "Fixed stuff\n\ntime: 0.5h",
+            "fix: no time here",
+            "wip",
+        ];
+        // A trunk that writes time: lines (3 of its 4 commits).
+        let s = Setup::new();
+        push_messages(
+            &s,
+            "dev",
+            "dev",
+            &[
+                "feat: a\n\ntime: 1h",
+                "fix: b\n\ntime: 2h",
+                "docs: c\n\ntime: 0.2h",
+            ],
+        );
+        push_messages(&s, "style", "dev", &branch);
+        s.fetch();
+        let plan = s.plan(Request::Finalize {
+            branch: "style".into(),
+            ignore_ci: false,
+        });
+        assert!(plan.blocked.is_none(), "{:?}", plan.blocked);
+        assert_eq!(plan.warnings.len(), 2, "{:?}", plan.warnings);
+        assert!(
+            plan.warnings[0].starts_with("2 of 4 commits do not start with type(scope): "),
+            "{}",
+            plan.warnings[0]
+        );
+        assert!(
+            plan.warnings[0].contains("\"wip\"") && plan.warnings[0].contains("\"Fixed stuff\"")
+        );
+        assert!(
+            plan.warnings[1].starts_with(
+                "2 of 4 commits have no time: line, which 75% of origin/dev's last 4 commits have: "
+            ),
+            "{}",
+            plan.warnings[1]
+        );
+        assert!(plan.warnings[1].contains("\"fix: no time here\""));
+        let result = s.run(&plan);
+        assert!(result.ok, "{}", result.message);
+
+        // A trunk that does not: the subjects only.
+        let s = Setup::new();
+        push_messages(
+            &s,
+            "dev",
+            "dev",
+            &["feat: a", "fix: b", "docs: c\n\ntime: 1h"],
+        );
+        push_messages(&s, "style", "dev", &branch);
+        s.fetch();
+        let plan = s.plan(Request::Finalize {
+            branch: "style".into(),
+            ignore_ci: false,
+        });
+        assert_eq!(plan.warnings.len(), 1, "{:?}", plan.warnings);
+        assert!(plan.warnings[0].starts_with("2 of 4 commits do not start"));
     }
 
     #[test]

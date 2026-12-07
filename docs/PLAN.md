@@ -302,6 +302,10 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
     - The cleanup lists every local and origin branch merged into the trunk, with checkboxes. Branches pointing at the trunk's own tip (just created) start unticked, and checked-out ones cannot be ticked.
   - **Create a branch or tag.** It runs `git branch --no-track <name> <commit>` or `git tag <name> <commit>`. The optional push is `git push --set-upstream origin refs/heads/<name>:refs/heads/<name>` (for a tag, `git push origin refs/tags/<name>:refs/tags/<name>`). Names go through `git check-ref-format`.
   - **Will it merge?** Since phase 29 the rebase plan, and a finalize plan blocked because the branch is behind, say whether the branch merges into the trunk: "Merges cleanly with origin/dev." as a fact, or "Conflicts with origin/dev in 2 files: a, b." as a warning. The rebase plan adds that a replayed commit can still conflict on its own, and the replay then stops with no ref moved. It comes from `git merge-tree --write-tree`, whose merged trees and blobs go to a throwaway object folder (`GIT_OBJECT_DIRECTORY`, the repo's own objects as an alternate), deleted afterwards, so the repo is only read.
+  - **The team's commit rules.** Since phase 30 a finalize plan warns, without blocking, about the commits it would bring onto the trunk that break the team's style, naming at most five by short id and subject:
+    - "2 of 4 commits do not start with type(scope): 097dc96b "wip", 7780c661 "Fixed stuff"." A subject passes when it is a known type (`feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`), an optional non-empty scope in parentheses, an optional `!`, then a colon, a space and some text.
+    - "2 of 4 commits have no time: line, which 100% of origin/main's last 3 commits have: …", only when at least 30% of the trunk's last 200 non-merge commits have a `time:` line (read with `stats::spent::values`, as Stats reads them).
+    - Only the non-merge commits the trunk lacks are read, at most 500. The warnings also stand above a plan blocked because the branch is behind, so the author can fix the messages in the same rebase.
   - **Where they live.**
     - Branch tree: each branch's context menu offers Finalize, Rebase, Delete and New branch here; the two buttons over the tree are Sync and Clean up.
     - Log: a row's context menu offers a new branch or tag at that commit.
@@ -780,6 +784,13 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
     - Rebase from the branch menu: `feature/clean` says it merges cleanly, with the replay caveat; `feature/clash` warns of the two files.
     - `kappa`'s `count-objects -v` and `for-each-ref`: the same hash before and after; no `refrail-merge-*` folder left in the temp directory.
   - **Differs from the plan:** a conflict is a warning, not a fact, so it stands out in amber in the plan. Branches already in the trunk or containing its tip are answered without git. A project's board has no Merges column (its operations live in each repo's own Stats). An exit code of 1 alone is not trusted: git also exits 1 for a revision it cannot merge, so the tree id must come first.
+- [x] Phase 30: the team's commit rules at Finalize ("From use after phase 19"; see Operations).
+  - **Core.** `plans::rules_warnings`, called in `finalize` right after the authors are read, so a plan blocked as behind carries them too. `own_commits` reads the branch's non-merge commits the trunk lacks with one `git log --no-merges --format=%H%x00%s%x00%B%x01` (at most 500); the trunk's last 200 are read the same way, and a body counts as timed when `stats::spent::values` finds a `time:` line in it. `conventional` is the hand parser of the subject rule. Warnings name at most five commits, then "and N more".
+  - 188 tests in all, two new: the subject rule over good and bad subjects (`feat!:`, a scope with a slash and `revert: "…"` pass; a missing space, an empty or doubled scope, a capital or unknown type, a space before the colon or the scope fail); and a finalize over a branch with two bad subjects and two commits without `time:`: on a trunk where 3 of 4 commits have the line both warnings come and the plan runs, on a trunk with none only the subject warning. The clean-branch finalize test now checks that there is no warning. Checked in a release build (screenshots in `output/phase30/`, not committed) on a sandbox repo, `lambda`, with a bare origin and every main commit timed:
+    - `feature/tidy` ("refactor(marks)!: name the limits" with a `time:` line): the Finalize dialog has no warning.
+    - `feature/style` ("feat(marks): retakes", "Fixed stuff", "fix: no time here", "wip"; the first two timed): two amber warnings, "2 of 4 commits do not start with type(scope): 097dc96b "wip", 7780c661 "Fixed stuff"." and "2 of 4 commits have no time: line, which 100% of origin/main's last 3 commits have: 097dc96b "wip", bd59c1f7 "fix: no time here"."
+    - Run: all four steps passed and origin's main moved to `097dc96b`.
+  - **Differs from the plan:** the warnings also stand above a plan blocked because the branch is behind. They name at most five commits, by short id and subject, rather than every one. The subject rule needs a space after the colon and text after it. The doc comment of `handoff`, which phase 29 had left above `merge_fact`, is back on its function.
 
 ## From daily use after M2 (2026-12-01)
 
@@ -1115,7 +1126,7 @@ Written for whoever builds the next phase, agent or person, starting with no oth
   - The rebase plan states it.
 - **Done when** every board branch has its answer and the repo's objects are unchanged.
 
-### 30. The team's commit rules at Finalize (1 hour)
+### 30. The team's commit rules at Finalize (1 hour; done, see Progress)
 
 - **What.** Finalize's plan warns when a commit it would bring onto the trunk breaks the team's style. Warnings only, never a block, each listing its commits: "2 of 5 commits do not start with type(scope):".
   - A subject that is not `type(scope): text`. The types are `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore` and `revert`. The scope is optional, and `!` after it is allowed.
