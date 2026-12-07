@@ -264,6 +264,34 @@ fn commit_of(repo: &Path, rev: &str) -> Result<String, GitError> {
     .to_string())
 }
 
+/// The commit each side of each section of a file's diff is read at (None: that side has no
+/// commit, as a root commit's left side), the same commits blame reads, for a link to a line.
+pub fn diff_sides(
+    repo: &Path,
+    spec: &DiffSpec,
+    sections: &[SectionFile],
+) -> Result<Vec<Sides>, GitError> {
+    diff::check_spec(spec)?;
+    revisions(repo, spec, sections)
+}
+
+/// Whether a commit is on any of origin's branches as last fetched, so a link to it on GitHub
+/// opens.
+pub fn on_origin(repo: &Path, oid: &str) -> Result<bool, GitError> {
+    check_oid(oid)?;
+    let out = git([
+        "for-each-ref",
+        "--count=1",
+        "--format=%(refname)",
+        "--contains",
+        oid,
+        "refs/remotes/origin/",
+    ])
+    .cwd(repo)
+    .text()?;
+    Ok(!out.trim().is_empty())
+}
+
 /// The blame of both sides of each section of a file's diff under `spec`, with `-w` when the
 /// viewer ignores whitespace (git has no blame option for blank lines). The blames run at once,
 /// as many as `git.rs` lets run.
@@ -638,5 +666,52 @@ mod tests {
             at(&repo, "HEAD", "f.py", false).is_err(),
             "only a commit id"
         );
+    }
+
+    #[test]
+    fn names_each_sides_commit_and_whether_origin_has_it() {
+        let sb = Sandbox::new();
+        let repo = sb.repo("r");
+        let origin = sb.bare("origin.git");
+        git_ok(
+            &repo,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        let a = sb.commit(&repo, "f.txt", "a");
+        let b = sb.commit(&repo, "f.txt", "b");
+        git_ok(&repo, &["push", "-q", "origin", "main"]);
+        git_ok(&repo, &["fetch", "-q", "origin"]);
+        let c = sb.commit(&repo, "f.txt", "c");
+        let file = [section(None, Some("f.txt"), Some("f.txt"))];
+
+        let one = diff_sides(&repo, &commits(&[&c]), &file).unwrap();
+        assert_eq!(one, [(Some(b.clone()), Some(c.clone()))]);
+        let chain = diff_sides(&repo, &commits(&[&c, &b]), &file).unwrap();
+        assert_eq!(chain, [(Some(a.clone()), Some(c.clone()))]);
+        let gaps = [
+            section(Some(&c), Some("f.txt"), Some("f.txt")),
+            section(Some(&a), Some("f.txt"), Some("f.txt")),
+        ];
+        let sides = diff_sides(&repo, &commits(&[&c, &a]), &gaps).unwrap();
+        assert_eq!(sides[0], (Some(b.clone()), Some(c.clone())));
+        assert_eq!(sides[1].1, Some(a.clone()));
+        let between = DiffSpec::Between {
+            from: a.clone(),
+            to: "refs/heads/main".into(),
+        };
+        assert_eq!(
+            diff_sides(&repo, &between, &file).unwrap(),
+            [(Some(a.clone()), Some(c.clone()))]
+        );
+        let bad = DiffSpec::Between {
+            from: "-p".into(),
+            to: "refs/heads/main".into(),
+        };
+        assert!(diff_sides(&repo, &bad, &file).is_err());
+
+        assert!(on_origin(&repo, &b).unwrap(), "pushed");
+        assert!(on_origin(&repo, &a).unwrap(), "under a pushed commit");
+        assert!(!on_origin(&repo, &c).unwrap(), "only local");
+        assert!(on_origin(&repo, "--all").is_err());
     }
 }

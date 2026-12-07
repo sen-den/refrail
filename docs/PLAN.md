@@ -114,6 +114,9 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
   - `git blame --incremental <commit> -- <path>`, with `-w` when the viewer ignores whitespace. Both sides of every section run at once, as many as `git.rs` lets run, and the diff is drawn first. A blame at a commit never changes, so the last 64 files read are kept in memory. The parser is shared with the Code insights, which sum it by author and day.
   - Each run of lines from one commit shows its day and author once, at its first line (or at the top of the view), on a warm band whose strength is the commit's rank in age among those shown. Lines of the diff's own commits are in the link color. Unified: a 150 px column before the line numbers, removed lines read from the left side's blame and the rest from the right's. Side-by-side: a 150 px column at each outer edge of the gutter, which grows by 300 px while blame is on.
   - Hovering shows the commit's subject, id, author and email, date and time, and whether it is one of the diff's own. A click selects it in the Log; Alt+click opens its own diff tab at the file as that commit named it.
+- **Lines picked on their numbers** since phase 22: a click on a line number picks the line, Shift+click a range on the same side, in both viewers. A right-click on a number offers:
+  - "Copy GitHub link to line 12" (or "lines 12–20"): `https://github.com/{owner}/{name}/blob/{commit}/{path}#L12-L20`, at the commit of the side the number belongs to and the path there, so a removed line links the old revision and the old name. The commits are the ones blame reads (`blame::diff_sides`). When origin has none of the side's commits (`git for-each-ref --contains`), the menu says the link opens once it is pushed. Offered only when the repo is on GitHub.
+  - "Copy path:line" (`app/marks.py:12-20`) and "Copy line" or "Copy N lines" (the lines the diff holds).
 
 ### Stats
 
@@ -664,6 +667,16 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
     - All differences showed main's later docstring on the left, blamed to Petro, and the branch's `retake_allowed` on the right, blamed to Maria. Since they parted left only the branch's change, the left side at the merge-base. ⇄ made it main's changes since it left the branch: the docstring alone, now on the right.
     - Two commits picked newest first in the Log compared older to newer: `grades.py` deleted and `marks.py` added, as git sees a rename with most lines changed.
   - **Differs from the plan:** the kind switch sits in the file's row, beside its path, and the toolbar row shows the two sides with ⇄ between them instead of the label: on a diff 820 px wide the label and the switch did not both fit. The plan's check expected main's docstring on the right for main against the branch; it is on the left, since main has it.
+- [x] Phase 22: copy a link to a line ("From use after phase 19"; see Diffs).
+  - **Core.** `blame::diff_sides` (each section's two commits, through blame's own `revisions`) and `blame::on_origin`; the commands `diff_sides` and `commit_on_origin`.
+  - **UI.** `src/diff/links.ts` (the pick, the link, `path:line`, the picked text), `src/diff/LineMenu.tsx`; the numbers of both viewers pick lines, which are marked on the numbers and with a bar on their rows. `links.ts` carries its own cases, which a check build runs from the console as `__refrailChecks.links()`: an empty list when all pass.
+  - 167 tests in all, one new: each side's commit for one commit, a chain, a selection with gaps and a comparison, an option refused, and whether origin has a commit (pushed, under a pushed one, local only). Checked in a release build (screenshots in `output/phase22/`, not committed) on `theta` with `refrail.github` set to `team/theta`, a fake token and a GitHub address that answers nothing:
+    - The console cases passed (a path with a space and `#`, Cyrillic folders, ranges, Shift+click across sides).
+    - In Ivan's "the pass mark is 50 now": the added line copied `…/blob/5b94a7d6…/app/marks.py#L20`, the removed one `…/blob/5d8fb2bc…/app/marks.py#L20` (its parent), lines 19–20 `#L19-L20`, `app/marks.py:19-20` and the two lines' text.
+    - The chain of the rename and the next commit: the removed `return exam` copied `…/blob/01cc7a1c…/app/grades.py#L15`, the old name at the oldest one's parent.
+    - A local commit's menu said "Not on origin yet". Side by side, a click and Shift+click on the right numbers picked lines 12–15, marked in the gutter and the pane, and copied `#L12-L15` and the four lines.
+    - A link of this form to refrail's own repo on github.com answered 200, and one to a missing file 404.
+  - Fixed after the check: a menu opened at once after another kept the first one's commit (it is now keyed by its lines), and a second click before the next render did not extend the first.
 
 ## From daily use after M2 (2026-12-01)
 
@@ -852,7 +865,7 @@ Written for whoever builds the next phase, agent or person, starting with no oth
   - Two commits picked in the Log newest first still diff older to newer.
 - **Done when** all three ways in open a tab, the switch keeps the file, and blame sits at the right commits on both sides.
 
-### 22. Copy a link to a line (0.5–1 hour)
+### 22. Copy a link to a line (0.5–1 hour; done, see Progress)
 
 - **What.** A right-click on a line number in either viewer offers "Copy GitHub link", "Copy path:line" and "Copy line".
   - The link names a commit, not a branch, so it never goes stale: `https://github.com/{owner}/{name}/blob/{commit}/{path}#L{n}`.

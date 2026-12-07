@@ -778,6 +778,7 @@ export default function App() {
                   onJump={onJump}
                   onOpenCommit={openBlamed}
                   onSpec={(spec) => setDiffSpec(t.id, spec)}
+                  github={ghRepo}
                 />
               </div>
             ))}

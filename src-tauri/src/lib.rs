@@ -538,6 +538,25 @@ async fn diff_file(
     .await
 }
 
+/// The commit each side of each section of a file's diff is read at, for a link to a line.
+#[tauri::command]
+async fn diff_sides(
+    path: String,
+    spec: DiffSpec,
+    sections: Vec<blame::SectionFile>,
+) -> Result<Vec<(Option<String>, Option<String>)>, String> {
+    blocking(move || {
+        blame::diff_sides(Path::new(&path), &spec, &sections).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// Whether origin has a commit, so a GitHub link to it opens.
+#[tauri::command]
+async fn commit_on_origin(path: String, oid: String) -> Result<bool, String> {
+    blocking(move || blame::on_origin(Path::new(&path), &oid).map_err(|e| e.to_string())).await
+}
+
 /// Who wrote each line of both sides of each section of a file's diff, for the viewers'
 /// blame column, blamed with `-w` when the viewer ignores whitespace.
 #[tauri::command]
@@ -1110,6 +1129,8 @@ pub fn run() {
             diff_files,
             diff_file,
             diff_blame,
+            diff_sides,
+            commit_on_origin,
             repo_statuses,
             schedule_info,
             unread_open,

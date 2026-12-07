@@ -1426,6 +1426,7 @@ textarea {
   --sbs-delete-edge: #5a5e66;
   --sbs-fold: #1d2433;
   --sbs-head: #22252b;
+  --sbs-picked: #3b4a6b;
 }
 
 .sbs-titles {
@@ -3398,4 +3399,26 @@ textarea {
 .diff-title > .segmented {
   flex: none;
   margin-left: 8px;
+}
+
+/* Lines picked on their numbers, for a link or a copy. */
+.dl .ln {
+  cursor: pointer;
+}
+
+.dl.picked,
+.sr.picked {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.dl.picked .ln {
+  background: #3b4a6b;
+  color: var(--text);
+}
+
+.menu-note {
+  max-width: 300px;
+  padding: 2px 12px 6px;
+  color: var(--warn);
+  font-size: 12px;
 }

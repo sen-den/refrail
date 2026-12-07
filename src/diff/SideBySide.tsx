@@ -2,6 +2,10 @@ import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, 
 import type { FileDiff } from "../types";
 import { BLAME_W, blameLabel, blameShade, type BlameHover, type BlameModel, type BlameSide } from "./blame";
 import { isChange, rowsOf, sideBlocks, type Block, type SideLine } from "./blocks";
+import { picks, type LinePick } from "./links";
+
+/** A click (or, with `menu`, a right-click) on a line number of a section's side. */
+export type NumberHandler = (section: number, side: BlameSide, n: number, e: { clientX: number; clientY: number; shiftKey: boolean }, menu: boolean) => void;
 
 // The side-by-side viewer, after PyCharm's: the old file on the left, the new one on the right,
 // each in its own scrolling pane. The pane you scroll leads and the other follows, so that the
@@ -143,6 +147,9 @@ type Props = {
   blame: BlameModel | null;
   onBlameHover: (h: BlameHover | null) => void;
   onBlamePick: (commit: number, alt: boolean) => void;
+  /** The lines picked on their numbers, marked on both the numbers and the rows. */
+  pick: LinePick | null;
+  onNumber: NumberHandler;
   ref?: Ref<SplitHandle>;
 };
 
@@ -159,7 +166,7 @@ function fit(ctx: CanvasRenderingContext2D, text: string, width: number): string
   return `${text.slice(0, lo)}…`;
 }
 
-export default function SideBySide({ diff, titles, onExpand, blame, onBlameHover, onBlamePick, ref }: Props) {
+export default function SideBySide({ diff, titles, onExpand, blame, onBlameHover, onBlamePick, pick, onNumber, ref }: Props) {
   const lay = useMemo(() => layoutOf(sideBlocks(diff)), [diff]);
   const panes = { left: useRef<HTMLDivElement>(null), right: useRef<HTMLDivElement>(null) };
   const gutter = useRef<HTMLCanvasElement>(null);
@@ -185,6 +192,18 @@ export default function SideBySide({ diff, titles, onExpand, blame, onBlameHover
     if (!side) return -1;
     const line = lay.rows[side][Math.floor((clientY - box.top + view[side]) / LINE)]?.line;
     return line ? blame.at(line.s, side, line.n) : -1;
+  };
+
+  /** The numbered line under a point of the gutter's number columns. */
+  const numberAt = (clientX: number, clientY: number): { side: BlameSide; line: SideLine } | null => {
+    const canvas = gutter.current;
+    if (!canvas) return null;
+    const box = canvas.getBoundingClientRect();
+    const x = clientX - box.left;
+    const side: BlameSide | null = x >= blameW && x < blameW + numW ? "left" : x >= box.width - blameW - numW && x < box.width - blameW ? "right" : null;
+    if (!side) return null;
+    const line = lay.rows[side][Math.floor((clientY - box.top + view[side]) / LINE)]?.line;
+    return line && line.n !== null ? { side, line } : null;
   };
 
   const read = useCallback(() => {
@@ -346,18 +365,24 @@ export default function SideBySide({ diff, titles, onExpand, blame, onBlameHover
     }
     ctx.font = `11.5px ${mono}`;
     ctx.textAlign = "right";
+    const picked = color("--sbs-picked");
     for (const [side, x] of [["left", x0 - 7], ["right", w - L - 7]] as const) {
       const rows = lay.rows[side];
       const top = view[side];
       const end = Math.min(rows.length, Math.ceil((top + h) / LINE));
       for (let r = Math.max(0, Math.floor(top / LINE)); r < end; r++) {
-        const n = rows[r].line?.n;
+        const line = rows[r].line;
+        const n = line?.n;
         if (n === undefined || n === null) continue;
+        if (line && picks(pick, line.s, side, n)) {
+          ctx.fillStyle = picked;
+          ctx.fillRect(side === "left" ? L : x1, r * LINE - top, numW, LINE);
+        }
         ctx.fillStyle = lay.blocks[rows[r].block].kind === "same" ? faint : muted;
         ctx.fillText(String(n), x, r * LINE - top + LINE / 2 + 0.5);
       }
     }
-  }, [lay, view, numW, blame, blameW]);
+  }, [lay, view, numW, blame, blameW, pick]);
 
   const rowsOfSide = (side: Side) => {
     const rows = lay.rows[side];
@@ -387,7 +412,7 @@ export default function SideBySide({ diff, titles, onExpand, blame, onBlameHover
         );
       else
         out.push(
-          <div key={r} className={`sr ${b.kind}`} style={style}>
+          <div key={r} className={picks(pick, row.line!.s, side, row.line!.n) ? `sr ${b.kind} picked` : `sr ${b.kind}`} style={style}>
             <Marked text={row.line!.text} words={row.line!.words} />
           </div>,
         );
@@ -435,13 +460,21 @@ export default function SideBySide({ diff, titles, onExpand, blame, onBlameHover
             }}
             onMouseMove={(e) => {
               const c = blameAt(e.clientX, e.clientY);
-              e.currentTarget.style.cursor = c >= 0 ? "pointer" : "";
+              e.currentTarget.style.cursor = c >= 0 || numberAt(e.clientX, e.clientY) ? "pointer" : "";
               onBlameHover(c >= 0 ? { commit: c, x: e.clientX, y: e.clientY } : null);
             }}
             onMouseLeave={() => onBlameHover(null)}
             onClick={(e) => {
               const c = blameAt(e.clientX, e.clientY);
-              if (c >= 0) onBlamePick(c, e.altKey);
+              if (c >= 0) return onBlamePick(c, e.altKey);
+              const at = numberAt(e.clientX, e.clientY);
+              if (at) onNumber(at.line.s, at.side, at.line.n!, e, false);
+            }}
+            onContextMenu={(e) => {
+              const at = numberAt(e.clientX, e.clientY);
+              if (!at) return;
+              e.preventDefault();
+              onNumber(at.line.s, at.side, at.line.n!, e, true);
             }}
           />
         </div>

@@ -2,10 +2,12 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject
 import { invoke } from "@tauri-apps/api/core";
 import FileTree, { STATUS_TEXT, treeOrder } from "../FileTree";
 import { detailDate, displayPath } from "../format";
-import type { BlameCommit, DiffLine, DiffOptions, DiffSpec, FileChange, FileDiff, Hunk, Repo, SideBlame, Whitespace } from "../types";
+import type { BlameCommit, DiffLine, DiffOptions, DiffSpec, FileChange, FileDiff, GithubRepo, Hunk, Repo, SideBlame, Whitespace } from "../types";
 import { MAX_SECTIONS, blameLabel, blameModel, blameShade, sectionFiles, type BlameHover, type BlameModel } from "./blame";
 import { changeCount, changeRuns, hunkWords } from "./blocks";
-import SideBySide, { Marked, type SplitHandle } from "./SideBySide";
+import SideBySide, { Marked, type NumberHandler, type SplitHandle } from "./SideBySide";
+import LineMenu from "./LineMenu";
+import { extendPick, picks, type LinePick } from "./links";
 import type { Range } from "./words";
 
 // A Diff tab: the files of the comparison as a tree on the left, the chosen file's diff on the
@@ -34,6 +36,8 @@ type Props = {
   onOpenCommit: (commit: BlameCommit) => void;
   /** A comparison turned into the other kind, or its sides swapped. */
   onSpec: (spec: DiffSpec) => void;
+  /** The repo on GitHub, for links to lines. */
+  github: GithubRepo | null;
 };
 
 /** The card a blamed line shows on hover. */
@@ -139,7 +143,9 @@ function BlameTipHost({ model, bind }: { model: BlameModel; bind: RefObject<((h:
   return hover ? <BlameTip model={model} hover={hover} /> : null;
 }
 
-const HunkView = memo(function HunkView({ hunk, blame }: { hunk: Hunk; blame: HunkBlame | null }) {
+type HunkProps = { hunk: Hunk; blame: HunkBlame | null; section: number; pick: LinePick | null; onNumber: NumberHandler };
+
+const HunkView = memo(function HunkView({ hunk, blame, section, pick, onNumber }: HunkProps) {
   const words = useMemo(() => hunkWords(hunk), [hunk]);
   // The first line of each change, for F7.
   const firsts = useMemo(() => new Set(changeRuns(hunk).map(([start]) => start)), [hunk]);
@@ -148,10 +154,18 @@ const HunkView = memo(function HunkView({ hunk, blame }: { hunk: Hunk; blame: Hu
     <div className="dhunk">
       <div className="dhunk-head">{hunk.header}</div>
       {hunk.lines.map((line, i) => (
-        <div key={i} className={`dl ${KIND_CLASS[line.kind]}`} data-change={firsts.has(i) ? "" : undefined}>
+        <div
+          key={i}
+          className={
+            picks(pick, section, "left", line.kind === "+" ? null : line.old) || picks(pick, section, "right", line.kind === "-" ? null : line.new)
+              ? `dl ${KIND_CLASS[line.kind]} picked`
+              : `dl ${KIND_CLASS[line.kind]}`
+          }
+          data-change={firsts.has(i) ? "" : undefined}
+        >
           {owners && blame && <BlameCell owners={owners} i={i} blame={blame} />}
-          <span className="ln">{line.old ?? ""}</span>
-          <span className="ln">{line.new ?? ""}</span>
+          <LineNo n={line.kind === "+" ? null : line.old} section={section} side="left" onNumber={onNumber} />
+          <LineNo n={line.kind === "-" ? null : line.new} section={section} side="right" onNumber={onNumber} />
           <span className="sign">{line.kind === "\\" ? "" : line.kind}</span>
           {line.kind === "\\" ? <span className="code">{line.text.trim()}</span> : <Code line={line} words={words[i]} />}
         </div>
@@ -159,6 +173,23 @@ const HunkView = memo(function HunkView({ hunk, blame }: { hunk: Hunk; blame: Hu
     </div>
   );
 });
+
+/** A line number of the unified viewer: a click picks the line, a right-click opens its menu. */
+function LineNo({ n, section, side, onNumber }: { n: number | null | undefined; section: number; side: "left" | "right"; onNumber: NumberHandler }) {
+  if (n === null || n === undefined) return <span className="ln" />;
+  return (
+    <span
+      className="ln"
+      onClick={(e) => onNumber(section, side, n, e, false)}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onNumber(section, side, n, e, true);
+      }}
+    >
+      {n}
+    </span>
+  );
+}
 
 /** Hunks cut to the first `limit` lines of the whole diff. */
 function limitHunks(diff: FileDiff, limit: number): FileDiff {
@@ -185,7 +216,7 @@ function lineCount(diff: FileDiff) {
   return diff.sections.reduce((n, s) => n + s.patches.reduce((m, p) => m + p.hunks.reduce((k, h) => k + h.lines.length, 0), 0), 0);
 }
 
-export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSpec }: Props) {
+export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSpec, github }: Props) {
   /** The files of the spec they were listed for, so a switched comparison never picks from the last list. */
   const [listed, setListed] = useState<{ spec: string; files: FileChange[] } | null>(null);
   const [diff, setDiff] = useState<FileDiff | null>(null);
@@ -202,6 +233,25 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
   const split = useRef<SplitHandle>(null);
   const tip = useRef<((h: BlameHover | null) => void) | null>(null);
   const specJson = JSON.stringify(tab.spec);
+  /** Lines picked on their numbers, and the menu of a right-click on one. */
+  const [pick, setPick] = useState<LinePick | null>(null);
+  const [lineMenu, setLineMenu] = useState<{ x: number; y: number; pick: LinePick } | null>(null);
+  const pickRef = useRef(pick);
+  pickRef.current = pick;
+  const onNumber: NumberHandler = useCallback((section, side, n, e, menu) => {
+    const kept = pickRef.current;
+    // Kept here too, so a second click before the next render extends the first.
+    if (menu) {
+      const target = picks(kept, section, side, n) && kept ? kept : extendPick(null, section, side, n, false);
+      pickRef.current = target;
+      setPick(target);
+      setLineMenu({ x: e.clientX, y: e.clientY, pick: target });
+    } else {
+      pickRef.current = extendPick(kept, section, side, n, e.shiftKey);
+      setPick(pickRef.current);
+    }
+  }, []);
+  const closeLineMenu = useCallback(() => setLineMenu(null), []);
   const files = listed && listed.spec === specJson ? listed.files : null;
   const options: DiffOptions = { whole: !collapse[viewer], whitespace };
 
@@ -283,6 +333,8 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
 
   const file = tab.file;
   useEffect(() => {
+    setPick(null);
+    setLineMenu(null);
     if (!file) {
       setDiff(null);
       return;
@@ -488,6 +540,8 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
                 blame={model}
                 onBlameHover={onHover}
                 onBlamePick={onPick}
+                pick={pick}
+                onNumber={onNumber}
               />
             )}
             {diff?.truncated && <p className="placeholder warn">The diff is longer than 50,000 lines; the rest is not shown.</p>}
@@ -517,7 +571,7 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
                   {patch.binary && <p className="placeholder">Binary file; no text diff.</p>}
                   {!patch.binary && patch.hunks.length === 0 && <p className="placeholder">No changes to the content.</p>}
                   {patch.hunks.map((hunk, h) => (
-                    <HunkView key={h} hunk={hunk} blame={hunkBlame?.[s] ?? null} />
+                    <HunkView key={h} hunk={hunk} blame={hunkBlame?.[s] ?? null} section={s} pick={pick?.section === s ? pick : null} onNumber={onNumber} />
                   ))}
                 </div>
               ))}
@@ -536,6 +590,19 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
         )}
       </div>
       {model && <BlameTipHost model={model} bind={tip} />}
+      {lineMenu && diff && (
+        <LineMenu
+          key={`${lineMenu.pick.section}:${lineMenu.pick.side}:${lineMenu.pick.from}:${lineMenu.pick.to}:${lineMenu.x}:${lineMenu.y}`}
+          repoPath={repo.path}
+          spec={tab.spec}
+          diff={diff}
+          pick={lineMenu.pick}
+          github={github}
+          x={lineMenu.x}
+          y={lineMenu.y}
+          onClose={closeLineMenu}
+        />
+      )}
     </div>
   );
 }
