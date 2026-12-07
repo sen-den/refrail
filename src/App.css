@@ -4296,3 +4296,105 @@ textarea {
   color: inherit;
   border-radius: 2px;
 }
+
+/* Go to anything (Ctrl+K): a box near the top, the entries below it. */
+.goto-backdrop {
+  padding-top: 12vh;
+  background: rgba(0, 0, 0, 0.3);
+}
+
+.goto {
+  width: min(680px, 92vw);
+  max-height: 70vh;
+  overflow: hidden;
+}
+
+.goto-search.search-box {
+  width: auto;
+  height: 32px;
+  margin: 10px 10px 6px;
+}
+
+.goto-search input {
+  font-size: 14px;
+}
+
+.goto-list {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 6px 6px;
+}
+
+.goto-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  height: 26px;
+  padding: 0 8px;
+  background: none;
+  border: none;
+  border-radius: 4px;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.goto-row.active {
+  background: var(--selected);
+}
+
+.goto-kind {
+  flex: none;
+  width: 52px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.goto-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.goto-label.hash {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.goto-label mark {
+  background: none;
+  color: var(--link);
+  font-weight: 600;
+}
+
+.goto-detail {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 45%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.goto-empty {
+  margin: 0;
+  padding: 8px;
+}
+
+.goto-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 12px;
+  border-top: 1px solid #43454a;
+  font-size: 12px;
+}

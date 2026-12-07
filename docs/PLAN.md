@@ -29,6 +29,17 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
 - A watcher on `HEAD`, `refs/` and `packed-refs` updates the view live as agents commit. One recursive watcher per shared git directory covers every worktree's `HEAD` (`worktrees/<name>/HEAD`); events are debounced (250 ms quiet, 1 s at most).
 - A repo can be hidden (phase 12): "Hide" in its menu in the rail. It leaves the list for "Hidden (N)" at the bottom, which unfolds to the hidden repos, each with "Unhide"; a click on one still opens it. A hidden repo is not fetched (in the background or by ⇣), its unread count is not read, it never notifies, the tray's count leaves it out, and its dirty marker is not kept up to date. Kept in the store (`repo_pref`, key `hidden`). Shown again, it is counted at once, and what moved on its origin meanwhile shows on the badge without a notification.
 
+### Go to anything (Ctrl+K)
+
+- Since phase 34 Ctrl+K anywhere opens a box near the top that finds as you type. The K key works on any keyboard layout, and Ctrl+K again selects the query.
+  - Repos (not the hidden ones) and projects: a pick opens them.
+  - The open repo's branches, remote branches and tags: a pick selects the tip in its Log.
+  - A commit by the start of its id, 4 characters at least, read with `commit_details` once typing rests (80 ms): a pick selects it in the Log. A start that more than one object shares asks for more of it.
+  - The files of the open repo's HEAD: a pick opens the file's History from HEAD. `repo_files` lists HEAD's tree with `git ls-tree -r -z --full-tree`, leaves submodules out, and keeps the last 8 trees' paths by tree id; at most 200,000 paths.
+  - With a project's Stats open, a branch, commit or file opens its repo first, as Stats' own links do.
+- **Matching.** The query's letters in order anywhere in the name, case ignored (Cyrillic too), spaces in the query ignored. A letter scores higher in a run, at the start of a name, a folder or a word (a camelCase hump too), and within a path's last part; of two equal matches the earlier and shorter wins. Recent picks (the last 20, kept in the window's local storage) come first, then the rest by score. At most 50 are shown, with how many matched in all.
+- ↑↓ and PageUp/PageDown move, Enter opens, and Esc or a click outside closes and gives the focus back to where it was. A repo's row shows its folder under its root when that is not its name; a branch's says where it is checked out.
+
 ### Unread
 
 - Opening a repo stores a snapshot of all `refs/remotes/origin/*` tips.
@@ -867,6 +878,31 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
     - A saved token can be forgotten from "Woodpecker token…" in the log's head (`woodpecker_token_saved` tells the dialog whether one is saved), and the dialog checks a token with `/api/user` before saving it.
     - The "Error: exit code N" line is refrail's: Woodpecker's log does not say it.
     - An `http://` Woodpecker address on a real host shows "no log here" in the popover, before anything is asked.
+- [x] Phase 34: go to anything with Ctrl+K (see Go to anything).
+  - **Core.** `src-tauri/src/files.rs`: `repo_files` reads HEAD's commit and tree with `rev-parse`, then the tree with `ls-tree -r -z --full-tree`, blobs only; the last 8 trees' paths are kept by repo and tree id. The command `repo_files(path)`.
+  - **UI.** `src/goto/match.ts`: `fuzzy` (one pass to throw out names without the letters, then a scoring table over the query and the name, whose arrays are kept between calls) and `rank` (recent picks, score, order; the top 50). `src/goto/GoTo.tsx`: the box, the file list, the typed commit and the recent picks. App builds the repo, project, branch and tag entries while the box is open, and listens for Ctrl+K in the capture phase.
+  - 200 tests in all, two new:
+    - `repo_files` on a sandbox repo: a repo with no commit; then a space and Cyrillic letters in paths, a submodule's gitlink, and an untracked file, asked twice and from a subfolder;
+    - the 200,000 cut, a symlink kept and a gitlink left out.
+  - The matcher's 16 cases, run from the console as `__refrailChecks.goto()`, return none. Among them: `mar` gives `app/marks.py` then `docs/grammar.md`, and `README.md` not at all; `оц` and `ОЦІН` give `docs/оцінки.md`; an empty query keeps the order; recent picks come first.
+  - Checked in a release build (screenshots in `output/phase34/`, not committed) on a new sandbox repo, `omicron`, with a bare origin. It has `app/marks.py`, `app/interpret.py`, `docs/grammar.md`, `docs/the retake rules.md`, `docs/оцінки.md`, `src/GoTo.tsx`, `src/goto/match.ts`, a submodule's gitlink, `feature/retakes` on the first commit and the tag `v0.1`:
+    - Ctrl+K: the box was drawn by the next frame (14 ms with the frame's wait), its input focused.
+    - `mar`: `app/marks.py` with "mar" marked, then `docs/grammar.md`; Enter opened "History: marks.py".
+    - `оц` and `ОЦІН`: `docs/оцінки.md`. `retake rules`: `docs/the retake rules.md`.
+    - `4008`: "4008b7b0 chore: vendor/lib as a submodule", Olga Kovalenko; Enter selected it in the Log. `4009`: "No commit's id starts with 4009, and nothing else matches."
+    - `fretak`: the branch, then `origin/feature/retakes`; Enter selected "feat: the first files". `v0`: the tag; Enter selected its commit.
+    - `theta`: Enter switched the rail and the Log to `theta`, and the next empty query had `theta` first.
+    - Focus in the Log's "Text or hash" box, Ctrl+K, Esc: the focus was back in that box. A click outside closed the box too, and a second Ctrl+K left one box.
+    - Ctrl with the K key on a Ukrainian layout (`л`) opened it, and Ctrl with the F key (`а`) focused a CI log's find box.
+    - `django`, 7,010 files: the list arrived 268 ms after Ctrl+K. The first letter typed after that took 353 ms to draw (5,270 matches, the matcher's first run); every keystroke after it 6–24 ms, one 64 ms. `models`: 486 matches; `dbmodels`: `django/contrib/gis/db/backends/base/models.py` first.
+    - Found and fixed in the check: a commit id that names nothing was called shared by several objects, since git's "unknown revision" message says "ambiguous argument" too (only "is ambiguous" means that now). The kind tags of branches stood out of line, because `branch` and `remote` are class names other styles use. Repo rows showed their long paths cut at both ends; they show the folder under the root now.
+  - **Differs from the plan:**
+    - A typed commit is looked up with `commit_details`, which git resolves from the start of an id, so the row has its subject. The pick then goes through the Log's jump, which uses `graph_find` as planned.
+    - Submodules are left out of the files, and hidden repos out of the repos.
+    - `ls-tree` lists HEAD's tree by id with `--full-tree`, so a checkout opened in a subfolder lists everything.
+    - The recent picks are the last 20, by kind and repo. A recent pick that does not match the query stays out.
+    - Ctrl+K and phase 33's Ctrl+F take the key's position (`KeyboardEvent.code`) as well as its letter: on a Ukrainian layout the K key is `л` and the F key is `а`.
+    - The UI bundle passed 500 kB with this phase (it was 493 kB), so Vite now warns about its size; nothing is split yet.
 
 ## From daily use after M2 (2026-12-01)
 
@@ -1280,7 +1316,7 @@ Written for whoever builds the next phase, agent or person, starting with no oth
 - **Stop and ask:** the real Woodpecker token is entered by the author, and the check uses the fake server only.
 - **Done when** both kinds of check show their logs and no token goes anywhere but its own host.
 
-### 34. Go to anything (Ctrl+K) (1.5–2 hours)
+### 34. Go to anything (Ctrl+K) (1.5–2 hours; done, see Progress)
 
 - **What.** Ctrl+K opens a box that finds as you type:
   - repos and projects (opens them);

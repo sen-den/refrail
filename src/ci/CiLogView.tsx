@@ -143,10 +143,11 @@ export default function CiLogView({ tab, onAddToken }: { tab: CiLogTab; onAddTok
     if (top < box.scrollTop || top + LINE > box.scrollTop + box.clientHeight) box.scrollTop = Math.max(0, top - box.clientHeight / 3);
   }, [rows]);
 
-  // Ctrl+F finds in the log while its tab is open.
+  // Ctrl+F finds in the log while its tab is open: the F key whatever the keyboard layout (on a
+  // Ukrainian one its letter is "а").
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+      if ((e.ctrlKey || e.metaKey) && (e.code === "KeyF" || e.key.toLowerCase() === "f")) {
         e.preventDefault();
         find.current?.focus();
         find.current?.select();

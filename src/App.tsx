@@ -20,6 +20,8 @@ import { CiLogContext, type CiLogActions } from "./github";
 import CatchUp from "./claude/CatchUp";
 import ClaudeDialog from "./claude/ClaudeDialog";
 import RootsDialog from "./RootsDialog";
+import GoTo from "./goto/GoTo";
+import type { GoItem } from "./goto/match";
 import { colorId, type BranchActions } from "./branches";
 import { fileName } from "./FileTree";
 import { savedDateOrder } from "./log/ViewMenu";
@@ -263,6 +265,35 @@ export default function App() {
   const [claudeDialog, setClaudeDialog] = useState(false);
   const [rootsDialog, setRootsDialog] = useState(false);
   const closeOp = useCallback(() => setOp(null), []);
+
+  // "Go to anything": Ctrl+K anywhere, the K key whatever the keyboard layout. Dismissed, it
+  // gives the focus back to where it was.
+  const [goTo, setGoTo] = useState(false);
+  const goBack = useRef<HTMLElement | null>(null);
+  const goToOpen = useRef(false);
+  goToOpen.current = goTo;
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+      if (e.code !== "KeyK" && e.key.toLowerCase() !== "k") return;
+      e.preventDefault();
+      if (goToOpen.current) {
+        document.querySelector<HTMLInputElement>(".goto-search input")?.select();
+        return;
+      }
+      goBack.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      setGoTo(true);
+    };
+    window.addEventListener("keydown", key, true);
+    return () => window.removeEventListener("keydown", key, true);
+  }, []);
+  const closeGoTo = useCallback((picked: boolean) => {
+    setGoTo(false);
+    const back = goBack.current;
+    goBack.current = null;
+    if (!picked && back?.isConnected) back.focus();
+    else if (picked && document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  }, []);
 
   const putStatus = useCallback(
     (s: RepoStatus) =>
@@ -700,6 +731,45 @@ export default function App() {
   };
   const treeColumn = treeFolded ? 22 : treeWidth;
 
+  // "Go to anything": repos, projects and the open repo's branches and tags (its files and
+  // commits are the box's own). Built while the box is open; picks call the latest actions.
+  const goActions = useRef({ open, selectProject, jumpIn, showHistoryIn });
+  goActions.current = { open, selectProject, jumpIn, showHistoryIn };
+  const goItems: GoItem[] = useMemo(() => {
+    if (!goTo) return [];
+    // A repo's folder under its root, when that says more than its name; the whole path elsewhere.
+    const roots = (discovery?.roots ?? []).map((root) => root.replace(/[\\/]+$/, ""));
+    const where = (r: Repo): string | undefined => {
+      if (r.error) return "cannot be read";
+      const root = roots.find((x) => r.path.length > x.length + 1 && r.path.slice(0, x.length).toLowerCase() === x.toLowerCase() && "\\/".includes(r.path[x.length]));
+      if (!root) return r.path.length > 60 ? `…${r.path.slice(-59)}` : r.path;
+      const under = r.path.slice(root.length + 1);
+      return under === r.name ? undefined : under;
+    };
+    const items: GoItem[] = [];
+    for (const r of repos ?? []) {
+      if (hidden.has(r.id)) continue;
+      items.push({ key: `repo:${r.id}`, kind: "repo", label: r.name, detail: where(r), run: () => goActions.current.open(r) });
+    }
+    for (const p of projects) {
+      const n = p.repos.length;
+      items.push({ key: `project:${p.name}`, kind: "project", label: p.name, detail: `${n} repo${n === 1 ? "" : "s"}`, run: () => goActions.current.selectProject(p.name) });
+    }
+    if (selected && !selected.error && refs) {
+      for (const r of refs.refs) {
+        if ((r.kind !== "local" && r.kind !== "remote" && r.kind !== "tag") || r.name.endsWith("/HEAD")) continue;
+        items.push({
+          key: `ref:${selected.id}:${r.full}`,
+          kind: r.kind === "local" ? "branch" : r.kind,
+          label: r.name,
+          detail: r.current ? "checked out" : r.worktree ? `checked out in ${r.worktree.split(/[\\/]/).pop()}` : undefined,
+          run: () => goActions.current.jumpIn(selected, r.oid, r.name),
+        });
+      }
+    }
+    return items;
+  }, [goTo, repos, hidden, projects, selected, refs, discovery]);
+
   return (
     <CiLogContext.Provider value={ciActions}>
     <div
@@ -941,6 +1011,15 @@ export default function App() {
       )}
       {ghDialog && <GithubDialog status={ghStatus} onStatus={setGhStatus} onClose={() => setGhDialog(false)} />}
       {tokenFor && <WoodpeckerDialog server={tokenFor.server} onSaved={() => tokenFor.then?.()} onClose={() => setTokenFor(null)} />}
+      {goTo && (
+        <GoTo
+          items={goItems}
+          repo={selected && !selected.error ? selected : null}
+          onFile={(path, head) => selected && goActions.current.showHistoryIn(selected, path, head)}
+          onCommit={(oid, name) => selected && goActions.current.jumpIn(selected, oid, name)}
+          onClose={closeGoTo}
+        />
+      )}
       {claudeDialog && <ClaudeDialog status={claudeStatus} onStatus={setClaudeStatus} onClose={() => setClaudeDialog(false)} />}
       {rootsDialog && <RootsDialog onClose={() => setRootsDialog(false)} onSaved={scan} />}
 

@@ -6,6 +6,7 @@ pub mod commit;
 pub mod console;
 pub mod diff;
 pub mod discovery;
+pub mod files;
 pub mod git;
 pub mod github;
 pub mod graph;
@@ -585,6 +586,12 @@ async fn commit_files(path: String, oids: Vec<String>) -> Result<Vec<FileChange>
 #[tauri::command]
 async fn commit_branches(path: String, oid: String) -> Result<Vec<String>, String> {
     blocking(move || refs::containing(Path::new(&path), &oid).map_err(|e| e.to_string())).await
+}
+
+/// The files of a repo's HEAD, for "Go to anything" (Ctrl+K).
+#[tauri::command]
+async fn repo_files(path: String) -> Result<files::RepoFiles, String> {
+    blocking(move || files::repo_files(Path::new(&path)).map_err(|e| e.to_string())).await
 }
 
 /// Files a diff tab lists: the selection's changes, or a branch's since it left its base.
@@ -1405,6 +1412,7 @@ pub fn run() {
             merge_checks,
             graph_rows,
             graph_find,
+            repo_files,
             graph_gap,
             graph_authors,
             repo_refs,
