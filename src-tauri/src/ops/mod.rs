@@ -53,6 +53,13 @@ pub enum Request {
         at: String,
         push: bool,
     },
+    /// Copy commits (one first-parent run, in any order) onto the local branch `onto` without a
+    /// checkout, optionally pushing it.
+    CherryPick {
+        commits: Vec<String>,
+        onto: String,
+        push: bool,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -475,7 +482,7 @@ fn execute(repo: &Path, action: &Action) -> Result<String, String> {
                     .any(|s| stderr.to_lowercase().contains(s));
                     return Err(if identity {
                         format!(
-                            "git replay needs your name and email to write the rebased commits; no ref was changed. \
+                            "git replay needs your name and email to write the new commits; no ref was changed. \
                              Set them with git config --global user.name and git config --global user.email.\n{stderr}"
                         )
                     } else {

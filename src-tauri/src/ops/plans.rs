@@ -1,6 +1,7 @@
-//! The five operations' preflights: what each reads, when it is blocked, and the exact steps
+//! The operations' preflights: what each reads, when it is blocked, and the exact steps
 //! it runs. Only read-only git runs here; the writes are the steps.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -24,6 +25,11 @@ pub(super) fn draft(repo: &Path, request: &Request, ci: &dyn CiSource) -> Result
             at,
             push,
         } => create(repo, *tag, name, at, *push),
+        Request::CherryPick {
+            commits,
+            onto,
+            push,
+        } => cherry_pick(repo, commits, onto, *push),
     }
 }
 
@@ -241,14 +247,14 @@ struct Own {
     timed: bool,
 }
 
-/// The first few as a1b2c3d4 "wip", then "and 3 more".
-fn named(commits: &[&Own]) -> String {
+/// The first few (id, subject) as a1b2c3d4 "wip", then "and 3 more".
+fn named<'a>(commits: impl ExactSizeIterator<Item = (&'a str, &'a str)>) -> String {
+    let total = commits.len();
     let shown: Vec<String> = commits
-        .iter()
         .take(NAMED)
-        .map(|c| format!("{} \"{}\"", short(&c.oid), c.subject))
+        .map(|(oid, subject)| format!("{} \"{subject}\"", short(oid)))
         .collect();
-    let more = commits.len().saturating_sub(NAMED);
+    let more = total.saturating_sub(NAMED);
     if more > 0 {
         format!("{} and {more} more", shown.join(", "))
     } else {
@@ -309,12 +315,14 @@ fn rules_warnings(
     let total = own.len();
     let of = |n: usize| format!("{n} of {}", plural(total as u32, "commit", "commits"));
     let untyped: Vec<&Own> = own.iter().filter(|c| !conventional(&c.subject)).collect();
+    let pairs =
+        |commits: &[&Own]| named(commits.iter().map(|c| (c.oid.as_str(), c.subject.as_str())));
     if !untyped.is_empty() {
         d.warnings.push(format!(
             "{} {} not start with type(scope): {}.",
             of(untyped.len()),
             if untyped.len() == 1 { "does" } else { "do" },
-            named(&untyped)
+            pairs(&untyped)
         ));
     }
     let trunk_commits = own_commits(repo, "", dev, TIME_SAMPLE)?;
@@ -329,7 +337,7 @@ fn rules_warnings(
                 if untimed.len() == 1 { "has" } else { "have" },
                 (share * 100.0).round(),
                 plural(trunk_commits.len() as u32, "commit", "commits"),
-                named(&untimed)
+                pairs(&untimed)
             ));
         }
     }
@@ -356,6 +364,132 @@ fn handoff(place: &str, branch: &str, trunk: &str, why: &str) -> String {
         "In {place}, rebase the branch {branch} onto origin/{trunk}. refrail could not do it: {why}. \
          Run `git fetch origin` and `git rebase origin/{trunk}`, resolve any conflicts keeping each commit's intent, \
          run the tests, then push with `git push --force-with-lease`. Leave other branches alone."
+    )
+}
+
+// ---------------------------------------------------------------------------------------------
+// Cherry-pick
+
+/// Commits picked at once, at most.
+const PICK_MAX: usize = 100;
+
+/// A picked commit: its id, its parents and its subject.
+struct Picked {
+    oid: String,
+    parents: Vec<String>,
+    subject: String,
+}
+
+/// The commits as git reads them, in the order given.
+fn read_picked(repo: &Path, commits: &[&str]) -> Result<Vec<Picked>, GitError> {
+    let mut args = vec![
+        "log",
+        "--no-walk=unsorted",
+        "--format=%H%x00%P%x00%s",
+        "--end-of-options",
+    ];
+    args.extend(commits.iter().copied());
+    let text = git(args).cwd(repo).text()?;
+    Ok(text
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.splitn(3, '\0');
+            let oid = fields.next()?.trim();
+            if oid.is_empty() {
+                return None;
+            }
+            Some(Picked {
+                oid: oid.to_string(),
+                parents: fields
+                    .next()
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .map(String::from)
+                    .collect(),
+                subject: fields.next().unwrap_or_default().to_string(),
+            })
+        })
+        .collect())
+}
+
+/// The picked commits oldest first, when they are one run, each the parent of the next; None
+/// when there is a gap or a fork. Every commit has one parent here.
+fn run_order(picked: Vec<Picked>) -> Option<Vec<Picked>> {
+    let index: HashMap<&str, usize> = picked
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.oid.as_str(), i))
+        .collect();
+    let mut child: HashMap<usize, usize> = HashMap::new();
+    let mut oldest = Vec::new();
+    for (i, p) in picked.iter().enumerate() {
+        match index.get(p.parents[0].as_str()) {
+            // Two picked commits on one parent: a fork, not a run.
+            Some(&parent) => {
+                if child.insert(parent, i).is_some() {
+                    return None;
+                }
+            }
+            None => oldest.push(i),
+        }
+    }
+    if oldest.len() != 1 {
+        return None;
+    }
+    let mut at = oldest[0];
+    let mut order = vec![at];
+    while let Some(&next) = child.get(&at) {
+        order.push(next);
+        at = next;
+    }
+    if order.len() != picked.len() {
+        return None;
+    }
+    let mut slots: Vec<Option<Picked>> = picked.into_iter().map(Some).collect();
+    Some(order.into_iter().filter_map(|i| slots[i].take()).collect())
+}
+
+/// Commits of `base..to` whose change `onto` already has under another id (`git cherry`, by
+/// patch id).
+fn same_change(repo: &Path, onto: &str, base: &str, to: &str) -> Result<Vec<String>, GitError> {
+    let text = git(["cherry", onto, to, base]).cwd(repo).text()?;
+    Ok(text
+        .lines()
+        .filter_map(|l| l.strip_prefix("- "))
+        .map(|oid| oid.trim().to_string())
+        .collect())
+}
+
+/// A prompt for a Claude session to cherry-pick onto a branch checked out in `place`.
+fn pick_handoff(place: &str, onto: &str, run: &[Picked], push: bool) -> String {
+    let (what, command) = match run {
+        [one] => (
+            format!("the commit {}", short(&one.oid)),
+            format!("git cherry-pick {}", one.oid),
+        ),
+        _ => (
+            format!(
+                "the {} commits from {} to {}",
+                run.len(),
+                short(&run[0].oid),
+                short(&run[run.len() - 1].oid)
+            ),
+            format!(
+                "git cherry-pick {}..{}",
+                run[0].parents[0],
+                run[run.len() - 1].oid
+            ),
+        ),
+    };
+    let push = if push {
+        format!(", then push it with `git push origin {onto}`")
+    } else {
+        String::new()
+    };
+    format!(
+        "In {place}, cherry-pick {what} onto the branch {onto}, which is checked out there. refrail could not do it: \
+         it never moves a checked-out branch. Run `{command}`, resolve any conflicts keeping each commit's intent, \
+         and run the tests{push}. Leave other branches alone."
     )
 }
 
@@ -650,6 +784,226 @@ fn rebase(repo: &Path, branch: &str) -> Result<Draft, GitError> {
                 short(&remote)
             ),
             &["push", &lease, "origin", &refspec],
+            true,
+        ));
+    }
+    Ok(d)
+}
+
+fn cherry_pick(repo: &Path, commits: &[String], onto: &str, push: bool) -> Result<Draft, GitError> {
+    let verb = if push {
+        "Cherry-pick and push"
+    } else {
+        "Cherry-pick"
+    };
+    let mut d = Draft::new("Cherry-pick", verb);
+    let Some(print_flag) = replay_support() else {
+        return Ok(d.block(
+            "Cherry-picking without a checkout uses git replay, which needs git 2.44 or newer.",
+        ));
+    };
+    let mut unique: Vec<&str> = Vec::new();
+    for c in commits {
+        if !unique.contains(&c.as_str()) {
+            unique.push(c);
+        }
+    }
+    if unique.is_empty() {
+        return Ok(d.block("Pick a commit first."));
+    }
+    if unique.len() > PICK_MAX {
+        return Ok(d.block(format!("At most {PICK_MAX} commits are picked at once.")));
+    }
+    if let Some(bad) = unique.iter().find(|c| c.is_empty() || c.starts_with('-')) {
+        return Ok(d.block(format!("{bad:?} is not a commit.")));
+    }
+    let picked = match read_picked(repo, &unique) {
+        Ok(picked) => picked,
+        Err(e) => return Ok(d.block(format!("The picked commits cannot be read: {e}"))),
+    };
+    if let Some(m) = picked.iter().find(|p| p.parents.len() > 1) {
+        return Ok(d.block(format!(
+            "{} \"{}\" is a merge commit, which git replay does not replay.",
+            short(&m.oid),
+            m.subject
+        )));
+    }
+    if let Some(r) = picked.iter().find(|p| p.parents.is_empty()) {
+        return Ok(d.block(format!(
+            "{} \"{}\" is the first commit of the history: it has no parent to copy it from.",
+            short(&r.oid),
+            r.subject
+        )));
+    }
+    let Some(run) = run_order(picked) else {
+        return Ok(d.block(
+            "The picked commits are not one run, each the parent of the next: pick one run at a time.",
+        ));
+    };
+    let n = run.len();
+    let (oldest, newest) = (&run[0], &run[n - 1]);
+    let base = oldest.parents[0].clone();
+    let what = if n == 1 {
+        format!("{} \"{}\"", short(&oldest.oid), oldest.subject)
+    } else {
+        format!("{n} commits")
+    };
+    d.title = format!("Cherry-pick {what}");
+    if onto.is_empty() {
+        return Ok(d.block("Choose a local branch to copy onto."));
+    }
+    d.title = format!("Cherry-pick {what} onto {onto}");
+    if TRUNKS.contains(&onto) {
+        return Ok(d.block(format!(
+            "{onto} is a trunk branch: refrail moves a trunk only by finalizing a branch into origin's."
+        )));
+    }
+    let onto_ref = format!("refs/heads/{onto}");
+    let Some(tip) = rev(repo, &onto_ref)? else {
+        return Ok(d.block(format!("There is no local branch {onto}.")));
+    };
+    if let Some(path) = checked_out(repo)?.get(&onto_ref) {
+        return Ok(d.block_handoff(
+            format!("{onto} is checked out in {path}"),
+            pick_handoff(path, onto, &run, push),
+            path.clone(),
+        ));
+    }
+    // The commits the branch has already are the run's oldest ones.
+    let mut there = 0;
+    for p in &run {
+        if !is_ancestor(repo, &p.oid, &tip)? {
+            break;
+        }
+        there += 1;
+    }
+    let pairs =
+        |commits: &[&Picked]| named(commits.iter().map(|p| (p.oid.as_str(), p.subject.as_str())));
+    if there == n {
+        return Ok(d.block(format!(
+            "{onto} already has {}.",
+            if n == 1 {
+                "this commit"
+            } else {
+                "these commits"
+            }
+        )));
+    }
+    if there > 0 {
+        let had: Vec<&Picked> = run[..there].iter().collect();
+        return Ok(d.block(format!(
+            "{onto} already has {}: pick the commits after {}.",
+            pairs(&had),
+            short(&run[there - 1].oid)
+        )));
+    }
+    let same = same_change(repo, &tip, &base, &newest.oid)?;
+    let dropped: Vec<&Picked> = run.iter().filter(|p| same.contains(&p.oid)).collect();
+    if dropped.len() == n {
+        return Ok(d.block(format!(
+            "{onto} already has the change of {} under another id: there is nothing to copy.",
+            if n == 1 {
+                "this commit"
+            } else {
+                "each of these commits"
+            }
+        )));
+    }
+    if n == 1 {
+        d.facts.push(format!(
+            "{what} is copied onto {onto} (now {}).",
+            short(&tip)
+        ));
+    } else {
+        let all: Vec<&Picked> = run.iter().collect();
+        d.facts.push(format!(
+            "{n} commits are copied onto {onto} (now {}), oldest first: {}.",
+            short(&tip),
+            pairs(&all)
+        ));
+    }
+    if !dropped.is_empty() {
+        let k = dropped.len();
+        d.warnings.push(format!(
+            "{k} of {n} commits {} already on {onto} under another id with the same change: {}. git replay leaves {} out.",
+            if k == 1 { "is" } else { "are" },
+            pairs(&dropped),
+            if k == 1 { "it" } else { "them" }
+        ));
+    }
+    match merge::pick(repo, &tip, &base, &newest.oid) {
+        Ok(found) if found.clean => d.facts.push(if n == 1 {
+            format!("It applies cleanly to {onto}.")
+        } else {
+            format!(
+                "Together they apply cleanly to {onto}; one of them can still conflict on its own, and the replay then stops with no ref moved."
+            )
+        }),
+        Ok(found) => d.warnings.push(format!(
+            "{} with {onto} in {}: {}. The replay stops at the conflict, and no ref moves.",
+            if n == 1 { "It conflicts" } else { "Together they conflict" },
+            plural(found.conflicts.len() as u32, "file", "files"),
+            merge::listed(&found.conflicts)
+        )),
+        Err(e) => d.facts.push(format!(
+            "Whether it applies cleanly to {onto} is unknown: {e}"
+        )),
+    }
+    d.facts.push(format!(
+        "No working tree is touched: git replay writes the new commits and only {onto} moves."
+    ));
+    if push {
+        if !has_origin(repo)? {
+            return Ok(d.block("This repo has no origin to push to: leave Push unticked."));
+        }
+        let remote = rev(repo, &format!("refs/remotes/origin/{onto}"))?;
+        match remote {
+            Some(remote) if !is_ancestor(repo, &remote, &tip)? => {
+                return Ok(d.block(format!(
+                    "origin/{onto} has commits your local {onto} does not: bring them in first, or leave Push unticked."
+                )));
+            }
+            Some(remote) if remote != tip => d.facts.push(format!(
+                "Local {onto} has {} not on origin yet; they are pushed too.",
+                plural(count(repo, &remote, &tip)?, "commit", "commits")
+            )),
+            Some(_) => {}
+            None => d
+                .facts
+                .push(format!("origin has no {onto}; the push creates it.")),
+        }
+    }
+    let mut args = Vec::new();
+    if print_flag {
+        args.push("--ref-action=print".to_string());
+    }
+    args.extend([
+        "--advance".to_string(),
+        onto_ref.clone(),
+        format!("{base}..{}", newest.oid),
+    ]);
+    d.steps = vec![
+        Step::check(
+            format!("{onto} is not checked out in any worktree"),
+            Check::NotCheckedOut(vec![onto_ref.clone()]),
+        ),
+        Step::check(
+            format!("{onto} has not moved since this plan"),
+            Check::RefsAre(vec![(onto_ref.clone(), Some(tip.clone()))]),
+        ),
+        Step::replay(
+            format!(
+                "Copy the commits onto {onto}; update-ref moves {onto} only if it is still {}",
+                short(&tip)
+            ),
+            args,
+        ),
+    ];
+    if push {
+        let refspec = format!("{onto_ref}:{onto_ref}");
+        d.steps.push(Step::git(
+            format!("Push {onto}; origin takes it only as a fast-forward"),
+            &["push", "origin", &refspec],
             true,
         ));
     }
@@ -1470,6 +1824,232 @@ mod tests {
         assert!(blocked.handoff);
         assert!(blocked.message.unwrap().contains("git rebase origin/dev"));
         assert!(plan.steps.is_empty());
+    }
+
+    /// The patch id of a commit's change, to tell a copy of it.
+    fn patch_id(repo: &Path, oid: &str) -> String {
+        let shown = git_ok(repo, &["show", oid]);
+        let out = git(["patch-id", "--stable"])
+            .cwd(repo)
+            .input(shown)
+            .text()
+            .unwrap();
+        out.split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    fn pick(s: &Setup, commits: &[&String], onto: &str, push: bool) -> Plan {
+        s.plan(Request::CherryPick {
+            commits: commits.iter().map(|c| c.to_string()).collect(),
+            onto: onto.into(),
+            push,
+        })
+    }
+
+    /// Four fixes on dev, pushed by the team after mine branched off.
+    fn four_fixes(s: &Setup) -> Vec<String> {
+        let fixes = ["f1.txt", "f2.txt", "f3.txt", "f4.txt"]
+            .into_iter()
+            .map(|f| s.team_push("dev", "dev", &[f]))
+            .collect();
+        s.fetch();
+        fixes
+    }
+
+    #[test]
+    fn cherry_pick_copies_a_commit_or_a_run_onto_a_branch_without_a_checkout() {
+        if replay_support().is_none() {
+            eprintln!("git replay is not available; skipping");
+            return;
+        }
+        let s = Setup::new();
+        git_ok(&s.mine, &["checkout", "-q", "-b", "feature", "origin/dev"]);
+        s.sb.commit(&s.mine, "mine.txt", "feat: mine");
+        git_ok(&s.mine, &["push", "-q", "-u", "origin", "feature"]);
+        git_ok(&s.mine, &["checkout", "-q", "main"]);
+        let fixes = four_fixes(&s);
+        let others = || {
+            git_ok(
+                &s.mine,
+                &["for-each-ref", "--format=%(refname) %(objectname)"],
+            )
+            .lines()
+            .filter(|l| !l.contains("/feature "))
+            .collect::<Vec<_>>()
+            .join("\n")
+        };
+        let index = || std::fs::read(s.mine.join(".git").join("index")).unwrap();
+        let (refs, head, staged) = (others(), s.at(&s.mine, "HEAD"), index());
+        let old = s.at(&s.mine, "refs/heads/feature").unwrap();
+
+        // One commit.
+        let plan = pick(&s, &[&fixes[0]], "feature", false);
+        assert!(plan.blocked.is_none(), "{:?}", plan.blocked);
+        assert_eq!(
+            plan.title,
+            format!(
+                "Cherry-pick {} \"feat: f1.txt\" onto feature",
+                &fixes[0][..8]
+            )
+        );
+        assert_eq!(plan.verb, "Cherry-pick");
+        assert!(
+            plan.facts
+                .iter()
+                .any(|f| f == "It applies cleanly to feature."),
+            "{:?}",
+            plan.facts
+        );
+        assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+        let parent = s.at(&s.mine, &format!("{}^", fixes[0])).unwrap();
+        assert!(
+            plan.steps.iter().any(|st| st.command.contains(&format!(
+                "--advance refs/heads/feature {parent}..{}",
+                fixes[0]
+            ))),
+            "{:?}",
+            plan.steps.iter().map(|st| &st.command).collect::<Vec<_>>()
+        );
+        let result = s.run(&plan);
+        assert!(result.ok, "{}", result.message);
+        let one = s.at(&s.mine, "refs/heads/feature").unwrap();
+        assert_eq!(count(&s.mine, &old, &one).unwrap(), 1);
+        assert!(is_ancestor(&s.mine, &old, &one).unwrap());
+        assert_ne!(one, fixes[0]);
+        assert_eq!(patch_id(&s.mine, &one), patch_id(&s.mine, &fixes[0]));
+        assert_eq!(s.at(&s.origin, "refs/heads/feature"), Some(old.clone()));
+
+        // A run of three, picked newest first as the log lists them, and pushed.
+        let plan = pick(&s, &[&fixes[3], &fixes[1], &fixes[2]], "feature", true);
+        assert!(plan.blocked.is_none(), "{:?}", plan.blocked);
+        assert_eq!(plan.title, "Cherry-pick 3 commits onto feature");
+        assert_eq!(plan.verb, "Cherry-pick and push");
+        let facts = plan.facts.join("\n");
+        let (f2, f4) = (
+            facts.find("\"feat: f2.txt\"").unwrap(),
+            facts.find("\"feat: f4.txt\"").unwrap(),
+        );
+        assert!(f2 < f4, "oldest first: {facts}");
+        assert!(
+            facts.contains("Together they apply cleanly to feature"),
+            "{facts}"
+        );
+        assert!(
+            facts.contains("Local feature has 1 commit not on origin yet"),
+            "{facts}"
+        );
+        let result = s.run(&plan);
+        assert!(result.ok, "{}", result.message);
+        let three = s.at(&s.mine, "refs/heads/feature").unwrap();
+        assert_eq!(
+            git_ok(&s.mine, &["log", "--format=%s", "-5", "feature"]),
+            "feat: f4.txt\nfeat: f3.txt\nfeat: f2.txt\nfeat: f1.txt\nfeat: mine\n"
+        );
+        for (copy, fix) in [("feature", 3), ("feature~1", 2), ("feature~2", 1)] {
+            assert_eq!(patch_id(&s.mine, copy), patch_id(&s.mine, &fixes[fix]));
+        }
+        assert_eq!(s.at(&s.origin, "refs/heads/feature"), Some(three));
+        // Nothing else moved, and the checkout is untouched.
+        assert_eq!(others(), refs);
+        assert_eq!(s.at(&s.mine, "HEAD"), head);
+        assert!(index() == staged, "the index is the same file");
+    }
+
+    #[test]
+    fn cherry_pick_refuses_what_it_cannot_copy_and_a_conflict_moves_nothing() {
+        if replay_support().is_none() {
+            return;
+        }
+        let s = Setup::new();
+        // twin already has f3's change; clash adds its own f2.txt; topic is checked out.
+        for (branch, file, message) in [
+            ("twin", "f3.txt", "feat: f3.txt"),
+            ("clash", "f2.txt", "feat: another f2"),
+            ("topic", "t.txt", "feat: topic"),
+        ] {
+            git_ok(&s.mine, &["checkout", "-q", "-b", branch, "origin/dev"]);
+            s.sb.commit(&s.mine, file, message);
+        }
+        let fixes = four_fixes(&s);
+        git_ok(&s.mine, &["branch", "-q", "later", "origin/dev"]);
+        let reason = |plan: Plan| plan.blocked.map(|b| b.reason).unwrap_or_default();
+
+        assert!(
+            reason(pick(&s, &[&fixes[0], &fixes[2]], "twin", false))
+                .contains("pick one run at a time")
+        );
+        assert!(reason(pick(&s, &[&fixes[0]], "dev", false)).contains("is a trunk branch"));
+        assert!(reason(pick(&s, &[&fixes[0]], "", false)).contains("Choose a local branch"));
+        assert!(reason(pick(&s, &[&fixes[0]], "nope", false)).contains("no local branch nope"));
+        assert!(
+            reason(pick(&s, &[&fixes[0], &fixes[1]], "later", false))
+                .contains("already has these commits")
+        );
+        let unknown = "0".repeat(40);
+        assert!(reason(pick(&s, &[&unknown], "twin", false)).contains("cannot be read"));
+        let tree = format!("{}^{{tree}}", fixes[3]);
+        let merge = git_ok(
+            &s.mine,
+            &[
+                "commit-tree",
+                &tree,
+                "-p",
+                &fixes[2],
+                "-p",
+                &fixes[3],
+                "-m",
+                "merge",
+            ],
+        );
+        let merge = merge.trim().to_string();
+        assert!(reason(pick(&s, &[&merge], "twin", false)).contains("is a merge commit"));
+        assert!(reason(pick(&s, &[&fixes[2]], "twin", false)).contains("nothing to copy"));
+
+        // Checked out: blocked, with a hand-off.
+        let plan = pick(&s, &[&fixes[0]], "topic", false);
+        let blocked = plan.blocked.unwrap();
+        assert!(blocked.reason.contains("checked out"), "{}", blocked.reason);
+        assert!(blocked.handoff);
+        assert!(
+            blocked
+                .message
+                .unwrap()
+                .contains(&format!("git cherry-pick {}", fixes[0]))
+        );
+        assert!(plan.steps.is_empty());
+
+        // The same change already there: warned, left out, the rest copied.
+        let twin = s.at(&s.mine, "refs/heads/twin").unwrap();
+        let plan = pick(&s, &[&fixes[2], &fixes[3]], "twin", false);
+        assert!(plan.blocked.is_none(), "{:?}", plan.blocked);
+        assert_eq!(plan.warnings.len(), 1, "{:?}", plan.warnings);
+        assert!(plan.warnings[0].starts_with("1 of 2 commits is already on twin"));
+        let result = s.run(&plan);
+        assert!(result.ok, "{}", result.message);
+        let after = s.at(&s.mine, "refs/heads/twin").unwrap();
+        assert_eq!(count(&s.mine, &twin, &after).unwrap(), 1);
+        assert_eq!(patch_id(&s.mine, &after), patch_id(&s.mine, &fixes[3]));
+
+        // A conflict: warned, and the run stops with no ref moved.
+        let clash = s.at(&s.mine, "refs/heads/clash");
+        let plan = pick(&s, &[&fixes[1]], "clash", false);
+        assert!(plan.blocked.is_none(), "{:?}", plan.blocked);
+        assert_eq!(
+            plan.warnings,
+            [
+                "It conflicts with clash in 1 file: f2.txt. The replay stops at the conflict, and no ref moves."
+            ]
+        );
+        let result = s.run(&plan);
+        assert!(!result.ok);
+        assert!(
+            result.message.contains("no ref was changed"),
+            "{}",
+            result.message
+        );
+        assert_eq!(s.at(&s.mine, "refs/heads/clash"), clash);
     }
 
     #[test]

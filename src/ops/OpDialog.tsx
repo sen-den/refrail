@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { ClaudeStatus, OpLink, OpPlan, OpRequest, OpResult, OpStepEvent, Repo } from "../types";
+import type { ClaudeStatus, Identity, OpLink, OpPlan, OpRequest, OpResult, OpStepEvent, Refs, Repo } from "../types";
+import { loadFavorites, pickTargets } from "../branches";
 import Review from "../claude/Review";
 import { ciMark, open } from "../github";
 
@@ -17,6 +18,9 @@ type Props = {
   onRequest: (request: OpRequest) => void;
   /** Claude Code, when installed: the finalize review and the hand-off. */
   claude: ClaudeStatus | null;
+  /** The repo's branches and who you are: the branches a cherry-pick can go onto, in the tree's order. */
+  refs: Refs | null;
+  me: Identity | null;
 };
 
 type StepState = { state: OpStepEvent["state"]; output: string; ms: number | null };
@@ -37,6 +41,43 @@ function CreateForm({ request, onChange }: { request: Extract<OpRequest, { kind:
           placeholder={request.tag ? "v1.4.0" : "feature/short-name"}
           onChange={(e) => onChange({ ...request, name: e.target.value })}
         />
+      </label>
+      <label className="op-check">
+        <input type="checkbox" checked={request.push} onChange={(e) => onChange({ ...request, push: e.target.checked })} />
+        Push it to origin
+      </label>
+    </div>
+  );
+}
+
+type PickFormProps = {
+  repo: Repo;
+  request: Extract<OpRequest, { kind: "cherryPick" }>;
+  refs: Refs | null;
+  me: Identity | null;
+  onChange: (r: OpRequest) => void;
+};
+
+/** Where a cherry-pick goes: a local branch other than the trunks; one checked out is shown, not offered. */
+function PickForm({ repo, request, refs, me, onChange }: PickFormProps) {
+  const targets = useMemo(() => pickTargets(refs?.refs ?? [], loadFavorites(repo.id), me), [refs, me, repo.id]);
+  // Asked for before the repo's branches were read: take the first one offered once they are.
+  const first = targets.find((t) => !t.disabled)?.name;
+  useEffect(() => {
+    if (request.onto === "" && first) onChange({ ...request, onto: first });
+  }, [request.onto, first]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <div className="op-form">
+      <label>
+        Onto the branch
+        <select className="op-select" value={request.onto} onChange={(e) => onChange({ ...request, onto: e.target.value })}>
+          {(request.onto === "" || !targets.some((t) => t.name === request.onto)) && <option value={request.onto}>{request.onto || "Choose a branch"}</option>}
+          {targets.map((t) => (
+            <option key={t.name} value={t.name} disabled={!!t.disabled}>
+              {t.disabled ? `${t.name} (${t.disabled})` : t.name}
+            </option>
+          ))}
+        </select>
       </label>
       <label className="op-check">
         <input type="checkbox" checked={request.push} onChange={(e) => onChange({ ...request, push: e.target.checked })} />
@@ -70,7 +111,7 @@ function Links({ links }: { links: OpLink[] }) {
   );
 }
 
-export default function OpDialog({ repo, request, onClose, onRequest, claude }: Props) {
+export default function OpDialog({ repo, request, onClose, onRequest, claude, refs, me }: Props) {
   const [handedOff, setHandedOff] = useState<string | null>(null);
   const handOff = (dir: string, prompt: string) =>
     invoke("claude_hand_off", { dir, prompt })
@@ -182,6 +223,7 @@ export default function OpDialog({ repo, request, onClose, onRequest, claude }: 
         <header className="op-title">{plan?.title ?? "Planning…"}</header>
         <div className="op-body">
           {request.kind === "create" && !ran && <CreateForm request={request} onChange={onRequest} />}
+          {request.kind === "cherryPick" && !ran && <PickForm repo={repo} request={request} refs={refs} me={me} onChange={onRequest} />}
           {error && <p className="op-error">{error}</p>}
           {plan && (
             <>

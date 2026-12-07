@@ -5,7 +5,7 @@ import Toolbar from "./Toolbar";
 import RefLabels from "./RefLabels";
 import { loadView, rowColumns, saveView, type ViewOptions } from "./ViewMenu";
 import { ROW_H, arrowAt, colorAt, graphWidth, laneX, paintGraph } from "./paint";
-import { BranchMenu, type BranchActions } from "../branches";
+import { BranchMenu, loadFavorites, pickTargets, type BranchActions } from "../branches";
 import { logDate } from "../format";
 import { CiMark } from "../github";
 import {
@@ -477,8 +477,11 @@ export default function LogView({
   );
 
   // A row's context menu: operations on its commit.
-  /** The row menu; `pair` holds two selected commits, older first, to compare. */
-  const [menu, setMenu] = useState<{ x: number; y: number; oid: string; pair: [string, string] | null } | null>(null);
+  /**
+   * The row menu; `pair` holds two selected commits, older first, to compare, and `picks` the
+   * commits a cherry-pick takes (null while a selected row is not loaded).
+   */
+  const [menu, setMenu] = useState<{ x: number; y: number; oid: string; pair: [string, string] | null; picks: string[] | null } | null>(null);
   useEffect(() => {
     if (!menu) return;
     const close = () => setMenu(null);
@@ -502,7 +505,9 @@ export default function LogView({
       // Two commits picked: the lower row is the older one, the left side.
       const two = rows.has(i) && rows.size === 2 ? [...rows].sort((a, b) => b - a).map((r) => rowAt(r)?.oid) : [];
       const pair: [string, string] | null = two.length === 2 && two[0] && two[1] ? [two[0], two[1]] : null;
-      setMenu({ x: e.clientX, y: e.clientY, oid: row.oid, pair });
+      const picked = rows.has(i) ? [...rows].sort((a, b) => a - b).map((r) => rowAt(r)?.oid) : [row.oid];
+      const picks = picked.every((o): o is string => !!o) ? picked : null;
+      setMenu({ x: e.clientX, y: e.clientY, oid: row.oid, pair, picks });
     },
     [rowAt],
   );
@@ -735,6 +740,23 @@ export default function LogView({
               }}
             >
               New tag at {menu.oid.slice(0, 8)}…
+            </button>
+            <button
+              className="menu-item"
+              disabled={!menu.picks}
+              title={
+                menu.picks
+                  ? "Copy the commits, oldest first, onto a local branch with git replay, without a checkout"
+                  : "Part of the selection is not loaded: scroll through it first"
+              }
+              onClick={() => {
+                if (!menu.picks) return;
+                const onto = pickTargets(refs?.refs ?? [], loadFavorites(repo.id), me).find((t) => !t.disabled)?.name ?? "";
+                onOperation({ kind: "cherryPick", commits: menu.picks, onto, push: false });
+                setMenu(null);
+              }}
+            >
+              {menu.picks && menu.picks.length > 1 ? `Cherry-pick these ${menu.picks.length} onto…` : "Cherry-pick onto…"}
             </button>
             <div className="menu-separator" />
             <button

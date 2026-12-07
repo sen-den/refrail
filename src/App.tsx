@@ -869,7 +869,7 @@ export default function App() {
       )}
 
       {op && selected && !selected.error && (
-        <OpDialog repo={selected} request={op} onClose={closeOp} onRequest={setOp} claude={claudeStatus} />
+        <OpDialog repo={selected} request={op} onClose={closeOp} onRequest={setOp} claude={claudeStatus} refs={refs} me={me} />
       )}
 
       {comparing && selected && refs && (

@@ -362,7 +362,8 @@ export type OpRequest =
   | { kind: "sync" }
   | { kind: "delete"; refs: string[] }
   | { kind: "cleanup"; selected: string[] | null }
-  | { kind: "create"; tag: boolean; name: string; at: string; push: boolean };
+  | { kind: "create"; tag: boolean; name: string; at: string; push: boolean }
+  | { kind: "cherryPick"; commits: string[]; onto: string; push: boolean };
 
 export type OpStep = { label: string; command: string; check: boolean };
 

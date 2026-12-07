@@ -1,5 +1,6 @@
-//! Whether a branch merges into the trunk without conflicts: `git merge-tree --write-tree`, run
-//! with its new objects sent to a throwaway folder, so the repo is only read.
+//! Whether a branch merges into the trunk without conflicts, and whether commits picked onto a
+//! branch apply to it: `git merge-tree --write-tree`, run with its new objects sent to a
+//! throwaway folder, so the repo is only read.
 
 use std::collections::HashMap;
 use std::fs;
@@ -20,9 +21,9 @@ pub struct MergeCheck {
     pub conflicts: Vec<String>,
 }
 
-/// (repo, trunk tip, branch tip) -> the answer: neither tip can change under its id, so only
-/// full commit ids are kept, never names.
-type Checked = HashMap<(PathBuf, String, String), MergeCheck>;
+/// (repo, merge base when given, trunk tip, branch tip) -> the answer: no commit can change under
+/// its id, so only full commit ids are kept, never names.
+type Checked = HashMap<(PathBuf, Option<String>, String, String), MergeCheck>;
 
 static CHECKED: LazyLock<Mutex<Checked>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -74,7 +75,22 @@ fn is_oid(rev: &str) -> bool {
 /// Whether `branch` merges into `trunk` (commit ids, or names git resolves) without conflicts.
 /// Asked again for the same two commit ids, the kept answer comes back without running git.
 pub fn check(repo: &Path, trunk: &str, branch: &str) -> Result<MergeCheck, GitError> {
-    for rev in [trunk, branch] {
+    merge_tree(repo, None, trunk, branch)
+}
+
+/// Whether the change from `base` to `to` applies to `onto` without conflicts: a cherry-pick of
+/// one commit (`base` its parent) or of a run of them taken as one change.
+pub fn pick(repo: &Path, onto: &str, base: &str, to: &str) -> Result<MergeCheck, GitError> {
+    merge_tree(repo, Some(base), onto, to)
+}
+
+fn merge_tree(
+    repo: &Path,
+    base: Option<&str>,
+    trunk: &str,
+    branch: &str,
+) -> Result<MergeCheck, GitError> {
+    for rev in base.into_iter().chain([trunk, branch]) {
         if rev.is_empty() || rev.starts_with('-') {
             return Err(GitError::Output {
                 command: "refrail".into(),
@@ -82,33 +98,41 @@ pub fn check(repo: &Path, trunk: &str, branch: &str) -> Result<MergeCheck, GitEr
             });
         }
     }
-    let key = (repo.to_path_buf(), trunk.to_string(), branch.to_string());
-    let kept = |k: &(PathBuf, String, String)| {
+    let key = (
+        repo.to_path_buf(),
+        base.map(String::from),
+        trunk.to_string(),
+        branch.to_string(),
+    );
+    let kept = |k: &(PathBuf, Option<String>, String, String)| {
         CHECKED
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(k)
             .cloned()
     };
-    let cacheable = is_oid(trunk) && is_oid(branch);
+    let cacheable = base.is_none_or(is_oid) && is_oid(trunk) && is_oid(branch);
     if cacheable && let Some(found) = kept(&key) {
         return Ok(found);
     }
     let scratch = Scratch::new()?;
-    let command = git([
-        "-c",
-        "core.quotePath=false",
-        "merge-tree",
-        "--write-tree",
-        "--name-only",
-        "--no-messages",
-        "-z",
-        trunk,
-        branch,
-    ])
-    .cwd(repo)
-    .env("GIT_OBJECT_DIRECTORY", &scratch.0)
-    .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", objects(repo)?);
+    let mut args = vec![
+        "-c".to_string(),
+        "core.quotePath=false".into(),
+        "merge-tree".into(),
+        "--write-tree".into(),
+        "--name-only".into(),
+        "--no-messages".into(),
+        "-z".into(),
+    ];
+    if let Some(base) = base {
+        args.push(format!("--merge-base={base}"));
+    }
+    args.extend([trunk.to_string(), branch.to_string()]);
+    let command = git(args)
+        .cwd(repo)
+        .env("GIT_OBJECT_DIRECTORY", &scratch.0)
+        .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", objects(repo)?);
     let describe = command.describe();
     let out = command.output()?;
     drop(scratch);
@@ -159,17 +183,22 @@ pub fn describe(trunk_name: &str, found: &MergeCheck) -> String {
         return format!("Merges cleanly with origin/{trunk_name}.");
     }
     let n = found.conflicts.len();
-    let shown: Vec<&str> = found.conflicts.iter().take(5).map(String::as_str).collect();
-    let more = if n > shown.len() {
-        format!(" and {} more", n - shown.len())
-    } else {
-        String::new()
-    };
     format!(
-        "Conflicts with origin/{trunk_name} in {n} {}: {}{more}.",
+        "Conflicts with origin/{trunk_name} in {n} {}: {}.",
         if n == 1 { "file" } else { "files" },
-        shown.join(", ")
+        listed(&found.conflicts)
     )
+}
+
+/// The first five files, then "and 3 more".
+pub fn listed(files: &[String]) -> String {
+    let shown: Vec<&str> = files.iter().take(5).map(String::as_str).collect();
+    let more = files.len() - shown.len();
+    if more > 0 {
+        format!("{} and {more} more", shown.join(", "))
+    } else {
+        shown.join(", ")
+    }
 }
 
 #[cfg(test)]
@@ -250,13 +279,38 @@ mod tests {
         assert!(!check(&repo, &main, &clashing).unwrap().clean);
         assert!(CHECKED.lock().unwrap().contains_key(&(
             repo.clone(),
+            None,
             main.clone(),
             clashing.clone()
         )));
         assert!(!CHECKED.lock().unwrap().contains_key(&(
             repo.clone(),
+            None,
             "main".into(),
             "clashing".into()
+        )));
+
+        // Picks: the branch's own commit onto main, with its parent as the merge base.
+        let before = snapshot(&repo);
+        let clean_tip = tip("clean");
+        let clean = pick(&repo, &main, &base, &clean_tip).unwrap();
+        assert!(clean.clean, "a new file applies");
+        let clashing = pick(&repo, &main, &base, &clashing).unwrap();
+        assert_eq!(clashing.conflicts, ["a.txt", "b.txt"]);
+        // main's own edit picked onto clashing conflicts the other way round.
+        let onto_clean = pick(&repo, &tip("clean"), &tip("main~1"), &main).unwrap();
+        assert!(
+            onto_clean.clean,
+            "main's edit applies where a.txt is untouched"
+        );
+        assert!(pick(&repo, &main, "--output=x", &clean_tip).is_err());
+        assert_eq!(snapshot(&repo), before, "no object and no ref written");
+        assert!(leftovers().is_empty(), "the object folder is gone");
+        assert!(CHECKED.lock().unwrap().contains_key(&(
+            repo.clone(),
+            Some(base.clone()),
+            main.clone(),
+            clean_tip.clone()
         )));
     }
 }

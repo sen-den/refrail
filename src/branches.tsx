@@ -109,6 +109,17 @@ export function compareBranches(a: BranchRef, b: BranchRef, favorites: Favorites
   );
 }
 
+/** A branch commits can be cherry-picked onto; one checked out says where, and is not offered. */
+export type PickTarget = { name: string; disabled: string | null };
+
+/** Local branches other than the trunks, in the branch tree's order. */
+export function pickTargets(refs: BranchRef[], favorites: Favorites, me: Identity | null): PickTarget[] {
+  return refs
+    .filter((r) => r.kind === "local" && !TRUNKS.includes(r.name))
+    .sort((a, b) => compareBranches(a, b, favorites, me))
+    .map((r) => ({ name: r.name, disabled: r.worktree ? `checked out in ${r.worktree}` : null }));
+}
+
 // ---------------------------------------------------------------------------------------------
 // The branch menu
 

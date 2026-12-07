@@ -1931,6 +1931,17 @@ textarea {
   font-family: var(--mono);
 }
 
+.op-form .op-select {
+  /* Fixed: a checked-out branch's option names its folder, which would stretch the box. */
+  width: 320px;
+  background: var(--bg);
+  border: 1px solid #43454a;
+  border-radius: 4px;
+  color: var(--text);
+  padding: 4px 6px;
+  font-family: var(--mono);
+}
+
 .op-form .op-check {
   display: flex;
   align-items: center;

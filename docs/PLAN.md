@@ -306,9 +306,15 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
     - "2 of 4 commits do not start with type(scope): 097dc96b "wip", 7780c661 "Fixed stuff"." A subject passes when it is a known type (`feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`), an optional non-empty scope in parentheses, an optional `!`, then a colon, a space and some text.
     - "2 of 4 commits have no time: line, which 100% of origin/main's last 3 commits have: …", only when at least 30% of the trunk's last 200 non-merge commits have a `time:` line (read with `stats::spent::values`, as Stats reads them).
     - Only the non-merge commits the trunk lacks are read, at most 500. The warnings also stand above a plan blocked because the branch is behind, so the author can fix the messages in the same rebase.
+  - **Cherry-pick onto a branch.** Since phase 31 a commit, or a selection that is one run (each commit the parent of the next), is copied onto a local branch without a checkout:
+    - Steps: the branch not checked out anywhere, the branch still at the commit the plan saw, then `git replay --advance refs/heads/<b> <parent of the oldest>..<newest>` piped into `git update-ref --stdin`, as Rebase does. A conflict stops the replay before any ref moves. The optional push is `git push origin refs/heads/<b>:refs/heads/<b>`, no force, so origin takes it only as a fast-forward.
+    - Facts: the commits, oldest first; "It applies cleanly to <b>." or, as a warning, the files that conflict, from `git merge-tree --write-tree --merge-base=<parent> <b> <newest>` in the throwaway object folder of phase 29. A run is checked as one change, with the caveat that one of its commits can still conflict on its own.
+    - Blocked: a merge commit, the history's first commit, a selection with a gap or a fork ("pick one run at a time"), more than 100 commits, a trunk as the target, a branch checked out anywhere (with the Claude hand-off), a branch that already has the commits, or the change of each of them (`git cherry`, by patch id: "nothing to copy"). With Push ticked, also an origin branch with commits the local one lacks.
+    - Warned: some of the commits already on the branch under another id with the same change; git replay leaves them out.
+    - The dialog offers the local branches other than the trunks in the branch tree's order, the first one chosen; one checked out is listed, disabled, with its folder.
   - **Where they live.**
     - Branch tree: each branch's context menu offers Finalize, Rebase, Delete and New branch here; the two buttons over the tree are Sync and Clean up.
-    - Log: a row's context menu offers a new branch or tag at that commit.
+    - Log: a row's context menu offers a new branch or tag at that commit, and "Cherry-pick onto…" ("Cherry-pick these 3 onto…" for a selection).
     - Stats → Branches: each open branch's row has the finalize button (phase 6).
 
 ### GitHub
@@ -791,6 +797,17 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
     - `feature/style` ("feat(marks): retakes", "Fixed stuff", "fix: no time here", "wip"; the first two timed): two amber warnings, "2 of 4 commits do not start with type(scope): 097dc96b "wip", 7780c661 "Fixed stuff"." and "2 of 4 commits have no time: line, which 100% of origin/main's last 3 commits have: 097dc96b "wip", bd59c1f7 "fix: no time here"."
     - Run: all four steps passed and origin's main moved to `097dc96b`.
   - **Differs from the plan:** the warnings also stand above a plan blocked because the branch is behind. They name at most five commits, by short id and subject, rather than every one. The subject rule needs a space after the colon and text after it. The doc comment of `handoff`, which phase 29 had left above `merge_fact`, is back on its function.
+- [x] Phase 31: cherry-pick onto a branch, without a checkout ("From use after phase 19"; see Operations).
+  - **Core.** `ops::Request::CherryPick { commits, onto, push }` and `plans::cherry_pick`. `read_picked` reads the commits with one `git log --no-walk=unsorted`; `run_order` puts them oldest first, or finds a gap or a fork; `same_change` is `git cherry <branch> <newest> <parent>`; `pick_handoff` is the prompt for a checked-out branch. `merge::pick` is phase 29's merge-tree with `--merge-base`, its answers kept per base too; `merge::listed` names the first five files for both. The replay step's message about a missing identity now speaks of new commits, not rebased ones.
+  - **UI.** "Cherry-pick onto…" in the log row menu (disabled while part of the selection is not loaded); the dialog's branch select and Push box (`PickForm`); `branches::pickTargets` orders the branches as the tree does.
+  - 190 tests in all, two new, and the merge test extended with picks: one commit, then a run of three given newest first, onto a branch with a commit of its own: copies with the same patch ids, oldest first, the push landing on origin, every other ref, HEAD and the index file the same; then a gap, a trunk, no branch chosen, an unknown branch, a branch that has the commits, an unknown commit, a merge commit and an already-copied change are each blocked, a checked-out branch offers the hand-off with `git cherry-pick`, a run with one change already there is warned and copies the other, and a conflict is warned and its run fails with no ref moved. Checked in a release build (screenshots in `output/phase31/`, not committed) on a sandbox repo, `mu`, with a bare origin: two fixes on main after `feature/retakes`, `feature/clash` (its own change to the same line of `marks.py`) and `feature/wt` (checked out in a linked worktree) branched off:
+    - "fix(marks): round half up" onto `feature/clash`: "It conflicts with feature/clash in 1 file: marks.py." Run: both checks passed, the replay stopped with "no ref was changed", and `feature/clash` stayed at `1fe975b5`.
+    - The same fix onto `feature/retakes`: "It applies cleanly"; the run moved it from `c450ed98` to `05d1c237`, and the Log showed the copy above `origin/feature/retakes`. The Console listed exactly the plan's commands, the failed replay in red.
+    - Both fixes, Ctrl-clicked: "Cherry-pick these 2 onto…". Onto `feature/clash`: "2 commits are copied … oldest first" and "Together they conflict with feature/clash in 1 file: marks.py." Onto `feature/retakes`, once both had been copied there one at a time: "nothing to copy". A fix and "feat(report): a report", with a commit between them: "pick one run at a time".
+    - `feature/wt` listed, disabled, "checked out in …/mu-wt".
+    - "fix(marks): cap marks at 100" onto `feature/clash` with Push: four steps, and origin's `feature/clash` moved from `1fe975b` to `4438200`, as the local one did.
+    - Found and fixed in the check: a right-click just after opening the repo, before its branches were read, came with no branch chosen (the form now takes the first one when they arrive); a checked-out branch's folder stretched the select, wrapping the Push box over three lines (the select has a fixed width now).
+  - **Differs from the plan:** a run gets the merge-tree fact too, read as one change. A commit the branch already has by ancestry is blocked, and so is a pick whose every change is already there by patch id: git replay drops such a commit, and with nothing left to copy it would print no update. The history's first commit is blocked (it has no parent to copy it from), and at most 100 commits are picked at once. With Push ticked, an origin branch ahead of the local one blocks the plan instead of failing after the replay. The checked-out case is reachable only when a branch got checked out after the dialog was drawn, since the select disables it.
 
 ## From daily use after M2 (2026-12-01)
 
@@ -1138,7 +1155,7 @@ Written for whoever builds the next phase, agent or person, starting with no oth
 - **Check.** A sandbox Finalize dialog shows both warnings and still runs.
 - **Done when** a clean branch shows no new warning.
 
-### 31. Cherry-pick onto a branch (2 hours)
+### 31. Cherry-pick onto a branch (2 hours; done, see Progress)
 
 - **What.** "Cherry-pick onto…" in the row menu of one commit, or of a selection that is one first-parent run. It copies the commits, oldest first, onto a local branch without a checkout.
   - A selection with gaps is blocked: "pick one run at a time".
