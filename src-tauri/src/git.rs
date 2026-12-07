@@ -930,25 +930,62 @@ mod tests {
 
     #[test]
     fn network_commands_have_their_own_limit() {
-        // Four fetch-like commands hold the network pool; local git still runs meanwhile.
-        thread::scope(|s| {
-            for _ in 0..MAX_FETCHES {
-                s.spawn(|| {
-                    git(["-c", "alias.nap=!sleep 3", "nap"])
-                        .network()
-                        .output()
-                        .unwrap()
-                });
+        // Fetch-like commands that mark when they start and then hold their network slot until
+        // the test writes `stop`, so nothing here depends on how long anything takes. In a repo
+        // of their own, so git runs them in this folder.
+        let dir = tempfile::tempdir().unwrap();
+        git(["init", "-q"]).cwd(dir.path()).run().unwrap();
+        let nap = |i: usize| {
+            let alias =
+                format!("alias.nap=!touch started-{i}; while [ ! -e stop ]; do sleep 0.05; done");
+            git(["-c", alias.as_str(), "nap"])
+                .cwd(dir.path())
+                .network()
+                .output()
+        };
+        let started = |i: usize| dir.path().join(format!("started-{i}")).exists();
+        // Writes `stop` however the test ends, so a failed assertion never leaves the network
+        // pool held.
+        struct Stop<'a>(&'a Path);
+        impl Drop for Stop<'_> {
+            fn drop(&mut self) {
+                let _ = std::fs::write(self.0.join("stop"), "");
             }
-            thread::sleep(Duration::from_millis(300));
+        }
+
+        thread::scope(|s| {
+            let stop = Stop(dir.path());
+            let holding: Vec<_> = (0..MAX_FETCHES).map(|i| s.spawn(move || nap(i))).collect();
+            // Commands of other tests may hold a slot for a moment; none ends before `stop`.
+            while !(0..MAX_FETCHES).all(started) {
+                assert!(
+                    !holding.iter().any(|h| h.is_finished()),
+                    "a network command ended before it was told to"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+            // These four hold the whole network pool.
             assert_eq!(running_network(), MAX_FETCHES);
-            let started = Instant::now();
+            // A fifth has to wait for one of them...
+            let fifth = s.spawn(move || nap(MAX_FETCHES));
+            // ...and local git does not: had it waited for a network slot, it could only have
+            // run once a holder ended, and none ends before `stop`.
             git(["--version"]).text().unwrap();
             assert!(
-                started.elapsed() < Duration::from_secs(2),
-                "local git waited for the network pool: {:?}",
-                started.elapsed()
+                holding.iter().all(|h| !h.is_finished()),
+                "local git waited for the network pool"
             );
+            assert!(
+                !started(MAX_FETCHES),
+                "a fifth network command ran next to four"
+            );
+
+            drop(stop);
+            for h in holding {
+                h.join().unwrap().unwrap();
+            }
+            fifth.join().unwrap().unwrap();
+            assert!(started(MAX_FETCHES), "the fifth ran once a slot was free");
         });
     }
 
