@@ -63,6 +63,8 @@ export type LogFilter = {
   text: string | null;
   regex: boolean;
   matchCase: boolean;
+  /** Where the text is looked for: commit messages, or the code (git log -S, -G). */
+  search: SearchIn;
   collapseLinear: boolean;
   /** Full ref names left out of the log ("Hide branch"). */
   hidden: string[];
@@ -74,6 +76,12 @@ export type LogFilter = {
   dateOrder: boolean;
 };
 
+/** Messages (--grep), text added or removed (-S), or changed lines matching (-G). */
+export type SearchIn = "message" | "added" | "changed";
+
+/** How far a search of the code has got (the graph-search event). */
+export type SearchProgress = { path: string; text: string; search: SearchIn; found: number };
+
 export const NO_FILTER: LogFilter = {
   branches: [],
   paths: [],
@@ -83,6 +91,7 @@ export const NO_FILTER: LogFilter = {
   text: null,
   regex: false,
   matchCase: false,
+  search: "message",
   collapseLinear: false,
   hidden: [],
   collapseRuns: [],

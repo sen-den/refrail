@@ -5,6 +5,9 @@
 //! `git log --format=%H` over the same refs and paths, and the graph is narrowed to those
 //! commits in Rust: git does not rewrite parents past commits hidden by `--author` or
 //! `--grep`, so the nearest shown ancestors are found in the loaded history instead.
+//!
+//! The same pass searches the code instead of the messages when asked: `-S` for commits that
+//! change how many times the text appears, `-G` for commits with a changed line matching it.
 
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +15,19 @@ use crate::git::{self, Git};
 
 /// Longest text, path or name the filter accepts, as a guard against pasted junk.
 const MAX_LEN: usize = 1000;
+
+/// Where the search text is looked for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SearchIn {
+    /// The commit message (`--grep`), and commit ids starting with a hex text.
+    #[default]
+    Message,
+    /// Commits that change how many times the text appears in a file (`-S`).
+    Added,
+    /// Commits whose diff has an added or removed line matching the text (`-G`).
+    Changed,
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -31,6 +47,8 @@ pub struct LogFilter {
     pub text: Option<String>,
     pub regex: bool,
     pub match_case: bool,
+    /// Messages, or the code's added and removed text. Missing reads as messages.
+    pub search: SearchIn,
     /// Hide the middle of linear runs, as the JetBrains log's "Collapse linear branches".
     pub collapse_linear: bool,
     /// Full ref names left out of the log ("Hide branch"); their commits stay when another
@@ -66,9 +84,10 @@ impl LogFilter {
         self.text.as_deref().filter(|t| !t.is_empty())
     }
 
-    /// The text when it can be the start of a commit id.
+    /// The text when it can be the start of a commit id (a search of messages only).
     pub fn hash_prefix(&self) -> Option<&str> {
         self.text()
+            .filter(|_| self.search == SearchIn::Message)
             .filter(|t| (4..=64).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_hexdigit()))
     }
 
@@ -130,6 +149,12 @@ impl LogFilter {
         Ok(())
     }
 
+    /// Whether the matching pass reads the code's diffs (`-S` or `-G`), which is slow on a
+    /// long history.
+    pub fn searches_code(&self) -> bool {
+        self.text().is_some() && self.search != SearchIn::Message
+    }
+
     /// The revisions and paths every git log of this filter walks.
     pub(super) fn walk_args(&self) -> Vec<String> {
         let mut args = Vec::new();
@@ -169,8 +194,9 @@ pub fn match_command(filter: &LogFilter) -> Option<Git> {
         "--format=%H".into(),
     ];
     // `--fixed-strings` would apply to the author patterns too, so a plain-text search is
-    // escaped into a basic regex instead; a regex search makes every pattern extended.
-    let extended = text.is_some() && filter.regex;
+    // escaped into a basic regex instead; a regex search of messages makes every pattern
+    // extended. The pickaxe has its own patterns and leaves the authors basic.
+    let extended = text.is_some() && filter.regex && filter.search == SearchIn::Message;
     for user in &filter.users {
         args.push(format!("--author=^{} <", escape_regex(user, extended)));
     }
@@ -180,16 +206,29 @@ pub fn match_command(filter: &LogFilter) -> Option<Git> {
     if let Some(until) = &filter.until {
         args.push(format!("--until={until}"));
     }
-    if let Some(text) = text {
-        if filter.regex {
+    match (text, filter.search) {
+        (None, _) => {}
+        (Some(text), SearchIn::Message) if filter.regex => {
             args.push(format!("--grep={text}"));
             args.push("--extended-regexp".into());
-        } else {
+        }
+        (Some(text), SearchIn::Message) => {
             args.push(format!("--grep={}", escape_regex(text, false)));
         }
+        // `-S` counts a literal unless `--pickaxe-regex` makes it an extended regex.
+        (Some(text), SearchIn::Added) => {
+            args.push(format!("-S{text}"));
+            if filter.regex {
+                args.push("--pickaxe-regex".into());
+            }
+        }
+        // `-G` always takes an extended regex, so a literal is escaped into one.
+        (Some(text), SearchIn::Changed) if filter.regex => args.push(format!("-G{text}")),
+        (Some(text), SearchIn::Changed) => args.push(format!("-G{}", escape_regex(text, true))),
     }
     if !filter.match_case {
-        // Also makes the author match case-insensitive; harmless for exact names.
+        // Also makes the author match case-insensitive (harmless for exact names), and git
+        // applies it to `-S` and `-G` too.
         args.push("--regexp-ignore-case".into());
     }
     args.extend(filter.walk_args());
@@ -476,6 +515,103 @@ mod tests {
         assert_eq!(
             subjects(&view(&repo, &since)),
             ["chore: tidy src", "feat(b): a feature", "docs: explain it"]
+        );
+    }
+
+    /// `Letter(a)` added in one commit, moved to the top of the file in a second (its count
+    /// unchanged), left alone by a third that changes another line, and removed in a fourth.
+    fn pickaxe_repo(sb: &Sandbox) -> std::path::PathBuf {
+        let repo = sb.repo("repo");
+        let commit = |content: &str, message: &str| {
+            std::fs::write(repo.join("grades.py"), content).unwrap();
+            git_ok(&repo, &["add", "grades.py"]);
+            sb.git_timed(&repo, &["commit", "-q", "-m", message]);
+        };
+        commit("a = 1\nb = 2\nc = 3\nd = 4\n", "start");
+        commit(
+            "a = 1\nb = 2\nc = 3\nd = 4\ngrade = Letter(a)\n",
+            "add letter",
+        );
+        commit(
+            "grade = Letter(a)\na = 1\nb = 2\nc = 3\nd = 4\n",
+            "move letter",
+        );
+        commit("grade = Letter(a)\na = 1\nb = 2\nc = 3\nd = 5\n", "d is 5");
+        commit("a = 1\nb = 2\nc = 3\nd = 5\n", "remove letter");
+        repo
+    }
+
+    #[test]
+    fn searches_the_code_added_removed_or_changed() {
+        let sb = Sandbox::new();
+        let repo = pickaxe_repo(&sb);
+        let search = |search: SearchIn, t: &str, regex: bool, match_case: bool| {
+            let filter = LogFilter {
+                text: Some(t.into()),
+                regex,
+                match_case,
+                search,
+                ..Default::default()
+            };
+            subjects(&view(&repo, &filter))
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        let both = ["remove letter", "add letter"];
+        let three = ["remove letter", "move letter", "add letter"];
+        // -S: the count changes when the text is added and removed, not when it moves.
+        assert_eq!(search(SearchIn::Added, "Letter(a)", false, true), both);
+        // -G: every commit with a changed line that matches, the move too.
+        assert_eq!(search(SearchIn::Changed, "Letter(a)", false, true), three);
+        // Above, the literal was escaped: as a regex, "(a)" is a group, matching "Lettera".
+        assert!(search(SearchIn::Changed, "Letter(a)", true, true).is_empty());
+        // Regexes: --pickaxe-regex for -S, -G's own for -G.
+        assert_eq!(search(SearchIn::Added, "Let+er\\(", true, true), both);
+        assert_eq!(search(SearchIn::Changed, "^grade = L", true, true), three);
+        // Match case off reaches the pickaxe too.
+        assert!(search(SearchIn::Added, "letter(A)", false, true).is_empty());
+        assert_eq!(search(SearchIn::Added, "letter(A)", false, false), both);
+        assert!(search(SearchIn::Changed, "LETTER", false, true).is_empty());
+        assert_eq!(search(SearchIn::Changed, "LETTER", false, false), three);
+        assert_eq!(search(SearchIn::Added, "let+er", true, false), both);
+        // Messages are searched as before, the code is not.
+        assert_eq!(search(SearchIn::Message, "letter", false, true), three);
+        assert!(search(SearchIn::Message, "grade", false, true).is_empty());
+        // A hex text is a commit id only for a search of messages.
+        let all = view(&repo, &LogFilter::default());
+        let oid = all.commits.oid(1)[..8].to_string();
+        assert_eq!(search(SearchIn::Message, &oid, false, false), ["d is 5"]);
+        assert!(search(SearchIn::Added, &oid, false, false).is_empty());
+    }
+
+    #[test]
+    fn a_code_search_reports_progress_and_stops_when_cancelled() {
+        let sb = Sandbox::new();
+        let repo = pickaxe_repo(&sb);
+        let options = LayoutOptions::default();
+        let filter = LogFilter {
+            text: Some("Letter".into()),
+            search: SearchIn::Changed,
+            ..Default::default()
+        };
+        assert!(filter.searches_code());
+        let (base, _) = graph::load(&repo, &filter.structural(), &options).unwrap();
+        let seen = std::cell::RefCell::new(Vec::new());
+        let (g, _) = graph::narrow_watched(&base, &repo, &filter, &options, None, &|n| {
+            seen.borrow_mut().push(n)
+        })
+        .unwrap();
+        assert_eq!(g.len(), 3);
+        assert_eq!(*seen.borrow(), [1, 2, 3]);
+
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let err = graph::narrow_watched(&base, &repo, &filter, &options, Some(flag), &|_| {})
+            .err()
+            .expect("a cancelled search gives no view");
+        assert!(
+            matches!(err, crate::git::GitError::Cancelled { .. }),
+            "{err}"
         );
     }
 

@@ -241,6 +241,34 @@ textarea {
   border-color: var(--accent);
 }
 
+/* Searching the code: a wider box, so the longer placeholder fits. */
+.search-box.code {
+  width: 240px;
+}
+
+.search-mode {
+  position: relative;
+  display: inline-flex;
+}
+
+.search-mode .toggle {
+  min-width: 26px;
+}
+
+/* More specific than .context-menu, which is fixed to the window. */
+.search-mode .search-mode-menu {
+  position: absolute;
+  top: 24px;
+  right: 0;
+  min-width: 190px;
+}
+
+.search-mode-mark {
+  float: right;
+  color: var(--faint);
+  margin-left: 12px;
+}
+
 .search-icon {
   color: var(--muted);
   margin-right: 4px;
@@ -465,6 +493,11 @@ textarea {
   font-size: 12px;
   white-space: nowrap;
   margin-right: 4px;
+}
+
+.log-count.searching {
+  color: var(--accent);
+  flex-shrink: 0;
 }
 
 .tool-icon {

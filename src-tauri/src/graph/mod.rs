@@ -9,14 +9,17 @@ mod layout;
 mod log;
 
 use std::collections::HashMap;
+use std::io::BufRead;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use serde::Serialize;
 
 use crate::git::GitError;
 
-pub use filter::LogFilter;
+pub use filter::{LogFilter, SearchIn};
 pub use layout::{Arrow, Layout, LayoutOptions, Line, LongEdges, Row};
 pub use log::{log_command, parse_log};
 
@@ -716,17 +719,46 @@ pub fn narrow(
     filter: &LogFilter,
     options: &LayoutOptions,
 ) -> Result<(Graph, GraphSummary), GitError> {
+    narrow_watched(base, path, filter, options, None, &|_| {})
+}
+
+/// [`narrow`], telling `found` how many commits matched so far as git finds them (a search of
+/// the code takes seconds to minutes) and stopping git once `cancel` is set.
+pub fn narrow_watched(
+    base: &Graph,
+    path: &Path,
+    filter: &LogFilter,
+    options: &LayoutOptions,
+    cancel: Option<Arc<AtomicBool>>,
+    found: &dyn Fn(usize),
+) -> Result<(Graph, GraphSummary), GitError> {
     let started = Instant::now();
     let commits = &base.commits;
     let mut keep = vec![true; commits.len()];
-    if let Some(command) = filter::match_command(filter) {
-        let text = command.cwd(path).text()?;
+    if let Some(mut command) = filter::match_command(filter) {
+        if let Some(flag) = cancel {
+            command = command.cancel_on(flag);
+        }
+        let mut stream = command.cwd(path).stream()?;
         keep.fill(false);
-        for oid in text.split_ascii_whitespace() {
-            if let Some(row) = commits.find(oid) {
+        let mut matched = 0;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match stream.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(e) => return Err(stream.output_error(e.to_string())),
+            }
+            if let Some(row) = commits.find(line.trim())
+                && !keep[row as usize]
+            {
                 keep[row as usize] = true;
+                matched += 1;
+                found(matched);
             }
         }
+        stream.finish()?;
         if let Some(prefix) = filter.hash_prefix() {
             for row in commits.find_prefix(prefix) {
                 keep[row as usize] = true;

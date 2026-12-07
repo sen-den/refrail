@@ -29,6 +29,9 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
+/// How often a stream looks at its cancel flag ([`Git::cancel_on`]).
+pub const CANCEL_TICK: Duration = Duration::from_millis(100);
+
 /// Most local git processes refrail runs at the same time, across the whole app.
 pub const MAX_PARALLEL: usize = 4;
 
@@ -76,6 +79,8 @@ pub enum GitError {
     },
     /// Reading git's output failed, or the output was not what the caller expected.
     Output { command: String, message: String },
+    /// git was stopped because a newer request replaced the one it ran for.
+    Cancelled { command: String },
 }
 
 impl fmt::Display for GitError {
@@ -98,6 +103,9 @@ impl fmt::Display for GitError {
                 write!(f, "`{command}` failed with {code}: {}", stderr.trim())
             }
             GitError::Output { command, message } => write!(f, "`{command}`: {message}"),
+            GitError::Cancelled { command } => {
+                write!(f, "`{command}` was stopped: a newer request replaced it")
+            }
         }
     }
 }
@@ -220,6 +228,8 @@ pub struct Git {
     network: bool,
     /// A `claude` run: its own limiter.
     claude: bool,
+    /// Stops git once set ([`Git::cancel_on`]).
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 /// Starts building `git <args>` with the [`QUICK`] timeout.
@@ -240,6 +250,7 @@ where
         input: None,
         network: false,
         claude: false,
+        cancel: None,
     }
 }
 
@@ -374,6 +385,14 @@ impl Git {
 
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
+        self
+    }
+
+    /// Stops git once `flag` is set, as a search the user has since changed. Only
+    /// [`Git::stream`] watches it, every [`CANCEL_TICK`]; the stream then ends with
+    /// [`GitError::Cancelled`].
+    pub fn cancel_on(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.cancel = Some(flag);
         self
     }
 
@@ -555,6 +574,13 @@ impl Git {
     pub fn stream(self) -> Result<GitStream, GitError> {
         debug_assert!(self.input.is_none(), "stream() does not feed stdin");
         let permit = self.limiter().acquire();
+        let cancel = self.cancel.clone();
+        // Replaced while it waited for its turn: never started.
+        if cancel.as_ref().is_some_and(|c| c.load(Ordering::SeqCst)) {
+            return Err(GitError::Cancelled {
+                command: self.describe(),
+            });
+        }
         let mut child = self.spawn()?;
         let stdout = child.stdout.take().expect("stdout is piped");
         let (stderr_done, _) = mpsc::channel();
@@ -566,12 +592,27 @@ impl Git {
         let watchdog = {
             let child = Arc::clone(&child);
             let killed = Arc::clone(&killed);
-            let timeout = self.timeout;
+            let cancel = cancel.clone();
+            let deadline = Instant::now() + self.timeout;
             thread::spawn(move || {
-                // Any message or a dropped sender means the stream ended first.
-                if let Err(RecvTimeoutError::Timeout) = watchdog_rx.recv_timeout(timeout) {
-                    killed.store(true, Ordering::SeqCst);
-                    kill_tree(&mut child.lock().unwrap_or_else(PoisonError::into_inner));
+                loop {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    let wait = if cancel.is_some() {
+                        left.min(CANCEL_TICK)
+                    } else {
+                        left
+                    };
+                    // Any message or a dropped sender means the stream ended first.
+                    if let Err(RecvTimeoutError::Timeout) = watchdog_rx.recv_timeout(wait) {
+                        let cancelled = cancel.as_ref().is_some_and(|c| c.load(Ordering::SeqCst));
+                        if cancelled || Instant::now() >= deadline {
+                            killed.store(true, Ordering::SeqCst);
+                            kill_tree(&mut child.lock().unwrap_or_else(PoisonError::into_inner));
+                            return;
+                        }
+                    } else {
+                        return;
+                    }
                 }
             })
         };
@@ -581,6 +622,7 @@ impl Git {
             child,
             stderr: Some(stderr),
             killed,
+            cancel,
             stop_watchdog: Some(stop_watchdog),
             watchdog: Some(watchdog),
             command: self.describe(),
@@ -598,6 +640,7 @@ pub struct GitStream {
     child: Arc<Mutex<Child>>,
     stderr: Option<JoinHandle<io::Result<Vec<u8>>>>,
     killed: Arc<AtomicBool>,
+    cancel: Option<Arc<AtomicBool>>,
     stop_watchdog: Option<mpsc::Sender<()>>,
     watchdog: Option<JoinHandle<()>>,
     command: String,
@@ -622,7 +665,17 @@ impl GitStream {
         }
     }
 
+    /// Why git was killed: cancelled, or past its timeout.
     fn timeout_error(&self) -> GitError {
+        if self
+            .cancel
+            .as_ref()
+            .is_some_and(|c| c.load(Ordering::SeqCst))
+        {
+            return GitError::Cancelled {
+                command: self.command.clone(),
+            };
+        }
         GitError::Timeout {
             command: self.command.clone(),
             after: self.timeout,
@@ -936,6 +989,39 @@ mod tests {
             "took {:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn stops_a_stream_when_cancelled() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let started = Instant::now();
+        let mut stream = git(["-c", "alias.nap=!sleep 20", "nap"])
+            .timeout(SLOW)
+            .cancel_on(Arc::clone(&flag))
+            .stream()
+            .unwrap();
+        let stop = Arc::clone(&flag);
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
+            stop.store(true, Ordering::SeqCst);
+        });
+        let mut sink = Vec::new();
+        let _ = stream.read_to_end(&mut sink);
+        let err = stream.finish().unwrap_err();
+        assert!(matches!(err, GitError::Cancelled { .. }), "{err}");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "took {:?}",
+            started.elapsed()
+        );
+
+        // Cancelled before it started: git never runs.
+        let err = git(["--version"])
+            .cancel_on(flag)
+            .stream()
+            .err()
+            .expect("a cancelled stream does not start");
+        assert!(matches!(err, GitError::Cancelled { .. }), "{err}");
     }
 
     #[test]

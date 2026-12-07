@@ -24,10 +24,12 @@ pub mod watch;
 #[cfg(test)]
 mod testutil;
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
@@ -118,6 +120,10 @@ const SCHEDULE: &str = "schedule";
 const CONSOLE_ENTRY: &str = "console-entry";
 /// Event with the progress of an operation's step.
 const OP_STEP: &str = "op-step";
+/// Event with how many commits a search of the code has found so far.
+const GRAPH_SEARCH: &str = "graph-search";
+/// Least time between two progress events of one search.
+const SEARCH_TICK: Duration = Duration::from_millis(200);
 
 /// Graphs kept in memory (the full history and filtered views alike); loading another drops
 /// the least recently used one.
@@ -128,6 +134,7 @@ struct AppState {
     /// The folders scanned for repos (see `roots_info`).
     roots: Mutex<Roots>,
     graphs: Mutex<GraphStore>,
+    searches: Searches,
     watcher: RefWatcher,
     schedule: Schedule,
     console: Arc<Console>,
@@ -309,9 +316,26 @@ async fn refresh_repo(app: AppHandle, path: String) -> Result<Repo, String> {
     .await
 }
 
+/// The matching passes running (users, dates, text), by view key, so one whose search the
+/// user has since changed can be stopped.
+#[derive(Default)]
+struct Searches(Mutex<HashMap<String, Arc<AtomicBool>>>);
+
+/// How far a search of the code has got.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SearchProgress {
+    path: String,
+    text: String,
+    search: graph::SearchIn,
+    /// Commits found so far.
+    found: usize,
+}
+
 /// Reads and lays out the history of the repo at `path` as the filter narrows it, and returns
 /// its summary with the key the other graph commands take. A view already loaded is reused
-/// unless `reload` is set (refs moved), which drops every view of the repo.
+/// unless `reload` is set (refs moved), which drops every view of the repo. A search of the
+/// code reports the commits found so far as `graph-search` events.
 #[tauri::command]
 async fn graph_load(
     app: AppHandle,
@@ -321,25 +345,54 @@ async fn graph_load(
 ) -> Result<GraphSummary, String> {
     blocking(move || {
         let state = app.state::<AppState>();
+        let filter = filter.unwrap_or_default();
+        let last = Cell::new(None::<Instant>);
+        let found = |found: usize| {
+            if !filter.searches_code() || last.get().is_some_and(|t| t.elapsed() < SEARCH_TICK) {
+                return;
+            }
+            last.set(Some(Instant::now()));
+            let progress = SearchProgress {
+                path: path.clone(),
+                text: filter.text.clone().unwrap_or_default(),
+                search: filter.search,
+                found,
+            };
+            let _ = app.emit(GRAPH_SEARCH, progress);
+        };
         load_view(
             &state.graphs,
+            &state.searches,
             &path,
-            &filter.unwrap_or_default(),
+            &filter,
             reload.unwrap_or(false),
             &state.settings.layout,
+            &found,
         )
     })
     .await
+}
+
+/// Stops the matching pass a `graph_load` of this view is running, if any: the user has
+/// changed the search since. That load then fails, and its result is not wanted.
+#[tauri::command]
+fn graph_cancel(app: AppHandle, path: String, filter: Option<LogFilter>) {
+    let key = view_key(&path, &filter.unwrap_or_default());
+    if let Some(flag) = lock(&app.state::<AppState>().searches.0).get(&key) {
+        flag.store(true, Ordering::SeqCst);
+    }
 }
 
 /// The body of `graph_load`. The store is locked only around each lookup and insert, never
 /// while git runs, so other views stay readable during a load.
 fn load_view(
     graphs: &Mutex<GraphStore>,
+    searches: &Searches,
     path: &str,
     filter: &LogFilter,
     reload: bool,
     layout: &graph::LayoutOptions,
+    found: &dyn Fn(usize),
 ) -> Result<GraphSummary, String> {
     filter.validate()?;
     let store = || graphs.lock().unwrap_or_else(PoisonError::into_inner);
@@ -364,8 +417,23 @@ fn load_view(
         }
     };
     if key != base_key {
-        let (graph, summary) =
-            graph::narrow(&base, Path::new(path), filter, layout).map_err(|e| e.to_string())?;
+        let flag = Arc::new(AtomicBool::new(false));
+        lock(&searches.0).insert(key.clone(), Arc::clone(&flag));
+        let narrowed = graph::narrow_watched(
+            &base,
+            Path::new(path),
+            filter,
+            layout,
+            Some(Arc::clone(&flag)),
+            found,
+        );
+        {
+            let mut running = lock(&searches.0);
+            if running.get(&key).is_some_and(|f| Arc::ptr_eq(f, &flag)) {
+                running.remove(&key);
+            }
+        }
+        let (graph, summary) = narrowed.map_err(|e| e.to_string())?;
         store().put(path, key.clone(), graph, summary);
     }
     let loaded = store().get(&key);
@@ -463,10 +531,12 @@ async fn graph_gap(
         let state = app.state::<AppState>();
         let base = load_view(
             &state.graphs,
+            &state.searches,
             path,
             &filter.structural(),
             false,
             &state.settings.layout,
+            &|_| {},
         )?;
         let runs = loaded(&app, &base.key)?.commits.on_gap(&up, &down, &runs);
         Ok(Gap { up, down, runs })
@@ -1156,6 +1226,7 @@ pub fn run() {
                 settings,
                 roots,
                 graphs: Mutex::new(GraphStore::default()),
+                searches: Searches::default(),
                 watcher,
                 schedule,
                 console,
@@ -1171,6 +1242,7 @@ pub fn run() {
             discover,
             refresh_repo,
             graph_load,
+            graph_cancel,
             graph_rows,
             graph_find,
             graph_gap,
@@ -1260,16 +1332,27 @@ mod tests {
         sb.commit(&repo, "b.txt", "feat: two");
         let path = repo.to_string_lossy().into_owned();
         let graphs = Mutex::new(GraphStore::default());
+        let searches = Searches::default();
+        let none = |_| {};
         let layout = graph::LayoutOptions::default();
 
-        let all = load_view(&graphs, &path, &LogFilter::default(), false, &layout).unwrap();
+        let all = load_view(
+            &graphs,
+            &searches,
+            &path,
+            &LogFilter::default(),
+            false,
+            &layout,
+            &none,
+        )
+        .unwrap();
         assert_eq!(all.rows, 3);
         let fixes = LogFilter {
             text: Some("fix".into()),
             ..Default::default()
         };
         // The filtered view is built on the full one already loaded.
-        let narrowed = load_view(&graphs, &path, &fixes, false, &layout).unwrap();
+        let narrowed = load_view(&graphs, &searches, &path, &fixes, false, &layout, &none).unwrap();
         assert_eq!(narrowed.rows, 1);
         assert_ne!(narrowed.key, all.key);
         assert_eq!(graphs.lock().unwrap().views.len(), 2);
@@ -1277,13 +1360,13 @@ mod tests {
         // A cached view comes back as it was; a reload drops every view of the repo first.
         sb.commit(&repo, "c.txt", "fix: three");
         assert_eq!(
-            load_view(&graphs, &path, &fixes, false, &layout)
+            load_view(&graphs, &searches, &path, &fixes, false, &layout, &none)
                 .unwrap()
                 .rows,
             1
         );
         assert_eq!(
-            load_view(&graphs, &path, &fixes, true, &layout)
+            load_view(&graphs, &searches, &path, &fixes, true, &layout, &none)
                 .unwrap()
                 .rows,
             2
@@ -1294,7 +1377,7 @@ mod tests {
             branches: vec!["--all".into()],
             ..Default::default()
         };
-        assert!(load_view(&graphs, &path, &bad, false, &layout).is_err());
+        assert!(load_view(&graphs, &searches, &path, &bad, false, &layout, &none).is_err());
     }
 
     #[test]
@@ -1303,13 +1386,15 @@ mod tests {
         let repo = sb.repo("repo");
         let path = repo.to_string_lossy().into_owned();
         let graphs = Mutex::new(GraphStore::default());
+        let searches = Searches::default();
+        let none = |_| {};
         let layout = graph::LayoutOptions::default();
         for text in ["a", "b", "c", "d", "e"] {
             let filter = LogFilter {
                 text: Some(text.into()),
                 ..Default::default()
             };
-            load_view(&graphs, &path, &filter, false, &layout).unwrap();
+            load_view(&graphs, &searches, &path, &filter, false, &layout, &none).unwrap();
         }
         assert_eq!(graphs.lock().unwrap().views.len(), KEPT_GRAPHS);
     }

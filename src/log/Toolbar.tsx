@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import Dropdown from "./Dropdown";
 import { isoDate } from "../format";
-import type { Author, GraphSummary, Identity, LogFilter, OpRequest, Refs, Repo } from "../types";
+import type { Author, GraphSummary, Identity, LogFilter, OpRequest, Refs, Repo, SearchIn } from "../types";
 import { laneColor } from "../branches";
 import ViewMenu, { saveDateOrder, type ViewOptions } from "./ViewMenu";
 
@@ -17,6 +17,8 @@ type Props = {
   me: Identity | null;
   summary: GraphSummary | null;
   loading: boolean;
+  /** A search of the code under way: when it started (ms) and the commits found so far. */
+  searching: { started: number; found: number } | null;
   view: ViewOptions;
   onView: (view: ViewOptions) => void;
   onRefresh: () => void;
@@ -29,6 +31,95 @@ type Props = {
 };
 
 const SEARCH_DELAY = 400;
+
+/** The search box's modes: the label in its menu, a short mark on the button, the placeholder. */
+const SEARCH_MODES: { value: SearchIn; label: string; mark: string; placeholder: string; title: string }[] = [
+  { value: "message", label: "Messages", mark: "Msg", placeholder: "Text or hash", title: "Search commit messages (and ids)" },
+  {
+    value: "added",
+    label: "Added or removed",
+    mark: "±",
+    placeholder: "Code added or removed",
+    title: "Commits that change how many times the text appears in the code (git log -S)",
+  },
+  {
+    value: "changed",
+    label: "Changed lines",
+    mark: "Δ",
+    placeholder: "Code in changed lines",
+    title: "Commits with an added or removed line matching the text (git log -G)",
+  },
+];
+
+/** The search box's mode button and its menu. */
+function ModeMenu({ mode, onPick }: { mode: (typeof SEARCH_MODES)[number]; onPick: (mode: SearchIn) => void }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const outside = (e: MouseEvent) => {
+      if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
+    };
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", outside);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("mousedown", outside);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [open]);
+  return (
+    <span className="search-mode" ref={box}>
+      <button
+        className={mode.value === "message" ? "toggle" : "toggle on"}
+        title={`Search in: ${mode.label}. ${mode.title}`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+      >
+        {mode.mark}
+      </button>
+      {open && (
+        <div className="context-menu search-mode-menu" role="menu">
+          {SEARCH_MODES.map((m) => (
+            <button
+              key={m.value}
+              className="menu-item"
+              role="menuitemradio"
+              aria-checked={m.value === mode.value}
+              title={m.title}
+              onClick={() => {
+                setOpen(false);
+                if (m.value !== mode.value) onPick(m.value);
+              }}
+            >
+              <span className="menu-check">{m.value === mode.value ? "✓" : ""}</span>
+              {m.label}
+              <span className="search-mode-mark">{m.mark}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </span>
+  );
+}
+
+/** "searching: 12 found, 8 s", counting the seconds while it runs. */
+function SearchCount({ searching }: { searching: { started: number; found: number } }) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => tick((t) => t + 1), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const seconds = Math.floor((Date.now() - searching.started) / 1000);
+  return (
+    <span className="log-count searching" title="Searching the code: git reads every commit's diff. Change or clear the search to stop it.">
+      searching: {searching.found.toLocaleString()} found, {seconds} s
+    </span>
+  );
+}
 
 /** Branches among hidden refs: a local branch and its origin copy count once. */
 function hiddenBranches(hidden: string[]): string {
@@ -81,9 +172,13 @@ export default memo(function Toolbar(props: Props) {
       >
         ✂
       </button>
-      <span className="log-count">
-        {props.loading ? "loading…" : summary ? `${summary.rows.toLocaleString()} ${summary.rows === 1 ? "commit" : "commits"}` : ""}
-      </span>
+      {props.loading && props.searching ? (
+        <SearchCount searching={props.searching} />
+      ) : (
+        <span className="log-count">
+          {props.loading ? "loading…" : summary ? `${summary.rows.toLocaleString()} ${summary.rows === 1 ? "commit" : "commits"}` : ""}
+        </span>
+      )}
       <button className="tool-icon" title="Reload the log" onClick={props.onRefresh}>
         ⟳
       </button>
@@ -118,12 +213,13 @@ function SearchBox({ filter, onFilter }: Pick<Props, "filter" | "onFilter">) {
     return () => clearTimeout(timer);
   }, [text, filter, onFilter]);
 
+  const mode = SEARCH_MODES.find((m) => m.value === (filter.search ?? "message")) ?? SEARCH_MODES[0];
   return (
-    <div className="search-box">
+    <div className={mode.value === "message" ? "search-box" : "search-box code"}>
       <span className="search-icon">⌕</span>
       <input
         value={text}
-        placeholder="Text or hash"
+        placeholder={mode.placeholder}
         spellCheck={false}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
@@ -148,6 +244,7 @@ function SearchBox({ filter, onFilter }: Pick<Props, "filter" | "onFilter">) {
       >
         Cc
       </button>
+      <ModeMenu mode={mode} onPick={(m) => onFilter({ ...filter, search: m, text: text.trim() || null })} />
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import Toolbar from "./Toolbar";
 import RefLabels from "./RefLabels";
 import { loadView, rowColumns, saveView, type ViewOptions } from "./ViewMenu";
@@ -20,6 +21,7 @@ import {
   type RefLabel,
   type Refs,
   type Repo,
+  type SearchProgress,
 } from "../types";
 
 // The log: a virtualized list of 20 px rows with the lanes painted on a canvas behind the
@@ -104,6 +106,8 @@ export default function LogView({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  /** A search of the code under way (git log -S or -G): when it started, what it has found. */
+  const [searching, setSearching] = useState<{ started: number; found: number } | null>(null);
   const [view, setView] = useState<ViewOptions>(loadView);
   const [sel, setSel] = useState<Selection>(NOTHING);
   const [viewport, setViewport] = useState({ first: 0, height: 600 });
@@ -211,7 +215,24 @@ export default function LogView({
     setNotice(null);
     // Another repo: show its loading state instead of the old rows.
     if (!samePath) setSummary(null);
-    invoke<GraphSummary>("graph_load", { path: repo.path, filter: JSON.parse(filterJson), reload })
+    const asked = JSON.parse(filterJson) as LogFilter;
+    let done = false;
+    let unlisten: (() => void) | null = null;
+    if (asked.text && asked.search !== "message") {
+      // A search of the code takes seconds to minutes: count what git has found so far.
+      setSearching({ started: Date.now(), found: 0 });
+      listen<SearchProgress>("graph-search", (e) => {
+        const p = e.payload;
+        if (cancelled || p.path !== repo.path || p.text !== asked.text || p.search !== asked.search) return;
+        setSearching((s) => (s ? { ...s, found: p.found } : s));
+      }).then((un) => {
+        if (cancelled) un();
+        else unlisten = un;
+      });
+    } else {
+      setSearching(null);
+    }
+    invoke<GraphSummary>("graph_load", { path: repo.path, filter: asked, reload })
       .then(async (s) => {
         const wanted = topOid ? [...keep, topOid] : keep;
         const found = wanted.length ? await invoke<(number | null)[]>("graph_find", { key: s.key, oids: wanted }) : [];
@@ -239,12 +260,17 @@ export default function LogView({
         setSummary(null);
       })
       .finally(() => {
+        done = true;
         if (cancelled) return;
         loadingRef.current = false;
         setLoading(false);
+        setSearching(null);
       });
     return () => {
       cancelled = true;
+      unlisten?.();
+      // The search changed, or the repo: stop git rather than let it read the rest.
+      if (!done) invoke("graph_cancel", { path: repo.path, filter: asked }).catch(() => {});
     };
   }, [repo.path, repo.id, filterJson, version, manual, resetCache, rowAt, selectedOids, takeMoved]);
 
@@ -616,6 +642,7 @@ export default function LogView({
         me={me}
         summary={summary}
         loading={loading}
+        searching={searching}
         view={view}
         onView={changeView}
         onRefresh={refresh}
