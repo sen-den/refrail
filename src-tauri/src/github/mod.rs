@@ -5,7 +5,8 @@
 //! (the OS keychain: Windows Credential Manager, macOS Keychain, Secret Service); `gh auth
 //! token`. Requests go to GitHub's GraphQL API, two at a time. A commit's checks are cached in
 //! the store once they cannot change any more; the finalize gate always asks again, since a
-//! failed check can be re-run.
+//! failed check can be re-run. A GitHub Actions job's log comes from the REST API (see
+//! `Github::actions_log`), and the token goes nowhere but GitHub's API host.
 
 pub mod query;
 
@@ -23,6 +24,7 @@ use crate::git::{self, Limiter, git};
 use crate::store::{CachedCi, Store};
 
 const API: &str = "https://api.github.com/graphql";
+const REST: &str = "https://api.github.com";
 const KEYCHAIN_SERVICE: &str = "refrail";
 const KEYCHAIN_USER: &str = "github.com";
 /// Checks still running are asked again after this long.
@@ -37,6 +39,8 @@ const PRS_TTL: Duration = Duration::from_secs(60);
 /// Pages of 100 open pull requests read at most.
 const PR_PAGES: usize = 3;
 const TIMEOUT: Duration = Duration::from_secs(20);
+/// A job's log may be large and its storage host slow.
+const LOG_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// GitHub requests at once, across the app.
 static LIMITER: Limiter = Limiter::new(2);
@@ -225,7 +229,11 @@ impl std::fmt::Display for GithubError {
 pub struct Github {
     store: Arc<Store>,
     agent: ureq::Agent,
+    /// Follows no redirects: a job's log is fetched from where GitHub points, without the token.
+    plain: ureq::Agent,
     api: String,
+    /// The REST API's base: `https://api.github.com`.
+    rest: String,
     /// None until looked for; then the token, or None when there is none.
     token: Mutex<Option<Option<Token>>>,
     last_error: Mutex<Option<String>>,
@@ -236,12 +244,27 @@ pub struct Github {
 }
 
 impl Github {
-    /// `REFRAIL_GITHUB_API` points it at another GraphQL endpoint (a test server).
+    /// `REFRAIL_GITHUB_API` points it at another GraphQL endpoint (a test server), and
+    /// `REFRAIL_GITHUB_REST` at another REST base.
     pub fn new(store: Arc<Store>) -> Github {
         let api = std::env::var("REFRAIL_GITHUB_API")
             .ok()
             .filter(|a| !a.is_empty())
             .unwrap_or_else(|| API.to_string());
+        let rest = std::env::var("REFRAIL_GITHUB_REST")
+            .ok()
+            .filter(|a| !a.is_empty())
+            .unwrap_or_else(|| REST.to_string())
+            .trim_end_matches('/')
+            .to_string();
+        let plain = ureq::Agent::config_builder()
+            .timeout_global(Some(LOG_TIMEOUT))
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .user_agent("refrail")
+            .proxy(ureq::Proxy::try_from_env())
+            .build()
+            .into();
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(TIMEOUT))
             .http_status_as_error(false)
@@ -252,7 +275,9 @@ impl Github {
         Github {
             store,
             agent,
+            plain,
             api,
+            rest,
             token: Mutex::new(None),
             last_error: Mutex::new(None),
             repos: Mutex::new(HashMap::new()),
@@ -263,7 +288,7 @@ impl Github {
 
     /// A client of `api` with a fixed token, for tests: it never looks for a real one.
     #[cfg(test)]
-    fn for_test(store: Arc<Store>, api: String, token: &str) -> Github {
+    pub(crate) fn for_test(store: Arc<Store>, api: String, token: &str) -> Github {
         let g = Github::new(store);
         let g = Github { api, ..g };
         *lock(&g.token) = Some(Some(Token {
@@ -272,6 +297,12 @@ impl Github {
             login: Some("tester".into()),
         }));
         g
+    }
+
+    /// The same client with REST calls going to `rest`, for tests.
+    #[cfg(test)]
+    pub(crate) fn with_rest(self, rest: String) -> Github {
+        Github { rest, ..self }
     }
 
     /// The GitHub repo behind a checkout, remembered per path.
@@ -514,6 +545,79 @@ impl Github {
         let threads = Arc::new(all);
         lock(&self.threads).insert(key, (Instant::now(), head.clone(), Arc::clone(&threads)));
         Ok((head, threads))
+    }
+
+    /// A GitHub Actions job's log, its last `max` bytes, and how many bytes before them were
+    /// left out. GitHub answers with a redirect to a storage host; it is followed by hand,
+    /// without the `Authorization` header, so the token never leaves GitHub's API host.
+    pub fn actions_log(
+        &self,
+        owner: &str,
+        name: &str,
+        job: u64,
+        max: usize,
+    ) -> Result<(String, usize), GithubError> {
+        let token = self.token().ok_or(GithubError::NotConnected)?;
+        let url = format!("{}/repos/{owner}/{name}/actions/jobs/{job}/logs", self.rest);
+        let location = {
+            let _permit = LIMITER.acquire();
+            let resp = self
+                .plain
+                .get(&url)
+                .header("Authorization", &format!("Bearer {}", token.value))
+                .header("Accept", "application/vnd.github+json")
+                .call()
+                .map_err(|e| GithubError::Network(e.to_string()))?;
+            match resp.status().as_u16() {
+                301 | 302 | 303 | 307 | 308 => resp
+                    .headers()
+                    .get("location")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string)
+                    .ok_or_else(|| GithubError::Api("a redirect without a location".into()))?,
+                401 => return Err(GithubError::Rejected),
+                404 | 410 => {
+                    return Err(GithubError::Api(format!(
+                        "there is no log of job {job} (yet, or any more)"
+                    )));
+                }
+                s => return Err(GithubError::Api(format!("HTTP {s} for job {job}'s log"))),
+            }
+        };
+        let location = if location.starts_with('/') {
+            let origin = self
+                .rest
+                .splitn(4, '/')
+                .take(3)
+                .collect::<Vec<_>>()
+                .join("/");
+            format!("{origin}{location}")
+        } else {
+            location
+        };
+        let local = ["http://127.0.0.1", "http://localhost", "http://[::1]"]
+            .iter()
+            .any(|p| location.starts_with(p));
+        if !location.starts_with("https://") && !local {
+            return Err(GithubError::Api(
+                "GitHub pointed the log at a plain HTTP address; it is not followed".into(),
+            ));
+        }
+        // No Authorization header here: the storage host's address carries its own signature.
+        let mut resp = self
+            .plain
+            .get(&location)
+            .call()
+            .map_err(|e| GithubError::Network(e.to_string()))?;
+        if resp.status().as_u16() != 200 {
+            return Err(GithubError::Api(format!(
+                "the log's storage answered HTTP {}",
+                resp.status().as_u16()
+            )));
+        }
+        let (bytes, left_out) = crate::cilog::read_tail(resp.body_mut().as_reader(), max)
+            .map_err(|e| GithubError::Network(e.to_string()))?;
+        Ok((String::from_utf8_lossy(&bytes).into_owned(), left_out))
     }
 
     /// The CI of each commit (None: it has no checks). Cached answers are used unless `fresh`;

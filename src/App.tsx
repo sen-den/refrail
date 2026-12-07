@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -14,6 +14,9 @@ import HistoryView, { historyTabTitle, type HistoryTab } from "./diff/HistoryVie
 import ComparePicker from "./ComparePicker";
 import StatsView, { type StatsScope } from "./stats/StatsView";
 import GithubDialog from "./GithubDialog";
+import WoodpeckerDialog from "./WoodpeckerDialog";
+import CiLogView, { ciLogTabTitle, type CiLogTab } from "./ci/CiLogView";
+import { CiLogContext, type CiLogActions } from "./github";
 import CatchUp from "./claude/CatchUp";
 import ClaudeDialog from "./claude/ClaudeDialog";
 import RootsDialog from "./RootsDialog";
@@ -30,6 +33,8 @@ import {
   type GitInfo,
   type GithubRepo,
   type GithubStatus,
+  type LogRef,
+  type TokenHost,
   type ClaudeStatus,
   type Identity,
   type LogFilter,
@@ -58,7 +63,7 @@ function loadHidden(repoId: string): string[] {
   }
 }
 /** "Log", "Stats", "Console", a Diff tab as `diff:<id>` or a History tab as `history:<id>`. */
-type Tab = (typeof TABS)[number] | `diff:${number}` | `history:${number}`;
+type Tab = (typeof TABS)[number] | `diff:${number}` | `history:${number}` | `log:${number}`;
 /** Diff tabs kept open at most; opening another closes the oldest. */
 const MAX_DIFF_TABS = 10;
 /** Bases a branch is compared with, the first one the repo has. */
@@ -205,6 +210,9 @@ export default function App() {
   const [tab, setTab] = useState<Tab>("Log");
   const [diffTabs, setDiffTabs] = useState<DiffTab[]>([]);
   const [historyTabs, setHistoryTabs] = useState<HistoryTab[]>([]);
+  const [logTabs, setLogTabs] = useState<CiLogTab[]>([]);
+  /** The Woodpecker server whose token dialog is open, and what to do once a token is saved. */
+  const [tokenFor, setTokenFor] = useState<{ server: TokenHost; then?: () => void } | null>(null);
   const diffTabId = useRef(0);
   const [discovery, setDiscovery] = useState<Discovery | null>(null);
   const [repos, setRepos] = useState<Repo[] | null>(null);
@@ -477,9 +485,10 @@ export default function App() {
     setRefs(null);
     setSelection([]);
     setJump(null);
-    // Diffs and histories belong to the repo they were opened in.
+    // Diffs, histories and CI logs belong to the repo they were opened in.
     setDiffTabs([]);
     setHistoryTabs([]);
+    setLogTabs([]);
     setTab("Log");
   };
 
@@ -548,6 +557,29 @@ export default function App() {
     (path: string, rev: string, from: number, to: number) => openHistory(path, rev, [from, to]),
     [openHistory],
   );
+
+  /** A check's log in its own tab; the same check of the same commit goes back to its tab. */
+  const openLog = useCallback((log: LogRef) => {
+    setLogTabs((tabs) => {
+      const same = tabs.find((t) => t.log.oid === log.oid && t.log.check.name === log.check.name);
+      if (same) {
+        setTab(`log:${same.id}`);
+        return tabs;
+      }
+      const id = ++diffTabId.current;
+      setTab(`log:${id}`);
+      return [...tabs, { id, log }].slice(-MAX_DIFF_TABS);
+    });
+  }, []);
+  const ciActions: CiLogActions = useMemo(
+    () => ({ openLog, addToken: (server: TokenHost, then?: () => void) => setTokenFor({ server, then }) }),
+    [openLog],
+  );
+
+  const closeLog = (id: number) => {
+    setLogTabs((tabs) => tabs.filter((t) => t.id !== id));
+    if (tab === `log:${id}`) setTab("Log");
+  };
 
   const closeHistory = (id: number) => {
     setHistoryTabs((tabs) => tabs.filter((t) => t.id !== id));
@@ -669,6 +701,7 @@ export default function App() {
   const treeColumn = treeFolded ? 22 : treeWidth;
 
   return (
+    <CiLogContext.Provider value={ciActions}>
     <div
       className="app"
       style={{
@@ -743,6 +776,16 @@ export default function App() {
                 {historyTabTitle(t, historyTabs)}
               </button>
               <button className="tab-close" title="Close" onClick={() => closeHistory(t.id)}>
+                ×
+              </button>
+            </span>
+          ))}
+          {!projectScope && logTabs.map((t) => (
+            <span key={t.id} className={tab === `log:${t.id}` ? "tab diff active" : "tab diff"} title={`${t.log.check.name} on ${t.log.oid.slice(0, 8)}`}>
+              <button className="tab-name" onClick={() => setTab(`log:${t.id}`)}>
+                {ciLogTabTitle(t, logTabs)}
+              </button>
+              <button className="tab-close" title="Close" onClick={() => closeLog(t.id)}>
                 ×
               </button>
             </span>
@@ -852,6 +895,16 @@ export default function App() {
                 <HistoryView repo={selected} tab={t} onJump={onJump} onOpenCommit={openBlamed} github={ghRepo} onLineHistory={openLineHistory} />
               </div>
             ))}
+        {selected &&
+          !selected.error &&
+          !projectScope &&
+          logTabs
+            .filter((t) => tab === `log:${t.id}`)
+            .map((t) => (
+              <div key={t.id} className="tab-body">
+                <CiLogView tab={t} onAddToken={ciActions.addToken} />
+              </div>
+            ))}
       </main>
       {!wide && <Splitter width={detailsWidth} onWidth={setDetailsWidth} invert />}
 
@@ -887,6 +940,7 @@ export default function App() {
         />
       )}
       {ghDialog && <GithubDialog status={ghStatus} onStatus={setGhStatus} onClose={() => setGhDialog(false)} />}
+      {tokenFor && <WoodpeckerDialog server={tokenFor.server} onSaved={() => tokenFor.then?.()} onClose={() => setTokenFor(null)} />}
       {claudeDialog && <ClaudeDialog status={claudeStatus} onStatus={setClaudeStatus} onClose={() => setClaudeDialog(false)} />}
       {rootsDialog && <RootsDialog onClose={() => setRootsDialog(false)} onSaved={scan} />}
 
@@ -910,5 +964,6 @@ export default function App() {
         )}
       </footer>
     </div>
+    </CiLogContext.Provider>
   );
 }

@@ -60,6 +60,9 @@ pub struct Check {
     pub name: String,
     pub state: CiState,
     pub url: Option<String>,
+    /// A check run's id (`databaseId`): a GitHub Actions job's id, for its log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
 }
 
 /// A commit's checks, rolled up as GitHub rolls them up.
@@ -165,7 +168,7 @@ pub fn checks_query(oids: &[String]) -> String {
       totalCount
       nodes {{
         __typename
-        ... on CheckRun {{ name status conclusion detailsUrl }}
+        ... on CheckRun {{ name status conclusion detailsUrl databaseId }}
         ... on StatusContext {{ context state targetUrl }}
       }}
     }}
@@ -244,12 +247,14 @@ fn parse_context(node: &Value) -> Option<Check> {
                 name: text("name")?.to_string(),
                 state,
                 url: text("detailsUrl").map(str::to_string),
+                id: node.get("databaseId").and_then(Value::as_u64),
             })
         }
         "StatusContext" => Some(Check {
             name: text("context")?.to_string(),
             state: status_state(text("state").unwrap_or("PENDING")),
             url: text("targetUrl").map(str::to_string),
+            id: None,
         }),
         _ => None,
     }
@@ -401,7 +406,7 @@ mod tests {
             "c0": { "oid": a, "committedDate": "2026-11-30T09:12:44Z", "statusCheckRollup": {
                 "state": "FAILURE",
                 "contexts": { "totalCount": 3, "nodes": [
-                    { "__typename": "CheckRun", "name": "tests", "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": "https://x/1" },
+                    { "__typename": "CheckRun", "name": "tests", "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": "https://x/1", "databaseId": 4242 },
                     { "__typename": "CheckRun", "name": "lint", "status": "IN_PROGRESS", "conclusion": null, "detailsUrl": null },
                     { "__typename": "StatusContext", "context": "deploy/preview", "state": "SUCCESS", "targetUrl": "https://x/2" }
                 ]}
@@ -423,6 +428,8 @@ mod tests {
         assert_eq!(failing.named(CiState::Failure), vec!["tests"]);
         assert_eq!(failing.named(CiState::Pending), vec!["lint"]);
         assert_eq!(failing.checks[2].url.as_deref(), Some("https://x/2"));
+        assert_eq!(failing.checks[0].id, Some(4242), "a check run's id");
+        assert_eq!(failing.checks[2].id, None, "a commit status has none");
         assert!(!failing.settled(), "a check is still running");
         assert_eq!(found[0].committed, 1_796_029_964);
         assert_eq!(found[1].ci, None);

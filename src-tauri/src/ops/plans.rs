@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use super::{Check, Choice, Draft, FollowUp, Link, Request, Step, checked_out};
+use crate::cilog::LogRef;
 use crate::git::{self, GitError, git};
 use crate::github::{Ci, CiSource, CiState};
 use crate::merge;
@@ -157,6 +158,10 @@ fn ci_links(found: &Ci, commit: Option<String>, tip: &str) -> Vec<Link> {
                 label: c.name.clone(),
                 url: c.url.clone()?,
                 ci: Some(c.state),
+                log: Some(LogRef {
+                    oid: tip.to_string(),
+                    check: c.clone(),
+                }),
             })
         })
         .collect();
@@ -165,6 +170,7 @@ fn ci_links(found: &Ci, commit: Option<String>, tip: &str) -> Vec<Link> {
             label: format!("{} on GitHub", short(tip)),
             url,
             ci: None,
+            log: None,
         });
     }
     links
@@ -1559,6 +1565,7 @@ mod tests {
                     name: n.to_string(),
                     state,
                     url: None,
+                    id: None,
                 })
                 .collect(),
             total: names.len() as u32,
@@ -1701,11 +1708,21 @@ mod tests {
                     label: "build".into(),
                     url: "https://ci.example/pipeline/7".into(),
                     ci: Some(CiState::Pending),
+                    log: Some(LogRef {
+                        oid: tip.clone(),
+                        check: Check {
+                            name: "build".into(),
+                            state: CiState::Pending,
+                            url: Some("https://ci.example/pipeline/7".into()),
+                            id: None,
+                        },
+                    }),
                 },
                 Link {
                     label: format!("{} on GitHub", &tip[..8]),
                     url: format!("https://github.com/o/r/commit/{tip}"),
                     ci: None,
+                    log: None,
                 },
             ]
         );

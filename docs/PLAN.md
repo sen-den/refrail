@@ -336,7 +336,7 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
       - Checks still running are asked again after a minute.
       - A failure, and a commit with no checks, are asked again after 10 minutes, since a failed check may be re-run.
       - A day after the commit nothing changes any more (a CI that skipped it, a status nobody finished, a failure nobody re-ran), so it is kept as it is.
-    - The mark is ✓, ✗ or ● in the status colors, with every check in its tooltip. Clicking it opens the failing check, or the commit on GitHub. Since 2026-12-04 a running check's own page comes before the commit's: a Woodpecker build is a commit status whose target is its pipeline, so ● opens the pipeline.
+    - The mark is ✓, ✗ or ● in the status colors, with every check in its tooltip. Clicking it opens the failing check, or the commit on GitHub. Since 2026-12-04 a running check's own page comes before the commit's: a Woodpecker build is a commit status whose target is its pipeline, so ● opens the pipeline. Since phase 33 a click opens a popover of the checks instead, with each one's page and log (see "CI logs" below).
   - **Branch board.** Two more columns:
     - PR: the open pull request of the repo's own branch of that name, not a fork's, with draft and review state.
     - CI: the CI of each tip; the trunk's tip gets its mark in the line above the table.
@@ -356,6 +356,13 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
     - Listed above the file instead, each with where it is: an outdated thread ("outdated, was line 3"), a thread whose line is not in this diff, and, when the tab's head is not the pull request's head, every thread, under "for 0536bf2d; the branch has moved since".
     - A click opens a card: each comment's author, time and text, the text plain (never rendered as HTML or Markdown), "Resolved" and "Outdated" badges, and "Open on GitHub to reply". Replies are written on GitHub.
     - "All differences" tabs show none: GitHub numbers a thread's lines on the three-dot diff.
+  - **CI logs.** Since phase 33 a failed or running check's log is read in refrail.
+    - A click on a CI mark opens a popover rather than the browser. It lists each check with its mark, then "Show log" for a check that has not passed and whose log refrail can read, "Add a token…" for a Woodpecker server without one, "Open ↗", and the commit on GitHub. The Finalize dialog's check links have "Show log" too, which closes the dialog.
+    - A log opens in a tab of its own, "<check> log" (with the commit when two tabs show the same check), kept per repo like the compare tabs. Its sections are the job's steps, the failing ones first and open, the rest folded. ANSI codes are removed, error lines are marked, and the head says where it failed. Find (Ctrl+F; Enter, Shift+Enter or F3), ⟳ to read it again, and Open in browser.
+    - **GitHub Actions.** A check run's `databaseId` is its job. The log is REST `GET /repos/{owner}/{name}/actions/jobs/{id}/logs` with the GitHub token. Its redirect is followed by hand, without the `Authorization` header, so the token stays on api.github.com; `REFRAIL_GITHUB_REST` points the REST calls at another server. GitHub serves a job's log only once the job ends, so a running job says so and leaves it to the browser.
+    - **Woodpecker.** A commit status whose target is `<host>/repos/<id>/pipeline/<n>[/<pid>]`. `GET /api/repos/<id>/pipelines/<n>` gives the workflows and their steps; the address's `<pid>` is a workflow's or a step's, and picks that workflow's steps. Each step's log is `GET /api/repos/<id>/logs/<n>/<step id>`, lines in base64. A failed step ends with "Error: exit code N".
+    - **Tokens.** A Woodpecker personal access token per host, saved from a dialog in the OS keychain (service `refrail`, user `woodpecker <host>`) once `GET /api/user` names whose it is. "Woodpecker token…" in a log's head opens the same dialog, which also forgets it. It is sent only to its own host, only over HTTPS (localhost excepted), and never along a redirect. Without one the popover offers to add it, and the browser still works.
+    - **Limits.** The last 5 MB of a log; when a pipeline's steps run over that, the failing ones are kept first, and what was left out is said. Finished checks' logs are kept in memory (the last 10); a running check's log is read again on ⟳.
 
 ### Claude hooks
 
@@ -824,6 +831,42 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
     - Found and fixed in the check: "#7 ↗" and "Open on GitHub to reply" were drawn as gray default buttons, since refrail has no global style for link buttons; they are link-colored text now.
   - **Done when**, checked read only through `gh api graphql` on public pull requests rather than in refrail, which would need a real token in a check build: a RIGHT thread's `line` is the head file's line (cli/cli#15252: line 472 of `internal/identity/helpers.go` at the head is the line its hunk ends on), and a LEFT thread's is the merge base's (python/cpython#163139: lines 11 and 293 of `Lib/shlex.py`). That is how a "Since they parted" tab numbers its two sides.
   - **Differs from the plan:** the pull request is found by the branch's name, so a local branch and its origin copy both get it. A thread whose line is outside the diff's hunks is listed too, as "line N, not in this diff". "All differences" tabs show no threads. A thread shows its first 50 comments and "and N more on GitHub". The file list counts each file's comments.
+- [x] Phase 33: CI logs, from GitHub Actions and Woodpecker (see GitHub).
+  - **Core.**
+    - `src-tauri/src/cilog.rs`. `source_of` tells a GitHub Actions job (its `detailsUrl`, `/actions/runs/<run>/job/<job>`, or the check run's `databaseId`) from a Woodpecker pipeline. `plain` removes ANSI codes (CSI and OSC) and keeps what follows the last carriage return. `actions_sections` splits a job's log at `##[group]Run`, "Post job cleanup." and "Cleaning up orphan processes", and turns `##[error]` and the other markers into words. `read_tail` keeps the last 5 MB, and `CiLogs` keeps finished logs.
+    - `Github::actions_log` takes the redirect without following it (`max_redirects(0)`) and asks the storage host with no token.
+    - `src-tauri/src/woodpecker.rs`: the address, the pipeline and log parsers, a `Tokens` trait over the keychain (in memory for tests), and a client that refuses plain HTTP to a real host and every redirect, two requests at a time.
+    - Commands `ci_log`, `ci_log_sources`, `woodpecker_save_token`, `woodpecker_token_saved` and `woodpecker_forget_token`. A Finalize plan's check `Link` carries its check, so the dialog can open the log.
+    - `examples/ci_log.rs` reads one check's log, as the app does, from a check's page.
+  - **UI.** The popover of `CiMark` (`src/github.tsx`); `src/ci/CiLogView.tsx` (a virtual list of sections and lines, find, the problem box); `src/WoodpeckerDialog.tsx`; "Show log" in the Finalize dialog.
+  - 198 tests in all, six new, and the check-run parser test reads `databaseId`:
+    - GitHub's redirect followed without the token (the storage host sees no `Authorization`), the failing step first;
+    - a Woodpecker pipeline and two steps' logs;
+    - a Woodpecker token refused for a host it was not saved for, and plain HTTP refused for a real host;
+    - the 5 MB tail, and the budget kept for the failing steps first;
+    - a pipeline's address, and plain HTTP refused;
+    - base64 log lines, and a workflow's steps picked by a pid.
+  - Checked in a release build (screenshots in `output/phase33/`, not committed) against three fake servers: GitHub (GraphQL and REST), a log storage host, and Woodpecker, which answers only `wp-sandbox-token`. `theta`'s `feature/retakes` has a failed Actions job, a running one, a failed Woodpecker build and a passed preview; a new `feature/red-ci`, one commit ahead of main, has the same.
+    - The ✗ mark's popover: tests "Show log", lint (●) "Show log", the Woodpecker build "Add a token…", the preview only "Open ↗".
+    - The tests log: "failed in Run python -m pytest -q", 140 lines, open above the folded steps; `FAILED` and "Error: Process completed with exit code 1." marked. "assert" found 4 times and Enter went to the second; Ctrl+F focused the find box.
+    - The running lint job: "GitHub serves a job's log once the job ends; lint is still running, so watch it in the browser."
+    - The token dialog: a wrong token was "turned down", and the right one "Saved: the token is maria's." The build's log: "failed in test", the test step open and ending in "Error: exit code 2", then clone, lint and the skipped deploy, folded.
+    - Finalize of `feature/red-ci`: blocked by CI, each check's link with "Show log"; the Woodpecker one closed the dialog and opened the log.
+    - "Woodpecker token…", then Forget: "Forgotten: no token is saved for this server." ⟳ then asked for a token again, with the last log still shown under it.
+    - The fake servers' log: the storage host was asked with no `Authorization`, Woodpecker got only its own token, and no Woodpecker request went out while no token was saved. Windows Credential Manager listed the token's entry while it was saved and none after Forget (`cmdkey /list`).
+    - Found and fixed in the check: two tabs of one check on two commits had the same title (they name the commit now), and the find box squeezed the check's name to a few letters (the box gives way first now).
+  - **Done when.**
+    - GitHub Actions: `cargo run --example ci_log -- https://github.com/cli/cli/actions/runs/47558128220/job/145792945674` read a public failed job with the author's GitHub token, through api.github.com and its redirect. It came out as "✗ Run go mod tidy -diff (failure, 141 lines)" first, then the five other steps, ending in "Error: Process completed with exit code 1."
+    - Woodpecker: the routes, the `Bearer` header, the base64 lines and the pids were checked against the source of the version the team runs (3.18.1, from its `/version`, read without a token). Reading a real pipeline waits for the author's token (stop and ask): save it in the app, then `cargo run --example ci_log -- https://<host>/repos/<id>/pipeline/<n>`.
+  - **Differs from the plan:**
+    - The number after the pipeline in a Woodpecker address is a workflow's or a step's pid, not a step id; the step ids come from the pipeline.
+    - A click on the mark opens the popover instead of the browser, and "Show log" in the Finalize dialog closes it.
+    - GitHub serves no log of a running job, so a running Actions job says so; ⟳ reads a running Woodpecker step again.
+    - Log tabs are per repo, closed on a repo change like the compare tabs.
+    - The 5 MB budget keeps the failing steps first.
+    - A saved token can be forgotten from "Woodpecker token…" in the log's head (`woodpecker_token_saved` tells the dialog whether one is saved), and the dialog checks a token with `/api/user` before saving it.
+    - The "Error: exit code N" line is refrail's: Woodpecker's log does not say it.
+    - An `http://` Woodpecker address on a real host shows "no log here" in the popover, before anything is asked.
 
 ## From daily use after M2 (2026-12-01)
 
@@ -1209,7 +1252,7 @@ Written for whoever builds the next phase, agent or person, starting with no oth
 - **Check.** The fake server with a pull request on `theta`'s `feature/retakes` and four threads (resolved, outdated, on a removed line, on an added range): each where it belongs, in both viewers.
 - **Done when** a thread's lines in refrail match its lines on GitHub's own diff (checked once, read only, on a pull request of a real repo).
 
-### 33. CI logs (3–4 hours)
+### 33. CI logs (3–4 hours; done, see Progress)
 
 - **What.** A failed or running check's log read in refrail. "Show log" in the CI popover (the log row's mark and the Finalize dialog) opens a log tab:
   - the failing step first;

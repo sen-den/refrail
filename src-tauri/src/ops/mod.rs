@@ -22,6 +22,7 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
+use crate::cilog::LogRef;
 use crate::console::{Console, ConsoleEntry, EntryKind};
 use crate::discovery::parse_worktree_list;
 use crate::git::{GitError, git};
@@ -92,6 +93,8 @@ pub struct Link {
     pub url: String,
     /// A check's state, for its mark.
     pub ci: Option<CiState>,
+    /// The check and its commit, for "Show log".
+    pub log: Option<LogRef>,
 }
 
 #[derive(Debug, Clone, Serialize)]

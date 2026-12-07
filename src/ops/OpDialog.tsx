@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { ClaudeStatus, Identity, OpLink, OpPlan, OpRequest, OpResult, OpStepEvent, Refs, Repo } from "../types";
+import type { ClaudeStatus, Identity, LogSource, OpLink, OpPlan, OpRequest, OpResult, OpStepEvent, Refs, Repo } from "../types";
 import { loadFavorites, pickTargets } from "../branches";
 import Review from "../claude/Review";
-import { ciMark, open } from "../github";
+import { CiLogContext, ciMark, open } from "../github";
 
 // The operation dialog: what an operation will do and the exact git commands it runs, before
 // anything runs (invariant 4). The plan comes from Rust; Run executes exactly that plan, step
@@ -87,25 +87,46 @@ function PickForm({ repo, request, refs, me, onChange }: PickFormProps) {
   );
 }
 
-/** The pages a plan points at: a check's own page (a pipeline), the commit on GitHub. */
-function Links({ links }: { links: OpLink[] }) {
+/**
+ * The pages a plan points at: a check's own page (a pipeline), the commit on GitHub. A check
+ * whose log refrail can read also has "Show log", which opens its tab and closes the dialog.
+ */
+function Links({ links, onClose }: { links: OpLink[]; onClose: () => void }) {
+  const actions = useContext(CiLogContext);
+  const [readable, setReadable] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    const checks = links.filter((l) => l.log).map((l) => l.log!.check);
+    if (checks.length === 0) return;
+    invoke<LogSource[]>("ci_log_sources", { checks })
+      .then((sources) => setReadable(new Set(checks.filter((_, i) => sources[i]?.kind).map((c) => c.name))))
+      .catch(() => {});
+  }, [links]);
   if (links.length === 0) return null;
   return (
     <div className="op-links">
       {links.map((l) => (
-        <button
-          key={l.url}
-          className="link op-link"
-          title={`${l.ci ? `${l.label}: ${ciMark(l.ci).word}\n` : ""}${l.url}`}
-          onClick={() => open(l.url)}
-        >
-          {l.ci && (
-            <span className={`op-link-ci ${l.ci}`} aria-label={`CI ${ciMark(l.ci).word}`}>
-              {ciMark(l.ci).icon}
-            </span>
+        <span key={l.url} className="op-link-group">
+          <button className="link op-link" title={`${l.ci ? `${l.label}: ${ciMark(l.ci).word}\n` : ""}${l.url}`} onClick={() => open(l.url)}>
+            {l.ci && (
+              <span className={`op-link-ci ${l.ci}`} aria-label={`CI ${ciMark(l.ci).word}`}>
+                {ciMark(l.ci).icon}
+              </span>
+            )}
+            {l.label} ↗
+          </button>
+          {l.log && actions && readable.has(l.log.check.name) && (
+            <button
+              className="link op-link op-link-log"
+              title={`Read ${l.label}'s log in refrail`}
+              onClick={() => {
+                actions.openLog(l.log!);
+                onClose();
+              }}
+            >
+              Show log
+            </button>
           )}
-          {l.label} ↗
-        </button>
+        </span>
       ))}
     </div>
   );
@@ -257,11 +278,11 @@ export default function OpDialog({ repo, request, onClose, onRequest, claude, re
                   {w}
                 </p>
               ))}
-              {!plan.blocked && <Links links={plan.links} />}
+              {!plan.blocked && <Links links={plan.links} onClose={onClose} />}
               {plan.blocked && (
                 <div className="op-blocked">
                   <p>{plan.blocked.reason}</p>
-                  <Links links={plan.links} />
+                  <Links links={plan.links} onClose={onClose} />
                   {plan.blocked.message && (
                     <>
                       <pre className="op-message">{plan.blocked.message}</pre>

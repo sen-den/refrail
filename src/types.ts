@@ -406,7 +406,7 @@ export type OpPlan = {
 };
 
 /** A page an operation points at; `ci` is a check's state, for its mark. */
-export type OpLink = { label: string; url: string; ci: CiState | null };
+export type OpLink = { label: string; url: string; ci: CiState | null; log: LogRef | null };
 
 export type OpStepEvent = { plan: number; index: number; state: "running" | "ok" | "failed"; output: string; ms: number | null };
 
@@ -696,7 +696,25 @@ export type BoardBranch = {
 
 /** A commit's CI, rolled up as GitHub rolls it up (github::Ci). */
 export type CiState = "success" | "failure" | "pending";
-export type CiCheck = { name: string; state: CiState; url: string | null };
+/** A check run or commit status; `id` is a check run's (a GitHub Actions job's). */
+export type CiCheck = { name: string; state: CiState; url: string | null; id?: number };
+
+/** A check whose log to read: the commit, and the check as its CI lists it (cilog::LogRef). */
+export type LogRef = { oid: string; check: CiCheck };
+
+/** A step of a CI log: plain text, the failing ones first. */
+export type LogSection = { title: string; state: string | null; failing: boolean; exitCode: number | null; lines: string[]; leftOut: number };
+
+export type CiLog = { source: string; check: string; url: string | null; running: boolean; sections: LogSection[]; leftOut: number; server: TokenHost | null };
+
+/** A Woodpecker server, by host (`ci.example.org`) and address. */
+export type TokenHost = { host: string; base: string };
+
+/** Why a log could not be read; `tokenFor` names a Woodpecker server that needs a token. */
+export type LogError = { message: string; tokenFor: TokenHost | null };
+
+/** What the CI popover knows about a check's log before reading it. */
+export type LogSource = { kind: "actions" | "woodpecker" | null; host: string | null; base: string | null; token: boolean; refused: string | null };
 export type Ci = { state: CiState; checks: CiCheck[]; total: number };
 
 export type PullRequest = {

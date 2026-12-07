@@ -1,5 +1,8 @@
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import type { Ci, CiState, GithubRepo } from "./types";
+import type { Ci, CiState, GithubRepo, LogRef, LogSource, TokenHost } from "./types";
 
 // GitHub pieces shared by the log, the branch board and the status bar. A CI state always shows
 // as an icon with words in its tooltip, never as color alone.
@@ -31,35 +34,129 @@ export function ciMark(state: CiState): { icon: string; word: string } {
   return MARK[state];
 }
 
-/**
- * Where a click on a CI mark goes: the first failing check's own page, else the first running
- * one's (a pipeline, say), else the commit's page, which lists them all.
- */
-function ciTarget(ci: Ci, repo: GithubRepo, oid: string): { url: string; what: string } {
-  const first = (state: CiState) => ci.checks.find((c) => c.state === state && c.url);
-  const check = first("failure") ?? first("pending");
-  return check?.url ? { url: check.url, what: check.name } : { url: commitUrl(repo, oid), what: "the commit on GitHub" };
-}
-
 export function open(url: string) {
   openUrl(url).catch(() => {});
 }
 
-/** A CI mark; clicking it opens the failing or running check, or the commit on GitHub. */
+/** What a CI mark or a plan's check link can ask the app for: a log tab, a Woodpecker token. */
+export type CiLogActions = {
+  openLog: (log: LogRef) => void;
+  /** Opens the Woodpecker token dialog for `host`; `then` runs once a token is saved. */
+  addToken: (host: TokenHost, then?: () => void) => void;
+};
+
+export const CiLogContext = createContext<CiLogActions | null>(null);
+
+/** A CI mark; clicking it lists the checks, with their logs and pages. */
 export function CiMark({ ci, repo, oid }: { ci: Ci; repo: GithubRepo; oid: string }) {
-  const target = ciTarget(ci, repo, oid);
+  const [at, setAt] = useState<{ x: number; y: number } | null>(null);
   return (
-    <button
-      className={`ci-mark ${ci.state}`}
-      title={`${ciSummary(ci)}\n\nClick to open ${target.what}`}
-      aria-label={`CI ${MARK[ci.state].word}`}
-      onMouseDown={(e) => e.stopPropagation()}
-      onClick={(e) => {
-        e.stopPropagation();
-        open(target.url);
-      }}
-    >
-      {MARK[ci.state].icon}
-    </button>
+    <>
+      <button
+        className={`ci-mark ${ci.state}`}
+        title={`${ciSummary(ci)}\n\nClick for the checks and their logs`}
+        aria-label={`CI ${MARK[ci.state].word}`}
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          setAt(at ? null : { x: e.clientX, y: e.clientY });
+        }}
+      >
+        {MARK[ci.state].icon}
+      </button>
+      {at && createPortal(<CiPopover ci={ci} repo={repo} oid={oid} x={at.x} y={at.y} onClose={() => setAt(null)} />, document.body)}
+    </>
+  );
+}
+
+/** A commit's checks: each with "Show log" when refrail can read it, and its page. */
+function CiPopover({ ci, repo, oid, x, y, onClose }: { ci: Ci; repo: GithubRepo; oid: string; x: number; y: number; onClose: () => void }) {
+  const actions = useContext(CiLogContext);
+  const [sources, setSources] = useState<LogSource[] | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+  const [place, setPlace] = useState({ left: x, top: y + 10 });
+  useEffect(() => {
+    invoke<LogSource[]>("ci_log_sources", { checks: ci.checks })
+      .then(setSources)
+      .catch(() => setSources([]));
+  }, [ci]);
+  useLayoutEffect(() => {
+    const r = box.current?.getBoundingClientRect();
+    if (!r) return;
+    const left = Math.max(8, Math.min(x - 12, window.innerWidth - r.width - 12));
+    const top = y + 10 + r.height > window.innerHeight - 8 ? Math.max(8, y - r.height - 10) : y + 10;
+    setPlace({ left, top });
+  }, [x, y, sources]);
+  useEffect(() => {
+    const escape = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    document.addEventListener("keydown", escape);
+    document.addEventListener("mousedown", onClose);
+    window.addEventListener("blur", onClose);
+    return () => {
+      document.removeEventListener("keydown", escape);
+      document.removeEventListener("mousedown", onClose);
+      window.removeEventListener("blur", onClose);
+    };
+  }, [onClose]);
+
+  return (
+    <div className="ci-pop" ref={box} style={place} role="dialog" aria-label="CI checks" onMouseDown={(e) => e.stopPropagation()}>
+      <div className="ci-pop-head">
+        CI {MARK[ci.state].word} on {oid.slice(0, 8)}
+      </div>
+      {ci.checks.map((c, i) => {
+        const s = sources?.[i];
+        const readable = c.state !== "success" && s?.kind && actions;
+        return (
+          <div key={i} className="ci-pop-row">
+            <span className={`ci-mark ${c.state}`} aria-label={MARK[c.state].word}>
+              {MARK[c.state].icon}
+            </span>
+            <span className="ci-pop-name" title={`${c.name}: ${MARK[c.state].word}`}>
+              {c.name}
+            </span>
+            {readable &&
+              (s.token ? (
+                <button
+                  className="link"
+                  onClick={() => {
+                    actions.openLog({ oid, check: c });
+                    onClose();
+                  }}
+                >
+                  Show log
+                </button>
+              ) : (
+                <button
+                  className="link"
+                  title={`No Woodpecker token is saved for ${s.host}; add one to read its logs here`}
+                  onClick={() => {
+                    actions.addToken({ host: s.host!, base: s.base! }, () => actions.openLog({ oid, check: c }));
+                    onClose();
+                  }}
+                >
+                  Add a token…
+                </button>
+              ))}
+            {s?.refused && (
+              <span className="muted" title={s.refused}>
+                no log here
+              </span>
+            )}
+            {c.url && (
+              <button className="link" title={c.url} onClick={() => open(c.url!)}>
+                Open ↗
+              </button>
+            )}
+          </div>
+        );
+      })}
+      {ci.total > ci.checks.length && <div className="muted ci-pop-more">… and {ci.total - ci.checks.length} more on GitHub</div>}
+      <div className="ci-pop-foot">
+        <button className="link" title={commitUrl(repo, oid)} onClick={() => open(commitUrl(repo, oid))}>
+          {oid.slice(0, 8)} on GitHub ↗
+        </button>
+      </div>
+    </div>
   );
 }

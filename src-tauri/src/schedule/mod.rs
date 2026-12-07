@@ -1085,6 +1085,7 @@ mod tests {
                 name: name.into(),
                 state,
                 url: None,
+                id: None,
             }],
             total: 1,
         }

@@ -1,4 +1,5 @@
 pub mod blame;
+pub mod cilog;
 pub mod claude;
 pub mod code;
 pub mod commit;
@@ -21,6 +22,7 @@ pub mod store;
 pub mod tray;
 pub mod unread;
 pub mod watch;
+pub mod woodpecker;
 pub mod worktree;
 
 #[cfg(test)]
@@ -37,6 +39,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_notification::NotificationExt;
 
+use crate::cilog::{CiLog, CiLogs, LogError, LogRef, LogSource};
 use crate::claude::ClaudeStatus;
 use crate::claude::digest::DigestState;
 use crate::claude::review::ReviewState;
@@ -46,7 +49,7 @@ use crate::commit::{CommitDetails, FileChange};
 use crate::console::{Console, ConsoleEntry, EntryKind};
 use crate::diff::{DiffSpec, FileDiff};
 use crate::discovery::Repo;
-use crate::github::{Ci, CiSource, Github, GithubStatus, PullRequest, RepoId, ReviewThread};
+use crate::github::{Check, Ci, CiSource, Github, GithubStatus, PullRequest, RepoId, ReviewThread};
 use crate::graph::{Author, Graph, GraphSummary, LogFilter, Row};
 use crate::ops::{Ops, Plan, Request, RunResult};
 use crate::projects::Project;
@@ -143,6 +146,7 @@ struct AppState {
     ops: Ops,
     store: Arc<Store>,
     github: Arc<Github>,
+    ci_logs: CiLogs,
     code: Code,
 }
 
@@ -1070,6 +1074,79 @@ async fn github_review_threads(
     .await
 }
 
+/// A failed or running check's log, the failing step first; a finished one from memory
+/// unless `fresh`.
+#[tauri::command]
+async fn ci_log(app: AppHandle, log: LogRef, fresh: bool) -> Result<CiLog, LogError> {
+    let answer = tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AppState>()
+            .ci_logs
+            .read(&log, fresh)
+            .map(|l| l.as_ref().clone())
+    })
+    .await;
+    answer.unwrap_or_else(|e| {
+        Err(LogError {
+            message: e.to_string(),
+            token_for: None,
+        })
+    })
+}
+
+/// What the CI popover says about each check's log: whether refrail can read it, and whether a
+/// Woodpecker server still needs a token.
+#[tauri::command]
+async fn ci_log_sources(app: AppHandle, checks: Vec<Check>) -> Result<Vec<LogSource>, String> {
+    blocking(move || {
+        let logs = &app.state::<AppState>().ci_logs;
+        Ok(checks.iter().map(|c| logs.describe(c)).collect())
+    })
+    .await
+}
+
+/// Checks a Woodpecker token with its server and saves it in the OS keychain for that host;
+/// returns whose token it is.
+#[tauri::command]
+async fn woodpecker_save_token(
+    app: AppHandle,
+    base: String,
+    token: String,
+) -> Result<String, String> {
+    blocking(move || {
+        app.state::<AppState>()
+            .ci_logs
+            .woodpecker()
+            .save_token(&base, &token)
+    })
+    .await
+}
+
+/// Whether a Woodpecker token is saved for a host.
+#[tauri::command]
+async fn woodpecker_token_saved(app: AppHandle, host: String) -> Result<bool, String> {
+    blocking(move || {
+        Ok(app
+            .state::<AppState>()
+            .ci_logs
+            .woodpecker()
+            .has_token(&host.to_ascii_lowercase()))
+    })
+    .await
+}
+
+/// Removes the Woodpecker token saved for a host.
+#[tauri::command]
+async fn woodpecker_forget_token(app: AppHandle, host: String) -> Result<(), String> {
+    blocking(move || {
+        app.state::<AppState>()
+            .ci_logs
+            .woodpecker()
+            .forget_token(&host);
+        Ok(())
+    })
+    .await
+}
+
 /// Whether Claude Code is installed and signed in (`claude --version`, `claude auth status`).
 #[tauri::command]
 async fn claude_status() -> Result<ClaudeStatus, String> {
@@ -1310,6 +1387,10 @@ pub fn run() {
                 ops: Ops::default(),
                 code,
                 store,
+                ci_logs: CiLogs::new(
+                    Arc::clone(&github),
+                    woodpecker::Woodpecker::new(Box::new(woodpecker::Keychain)),
+                ),
                 github,
             });
             Ok(())
@@ -1364,6 +1445,11 @@ pub fn run() {
             github_checks,
             github_board,
             github_review_threads,
+            ci_log,
+            ci_log_sources,
+            woodpecker_save_token,
+            woodpecker_token_saved,
+            woodpecker_forget_token,
             claude_status,
             claude_sign_in,
             claude_hand_off,
