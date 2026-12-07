@@ -566,6 +566,22 @@ async fn file_history(
     .await
 }
 
+/// The commits that changed lines `start` to `end` of a file as they are at `rev`, each with only
+/// that part of its diff (`git log -L`).
+#[tauri::command]
+async fn line_history(
+    path: String,
+    rev: String,
+    file: String,
+    start: u32,
+    end: u32,
+) -> Result<history::LineHistory, String> {
+    blocking(move || {
+        history::line_history(Path::new(&path), &rev, &file, start, end).map_err(|e| e.to_string())
+    })
+    .await
+}
+
 /// A picture at one side of a section of a file's diff, as raw bytes (an ArrayBuffer in the UI,
 /// no JSON): empty when the side has no commit, refused with a message over the size cap.
 #[tauri::command]
@@ -1170,6 +1186,7 @@ pub fn run() {
             diff_sides,
             diff_picture,
             file_history,
+            line_history,
             commit_on_origin,
             repo_statuses,
             schedule_info,

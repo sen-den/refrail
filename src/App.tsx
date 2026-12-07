@@ -527,19 +527,26 @@ export default function App() {
     [openDiff],
   );
 
-  /** A file's history up to `rev` in its own tab; the same file and revision again goes back to it. */
-  const openHistory = useCallback((path: string, rev: string) => {
+  /**
+   * A file's history up to `rev` in its own tab, or with `lines` the history of those lines; the
+   * same file, lines and revision again go back to their tab.
+   */
+  const openHistory = useCallback((path: string, rev: string, lines: [number, number] | null = null) => {
     setHistoryTabs((tabs) => {
-      const same = tabs.find((t) => t.path === path && t.rev === rev);
+      const same = tabs.find((t) => t.path === path && t.rev === rev && (t.lines?.join() ?? "") === (lines?.join() ?? ""));
       if (same) {
         setTab(`history:${same.id}`);
         return tabs;
       }
       const id = ++diffTabId.current;
       setTab(`history:${id}`);
-      return [...tabs, { id, path, rev }].slice(-MAX_DIFF_TABS);
+      return [...tabs, { id, path, rev, lines }].slice(-MAX_DIFF_TABS);
     });
   }, []);
+  const openLineHistory = useCallback(
+    (path: string, rev: string, from: number, to: number) => openHistory(path, rev, [from, to]),
+    [openHistory],
+  );
 
   const closeHistory = (id: number) => {
     setHistoryTabs((tabs) => tabs.filter((t) => t.id !== id));
@@ -722,7 +729,7 @@ export default function App() {
             </span>
           ))}
           {!projectScope && historyTabs.map((t) => (
-            <span key={t.id} className={tab === `history:${t.id}` ? "tab diff active" : "tab diff"} title={`${t.path} up to ${t.rev}`}>
+            <span key={t.id} className={tab === `history:${t.id}` ? "tab diff active" : "tab diff"} title={`${t.path}${t.lines ? `, lines ${t.lines[0]}–${t.lines[1]}` : ""} up to ${t.rev}`}>
               <button className="tab-name" onClick={() => setTab(`history:${t.id}`)}>
                 {historyTabTitle(t, historyTabs)}
               </button>
@@ -821,6 +828,7 @@ export default function App() {
                   onSpec={(spec) => setDiffSpec(t.id, spec)}
                   github={ghRepo}
                   onHistory={openHistory}
+                  onLineHistory={openLineHistory}
                 />
               </div>
             ))}
@@ -831,7 +839,7 @@ export default function App() {
             .filter((t) => tab === `history:${t.id}`)
             .map((t) => (
               <div key={t.id} className="tab-body">
-                <HistoryView repo={selected} tab={t} onJump={onJump} onOpenCommit={openBlamed} github={ghRepo} />
+                <HistoryView repo={selected} tab={t} onJump={onJump} onOpenCommit={openBlamed} github={ghRepo} onLineHistory={openLineHistory} />
               </div>
             ))}
       </main>

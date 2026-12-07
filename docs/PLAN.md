@@ -131,6 +131,10 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
   - `git log --follow -M --name-status -z <rev> -- <path>`: each commit with its author, date, subject, status and the path the file had in it, a rename with both names. At most 5,000 commits; past them the list says older ones are not listed.
   - Each row shows the subject, then the date, the author, and the path when it differs from the file's path now. ↑ and ↓ (and Page Up/Down, Home, End) step through the list; the viewer keeps its choices and the list is read once. A double-click selects the commit in the Log.
   - The diff is the commit's own, at the file as that commit named it; a pure rename says "No changes to the content". The same file and revision opened again goes back to its tab; two tabs of one file name show their revisions.
+- **Lines' history** since phase 25: lines picked on their numbers in either viewer (a click, Shift+click for a range) offer "History of this line" or "History of these lines" in their right-click menu. The History tab opens in a lines mode, named for the range ("History: marks.py:23–27"), its header saying "lines 23–27 at 5b94a7d6".
+  - `git log -L <from>,<to>:<path>` at the commit of the side the lines were picked on: the left side's numbers are those of the old revision, the right side's of the new one.
+  - Each commit shows only the part of its diff that touched the lines, in the same viewers with blame; ↑ and ↓ step as in a file's history, and the list with its diffs is read once.
+  - At most 1,000 commits, with `SLOW` as the timeout; past them the list says older ones are not listed.
 
 ### Stats
 
@@ -717,6 +721,14 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
     - ↓ stepped through all seven with blame each time (Olga, Ivan, Maria, Petro as each commit had it). The rename showed as "renamed from app\grades.py", "No changes to the content". The older commits showed `app\grades.py`. Home went back to the top. The history was read once for the whole walk (counted from the page's IPC requests), and the viewer stayed unified.
     - "History" in the diff of "the pass mark is 50 now" opened its history up to that commit: 6 commits. The map's card for `app/marks.py` offered "Show history", which went back to the first tab: the trunk's tip is the same commit. With both open, the tabs read "History: marks.py @ 84c461d7" and "@ 5b94a7d6".
   - **Differs from the plan:** the cap (above). The plan's "under the list" is beside it, as its UI part says. A history is read up to the revision it was opened from, not HEAD, so a file deleted since or living on another branch still has one. Page Up/Down, Home and End step too, and a double-click selects the commit in the Log.
+- [x] Phase 25: a lines' history ("From use after phase 19"; see Diffs).
+  - **Core.** `history.rs`: `line_history(repo, rev, path, start, end)` reads `git log -L<start>,<end>:<path> --no-color --no-ext-diff --no-textconv` up to `rev` with `SLOW` as the timeout. Each commit's patch is parsed by the diff parser into a `FileDiff` of one section; its status and path come from the patch (added, deleted, renamed or modified). The range is checked (from 1, the end not before the start); git refuses a range past the file's end. The command `line_history`.
+  - **UI.** The lines menu of both viewers (`LineMenu`) offers "History of this line" or "History of these lines" once the picked side's commit is read. `HistoryView` reads either kind; a lines' history names its range in the tab ("History: marks.py:24–27") and the header ("lines 24–27 at 5b94a7d6"). `DiffView` takes a given diff (`given`), so each entry is drawn from what the history read, with no second read.
+  - **Measured** (read only, `ksu24.back`): `src/config/components/app.py` lines 1–17, its busiest file, gave all 1,113 commits in 0.30 s (716 KB of patches), and 201 of them in 0.25 s; `researching.py` ranges took 0.20–0.38 s. So the cap is 1,000, not 200.
+  - 177 tests in all, two new: a function changed in three commits, then pushed down by lines added above it in a fourth, lists the three with only its hunks; a bad range is refused; and lines followed across a rename. Checked in a release build (screenshots in `output/phase25/`, not committed) on `theta`'s `app/marks.py`:
+    - Unified, the diff of "the pass mark is 50 now": lines 24–27 picked on the right numbers, right-click, "History of these lines". 2 commits: Ivan's reindent (the four lines removed and added again) and Maria's "the letter scale", which added them to `app\grades.py`. Blame on in both.
+    - Side by side, the diff of the docstring commit: lines 12–16 picked on the gutter (a click, Shift+click). 3 commits: Olga's "an empty exam counts as zero" (`return exam or 0`), Ivan's decimals and Olga's first commit, which added the five lines. ↓ stepped through them with blame each time.
+  - **Differs from the plan:** the cap (above). The lines are those of the side they were picked on, the left side's at the old revision, not always the right side's. `letter()` was written by Maria, not Olga, so its history is Ivan's reindent and Maria's change; final_grade's lines show Olga, Ivan and Olga. The rest of the file stays folded in a lines' history: its diffs hold only those lines.
 
 ## From daily use after M2 (2026-12-01)
 
@@ -967,7 +979,7 @@ Written for whoever builds the next phase, agent or person, starting with no oth
   - Blame works in each step.
 - **Done when** each way in opens the history and stepping never reloads the list.
 
-### 25. Line history (2–3 hours)
+### 25. Line history (2–3 hours; done, see Progress)
 
 - **What.** Lines selected in a viewer (a click on a line number, Shift+click for a range) offer "History of these lines". The result is the commits that changed them, newest first, each showing only the part of its diff that touched them, as `git log -L` does.
 - **Core.** `line_history(repo, rev, path, start, end)`: `git log -L <start>,<end>:<path> --format=<fields> <rev>`.

@@ -2,12 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { fileName } from "../FileTree";
 import { displayPath, logDate } from "../format";
-import type { BlameCommit, FileChange, FileHistory, GithubRepo, HistoryEntry, Repo } from "../types";
+import type { BlameCommit, FileChange, FileDiff, FileHistory, GithubRepo, HistoryEntry, LineHistory, Repo } from "../types";
 import DiffView, { type DiffTab } from "./DiffView";
 
 // A History tab: the commits that changed a file, following renames, on the left; the selected
 // commit's diff of the file, as the file was named in it, on the right. ↑ and ↓ step through the
-// commits; the viewer keeps its choices, and the list is read once.
+// commits; the viewer keeps its choices, and the list is read once. In its lines mode the commits
+// are those that changed some lines (`git log -L`), each diff only the part that touched them.
 
 export type HistoryTab = {
   id: number;
@@ -15,18 +16,34 @@ export type HistoryTab = {
   path: string;
   /** The revision the history is read up to: a commit id, a full ref name or HEAD. */
   rev: string;
+  /** The first and last line, as they are at `rev`, of a lines' history; none for the file's. */
+  lines?: [number, number] | null;
 };
 
 /** Each row of the list: subject, then date, author and the path then. */
 const ROW = 40;
 const OVERSCAN = 8;
 
-/** "History: marks.py", with the revision when another open History tab has the same file name. */
+/** A revision as people write it: a commit's first 8, a branch without `refs/heads/`. */
+function shortRev(rev: string): string {
+  return /^[0-9a-f]{40,64}$/.test(rev) ? rev.slice(0, 8) : rev.replace(/^refs\/(heads|remotes|tags)\//, "");
+}
+
+/** "12–20", or "12" for one line. */
+function linesText([from, to]: [number, number]): string {
+  return from === to ? `${from}` : `${from}–${to}`;
+}
+
+/** What a tab is of: "marks.py", or "marks.py:12–20" for some of its lines. */
+function subjectOf(t: HistoryTab): string {
+  return t.lines ? `${fileName(t.path)}:${linesText(t.lines)}` : fileName(t.path);
+}
+
+/** "History: marks.py" or "History: marks.py:12–20", with the revision when another open tab has the same name. */
 export function historyTabTitle(t: HistoryTab, open: HistoryTab[]): string {
-  const name = fileName(t.path);
-  if (!open.some((o) => o.id !== t.id && fileName(o.path) === name)) return `History: ${name}`;
-  const rev = /^[0-9a-f]{40,64}$/.test(t.rev) ? t.rev.slice(0, 8) : t.rev.replace(/^refs\/(heads|remotes|tags)\//, "");
-  return `History: ${name} @ ${rev}`;
+  const name = subjectOf(t);
+  if (!open.some((o) => o.id !== t.id && subjectOf(o) === name)) return `History: ${name}`;
+  return `History: ${name} @ ${shortRev(t.rev)}`;
 }
 
 /** The entry as the file the diff shows: its path in that commit and how the commit changed it. */
@@ -42,10 +59,15 @@ type Props = {
   onJump: (oid: string, name: string) => void;
   onOpenCommit: (commit: BlameCommit) => void;
   github: GithubRepo | null;
+  /** Lines picked in the diff shown, opened as their own history. */
+  onLineHistory: (path: string, rev: string, from: number, to: number) => void;
 };
 
-export default function HistoryView({ repo, tab, onJump, onOpenCommit, github }: Props) {
-  const [history, setHistory] = useState<FileHistory | null>(null);
+/** A history as the list reads it: each entry, and for a lines' history its diff of the lines. */
+type Read = { entries: (HistoryEntry & { diff?: FileDiff })[]; more: boolean };
+
+export default function HistoryView({ repo, tab, onJump, onOpenCommit, github, onLineHistory }: Props) {
+  const [history, setHistory] = useState<Read | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [at, setAt] = useState(0);
   const list = useRef<HTMLDivElement>(null);
@@ -55,7 +77,10 @@ export default function HistoryView({ repo, tab, onJump, onOpenCommit, github }:
     let cancelled = false;
     setHistory(null);
     setError(null);
-    invoke<FileHistory>("file_history", { path: repo.path, rev: tab.rev, file: tab.path })
+    const read: Promise<Read> = tab.lines
+      ? invoke<LineHistory>("line_history", { path: repo.path, rev: tab.rev, file: tab.path, start: tab.lines[0], end: tab.lines[1] })
+      : invoke<FileHistory>("file_history", { path: repo.path, rev: tab.rev, file: tab.path });
+    read
       .then((h) => {
         if (cancelled) return;
         setHistory(h);
@@ -66,7 +91,7 @@ export default function HistoryView({ repo, tab, onJump, onOpenCommit, github }:
     return () => {
       cancelled = true;
     };
-  }, [repo.path, tab.rev, tab.path]);
+  }, [repo.path, tab.rev, tab.path, tab.lines?.[0], tab.lines?.[1]]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const entries = history?.entries ?? [];
   const entry = entries[at] ?? null;
@@ -142,8 +167,11 @@ export default function HistoryView({ repo, tab, onJump, onOpenCommit, github }:
   return (
     <div className="history-tab">
       <div className="history-side">
-        <div className="history-head" title={`${tab.path} up to ${tab.rev}`}>
-          <span className="history-path">{displayPath(tab.path)}</span>
+        <div className="history-head" title={`${tab.path}${tab.lines ? `, lines ${linesText(tab.lines)}` : ""} up to ${tab.rev}`}>
+          <span className="history-path">
+            {displayPath(tab.path)}
+            {tab.lines && `, ${tab.lines[0] === tab.lines[1] ? "line" : "lines"} ${linesText(tab.lines)} at ${shortRev(tab.rev)}`}
+          </span>
           <span className="history-count">
             {history ? `${entries.length.toLocaleString()}${history.more ? "+" : ""} ${entries.length === 1 ? "commit" : "commits"}` : error ? "" : "Reading…"}
           </span>
@@ -165,7 +193,7 @@ export default function HistoryView({ repo, tab, onJump, onOpenCommit, github }:
           }}
         >
           {error && <p className="placeholder warn">{error}</p>}
-          {history && entries.length === 0 && <p className="placeholder">No commit changed this file up to here.</p>}
+          {history && entries.length === 0 && <p className="placeholder">No commit changed {tab.lines ? "these lines" : "this file"} up to here.</p>}
           <div className="history-rows" style={{ height: entries.length * ROW }}>
             {rows}
           </div>
@@ -183,6 +211,8 @@ export default function HistoryView({ repo, tab, onJump, onOpenCommit, github }:
             onSpec={noSpec}
             github={github}
             hideFiles
+            given={entry?.diff ?? null}
+            onLineHistory={onLineHistory}
           />
         ) : (
           <p className="placeholder">{history ? "" : "Reading the history…"}</p>

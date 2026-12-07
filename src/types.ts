@@ -204,6 +204,12 @@ export type HistoryEntry = {
 /** The commits that changed a file, newest first (history::FileHistory). */
 export type FileHistory = { entries: HistoryEntry[]; more: boolean };
 
+/** A commit that changed some lines, with only that part of its diff (history::LineEntry). */
+export type LineEntry = HistoryEntry & { diff: FileDiff };
+
+/** The commits that changed some lines, newest first (history::LineHistory). */
+export type LineHistory = { entries: LineEntry[]; more: boolean };
+
 
 /** What a Diff tab compares (diff::DiffSpec). Commits are newest first. */
 export type DiffSpec =

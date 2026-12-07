@@ -44,6 +44,10 @@ type Props = {
   onHistory?: ((path: string, rev: string) => void) | null;
   /** Without the column of the diff's files: a History tab lists commits there instead. */
   hideFiles?: boolean;
+  /** The diff to show, read already (a lines' history entry), instead of reading the file's. */
+  given?: FileDiff | null;
+  /** Lines picked on their numbers, opened as their own history at their side's commit. */
+  onLineHistory?: ((path: string, rev: string, from: number, to: number) => void) | null;
 };
 
 /** The revision a file's history is read up to from a diff: its newest commit, or the right side. */
@@ -245,7 +249,7 @@ function lineCount(diff: FileDiff) {
   return diff.sections.reduce((n, s) => n + s.patches.reduce((m, p) => m + p.hunks.reduce((k, h) => k + h.lines.length, 0), 0), 0);
 }
 
-export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSpec, github, onHistory = null, hideFiles = false }: Props) {
+export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSpec, github, onHistory = null, hideFiles = false, given = null, onLineHistory = null }: Props) {
   /** The files of the spec they were listed for, so a switched comparison never picks from the last list. */
   const [listed, setListed] = useState<{ spec: string; files: FileChange[] } | null>(null);
   const [diff, setDiff] = useState<FileDiff | null>(null);
@@ -382,6 +386,13 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
       setDiff(null);
       return;
     }
+    if (given) {
+      setDiff(given);
+      setError(null);
+      setShowAll(false);
+      body.current?.scrollTo(0, 0);
+      return;
+    }
     let cancelled = false;
     setDiff(null);
     setError(null);
@@ -396,7 +407,7 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
     return () => {
       cancelled = true;
     };
-  }, [repo.path, specJson, file?.path, file?.oldPath, options.whole, options.whitespace]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [repo.path, specJson, file?.path, file?.oldPath, options.whole, options.whitespace, given]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const index = file ? ordered.findIndex((f) => f.path === file.path) : -1;
   const step = (by: number) => {
@@ -683,6 +694,7 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
           diff={diff}
           pick={lineMenu.pick}
           github={github}
+          onLineHistory={onLineHistory}
           x={lineMenu.x}
           y={lineMenu.y}
           onClose={closeLineMenu}
