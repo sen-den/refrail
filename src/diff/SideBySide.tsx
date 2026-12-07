@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import type { FileDiff } from "../types";
-import { BLAME_W, blameLabel, blameShade, type BlameHover, type BlameModel, type BlameSide } from "./blame";
+import { blameLabel, blameShade, type BlameHover, type BlameModel, type BlameSide } from "./blame";
+import { BlameGrip, useBlameWidth } from "./blameWidth";
 import { isChange, rowsOf, sideBlocks, type Block, type SideLine } from "./blocks";
 import { picks, type LinePick } from "./links";
 import { moveLabel, type MoveEnd, type Moves } from "./moved";
@@ -226,7 +227,8 @@ export default function SideBySide({ diff, titles, onExpand, blame, onBlameHover
   const charW = charWidth(12.5);
   const numW = Math.ceil(lay.digits * charWidth(11.5) + 16);
   /** Each side's blame column, at the gutter's outer edges. */
-  const blameW = blame ? BLAME_W : 0;
+  const blameWidth = useBlameWidth();
+  const blameW = blame ? blameWidth : 0;
   const gutterW = numW * 2 + 40 + blameW * 2;
 
   /** The blamed commit under a point of the gutter, or -1. */
@@ -544,6 +546,12 @@ export default function SideBySide({ diff, titles, onExpand, blame, onBlameHover
               onNumber(at.line.s, at.side, at.line.n!, e, true);
             }}
           />
+          {blame && (
+            <>
+              <BlameGrip style={{ left: blameW - 5, right: "auto" }} />
+              <BlameGrip dir={-1} style={{ right: blameW - 5 }} />
+            </>
+          )}
         </div>
         {pane("right")}
       </div>

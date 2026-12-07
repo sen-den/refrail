@@ -6,9 +6,6 @@
 import { isoDate } from "../format";
 import type { BlameCommit, FileBlame, FileDiff, SectionFile, SideBlame } from "../types";
 
-/** A blame column's width. */
-export const BLAME_W = 150;
-
 /** Most sections of a selection with gaps that are blamed (blame::MAX_SECTIONS). */
 export const MAX_SECTIONS = 10;
 

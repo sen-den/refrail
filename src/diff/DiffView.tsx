@@ -7,6 +7,7 @@ import { ReviewList, ReviewMark, ThreadCard, placeThreads, type ReviewMarks } fr
 import { ago } from "../RepoRail";
 import { setViewed, tabKey, viewedPaths } from "./viewed";
 import { MAX_SECTIONS, blameLabel, blameModel, blameShade, sectionFiles, type BlameHover, type BlameModel } from "./blame";
+import { BlameGrip } from "./blameWidth";
 import { changeCount, changeRuns, hunkWords } from "./blocks";
 import SideBySide, { Marked, type NumberHandler, type SplitHandle } from "./SideBySide";
 import LineMenu from "./LineMenu";
@@ -166,7 +167,12 @@ function hunkOwners(hunk: Hunk, blame: HunkBlame): number[] {
 
 function BlameCell({ owners, i, blame }: { owners: number[]; i: number; blame: HunkBlame }) {
   const c = owners[i];
-  if (c < 0) return <span className="bl" />;
+  if (c < 0)
+    return (
+      <span className="bl">
+        <BlameGrip />
+      </span>
+    );
   const first = i === 0 || owners[i - 1] !== c;
   return (
     <span
@@ -177,6 +183,7 @@ function BlameCell({ owners, i, blame }: { owners: number[]; i: number; blame: H
       onClick={(e) => blame.onPick(c, e.altKey)}
     >
       {first ? blameLabel(blame.model.commits[c]) : ""}
+      <BlameGrip />
     </span>
   );
 }

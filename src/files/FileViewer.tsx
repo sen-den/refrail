@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { invoke } from "@tauri-apps/api/core";
 import { displayPath } from "../format";
 import type { BlameCommit, BlamePrevious, FileBlame, FileText, GithubRepo, Repo, TreeEntry } from "../types";
-import { BLAME_W, blameLabel, blameModel, blameShade, type BlameHover, type BlameModel } from "../diff/blame";
+import { blameLabel, blameModel, blameShade, type BlameHover, type BlameModel } from "../diff/blame";
+import { BlameGrip, useBlameWidth } from "../diff/blameWidth";
 import { BlameTipHost } from "../diff/DiffView";
 import { charWidth } from "../diff/SideBySide";
 import { githubLineLink, pathLine } from "../diff/links";
@@ -150,7 +151,8 @@ export default function FileViewer(props: Props) {
   const owner = useCallback((n: number) => (model ? model.at(0, "right", n) : -1), [model]);
 
   const numW = Math.max(3, String(lines.length).length) * 8 + 18;
-  const gutterW = numW + (model ? BLAME_W : 0);
+  const blameW = useBlameWidth();
+  const gutterW = numW + (model ? blameW : 0);
   const charW = charWidth(12.5);
   const widest = useMemo(() => lines.reduce((m, l) => Math.max(m, l.length + 3 * (l.split("\t").length - 1)), 0), [lines]);
 
@@ -347,11 +349,13 @@ export default function FileViewer(props: Props) {
         <span className="fv-gutter" style={{ width: gutterW }}>
           {model &&
             (c < 0 ? (
-              <span className="fv-bl" />
+              <span className="fv-bl" style={{ width: blameW }}>
+                <BlameGrip />
+              </span>
             ) : (
               <span
-                className="fv-bl"
-                style={{ background: blameShade(model.age[c]) }}
+                className="fv-bl who"
+                style={{ width: blameW, background: blameShade(model.age[c]) }}
                 onMouseMove={(e) => hover.current?.({ commit: c, x: e.clientX, y: e.clientY })}
                 onMouseLeave={() => hover.current?.(null)}
                 onClick={(e) => blamePick(c, e.altKey)}
@@ -362,6 +366,7 @@ export default function FileViewer(props: Props) {
                 }}
               >
                 {n === firstInView || owner(n - 1) !== c ? blameLabel(model.commits[c]) : ""}
+                <BlameGrip />
               </span>
             ))}
           <span

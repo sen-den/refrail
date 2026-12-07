@@ -1425,9 +1425,9 @@ textarea {
   font-style: italic;
 }
 
-/* Blame: who wrote each line, before its numbers (blame.ts BLAME_W). */
+/* Blame: who wrote each line, before its numbers; --blame-w is dragged by its edge (blameWidth.tsx). */
 .with-blame .dl {
-  grid-template-columns: 150px 46px 46px 16px 1fr;
+  grid-template-columns: var(--blame-w, 150px) 46px 46px 16px 1fr;
 }
 
 /* A gutter for the review threads of a pull request (review.tsx), before everything else. */
@@ -1436,7 +1436,7 @@ textarea {
 }
 
 .with-review.with-blame .dl {
-  grid-template-columns: 40px 150px 46px 46px 16px 1fr;
+  grid-template-columns: 40px var(--blame-w, 150px) 46px 46px 16px 1fr;
 }
 
 .dl .rv-cell {
@@ -1450,6 +1450,7 @@ textarea {
 }
 
 .dl .bl {
+  position: relative;
   overflow: hidden;
   text-overflow: ellipsis;
   padding: 0 8px 0 6px;
@@ -1457,6 +1458,32 @@ textarea {
   color: var(--muted);
   font-size: 11px;
   user-select: none;
+}
+
+/* The blame column's edge, one piece per line, dragged to widen it (blameWidth.tsx). */
+.bl-grip {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: 5px;
+  cursor: col-resize;
+  z-index: 2;
+}
+
+.bl-grip:hover,
+.bl-resizing .bl-grip {
+  background: color-mix(in srgb, var(--link) 45%, transparent);
+}
+
+.bl-resizing,
+.bl-resizing * {
+  cursor: col-resize !important;
+  user-select: none;
+}
+
+.bl-resizing .blame-tip {
+  display: none;
 }
 
 .dl .bl[style] {
@@ -4630,7 +4657,7 @@ textarea {
 }
 
 .fv-bl {
-  width: 150px;
+  position: relative;
   flex: none;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4640,7 +4667,7 @@ textarea {
   user-select: none;
 }
 
-.fv-bl[style] {
+.fv-bl.who {
   cursor: pointer;
 }
 
