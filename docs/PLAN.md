@@ -428,8 +428,22 @@ Estimates are agent hours: the code is written by an agent from a prompt.
 | 18 | Themes: light and dark, presets, contrast, fonts | 4–6 | |
 | 19 | Blame beside each line of both diff viewers | 3–4 | |
 | 20 | The Files tab: a revision's folders and files, each file read only with its blame | 4–6 | |
+| 21 | Compare any two commits or branches | 1.5–2 | |
+| 22 | Copy a GitHub link to a line | 0.5–1 | |
+| 23 | Moved lines and pictures in diffs | 2–2.5 | |
+| 24 | A file's history, following renames | 2–2.5 | |
+| 25 | Line history (`git log -L`) | 2–3 | |
+| 26 | Search the code's history (`-S`, `-G`) | 1–2 | |
+| 27 | Live worktrees: uncommitted changes, kept up to date | 2.5–3.5 | |
+| 28 | Viewed files in diff tabs | 1.5–2 | |
+| 29 | Will it merge cleanly? (merge-tree, nothing written) | 2 | |
+| 30 | The team's commit rules at Finalize | 1 | |
+| 31 | Cherry-pick onto a branch, without a checkout | 2 | |
+| 32 | Pull request review comments in compare tabs | 2–3 | |
+| 33 | CI logs: GitHub Actions and Woodpecker | 3–4 | |
+| 34 | Go to anything (Ctrl+K) | 1.5–2 | |
 
-Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–16, 7–10 for phases 17–18, and 7–10 for phases 19–20 (phase 20 reuses phase 19's blame column). Phases 6, 7 and 8 do not depend on each other once phase 5 lands, so they can run as parallel sessions. Likewise phases 14 and 15 do not depend on each other (their project-wide views follow phase 13), and phase 16 builds on both.
+Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–16, 7–10 for phases 17–18, 7–10 for phases 19–20 (phase 20 reuses phase 19's blame column), and 25–33 for phases 21–34 ("From use after phase 19"). Phases 6, 7 and 8 do not depend on each other once phase 5 lands, so they can run as parallel sessions. Likewise phases 14 and 15 do not depend on each other (their project-wide views follow phase 13), and phase 16 builds on both.
 
 ### Progress
 
@@ -776,6 +790,299 @@ The author, with the side-by-side viewer in daily use, asked for two things. Bot
      - The working tree as one more choice in the picker: files read from disk, uncommitted lines blamed as "Not committed yet". 1–1.5 hours.
      - Syntax colors in the viewer and the diffs, after phase 18, since each theme needs its own token colors. 2–3 hours.
      - A picture shown in place of "Binary file". Half an hour.
+
+## From use after phase 19 (2026-12-07)
+
+The author asked for at least ten improvements, was offered fourteen, and took all of them. They are phases 21 to 34, built in that order, each its own commit. A phase too big for one commit is split into commits that each pass every check. Phases 18 (themes) and 20 (the Files tab) stay planned and are not part of this run. What each build finds goes into Progress beside the plan, as before.
+
+### How each phase is built and checked
+
+Written for whoever builds the next phase, agent or person, starting with no other context:
+
+1. **Where to resume.** The next phase is the first of 21 to 34 not ticked in Progress. Read its entry below, the Invariants and CLAUDE.md before writing code.
+2. **Stop and ask the author** for anything only they can give: a token or password, a kind of write the invariants do not list, a change to an invariant, a new Tauri permission. Everything else in an entry is decided. A detail an entry leaves open is the builder's call, written down in Progress.
+3. **Writes.** Only phase 31 adds a write, and it is one the invariants allow: `git replay` into `update-ref --stdin` with old values. Phases 27 and 29 read checkouts, and their tests prove they write nothing:
+   - 27: the worktree's index file keeps its bytes and its modified time, and no `index.lock` appears.
+   - 29: the repo's objects (`count-objects -v`) and refs (`for-each-ref`) are the same before and after.
+4. **Rust.** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and the whole `cargo test` pass. New git code is tested on `testutil::Sandbox` repos (throwaway, with a local bare origin), never on a real repo. No new crate without a reason written in Progress: there is no regex crate, so a pattern is parsed by hand.
+5. **UI.** `npm run build` passes. There is no UI test runner, so a pure function of some weight (the moved-lines matcher, the fuzzy matcher, the link builder) is checked from the check build's console, on cases written into the check.
+6. **The check.** A release build with its own identifier (`dev.refrail.check`), target folder and data folder, run on the sandbox:
+   - It starts with `REFRAIL_ROOTS` (throwaway repos with local bare origins), `REFRAIL_DATA`, `REFRAIL_FETCH_MINUTES=0` and a DevTools port. GitHub phases add `GH_TOKEN`, `REFRAIL_GITHUB_API` and `git config refrail.github` pointing at the fake server.
+   - It is driven over the DevTools protocol. Each entry's **Check** says what to do and what must be seen.
+   - Screenshots go to `output/phase<N>/`, and each is looked at, not only the DOM read: wrapping, overlap and clipping are what the DOM hides.
+7. **Real repos** are read only. Timings come from an example binary or a read-only git command, as in earlier phases. Anything that writes runs on a sandbox repo, or on a `git clone --shared --no-checkout` copy in a temp folder.
+8. **The author's own refrail** keeps running. A check build is stopped by its path, never by the process name.
+9. **Done** when the entry's **Done when** holds. Then, in one commit (`feat(scope): …`), pushed:
+   - Progress gets the phase ticked: what was built, measured and checked, and how it differs from this plan.
+   - The requirement text above (Diffs, Operations, GitHub and so on) changes where the phase changes it.
+10. **The check tools** live in `output/tools/` and are not committed: the DevTools driver, the check build's config, the sandbox scripts, the fake GitHub server.
+
+### 21. Compare any two commits or branches (1.5–2 hours)
+
+- **What.** Two branches, tags or commits diffed in a tab, with the same viewers and blame as any diff. Today a branch can only be compared with origin's trunk, from where it left it.
+- **Core.** A new `DiffSpec::Between { from, to }`.
+  - Files: `git diff -M -z --name-status from to`, the two trees as they are. A file: `git diff from to -- path`, with the viewer's options.
+  - `check_spec` takes each side as a ref or a commit id, refusing anything that starts with `-`.
+  - Blame: the left side at `from`, the right side at `to`, each resolved to a commit first.
+- **UI.**
+  - With exactly two commits selected in the Log, the row menu offers "Compare these two", older on the left whichever was picked first. A plain selection of two still diffs them as today.
+  - A branch's menu (in the tree and on a ref label) offers "Compare with…". It opens a picker: branches and tags in the branch tree's order, a filter box, and a commit id typed in.
+  - A compare tab has a switch between "Since they parted" (`A...B`, as today) and "All differences" (`A..B`). Switching keeps the open file when it is in both lists.
+  - The tab is named `A...B` or `A..B`.
+- **Tests.** A sandbox repo where a branch and the trunk both changed one file after they parted:
+  - `Between` lists the files changed on both sides, where `Compare` lists only the branch's.
+  - One file's diff, both ways round.
+  - Blame sides at `from` and at `to`.
+  - A missing ref, and one that looks like an option, are refused.
+- **Check.** In `theta`, `feature/retakes` against `main`:
+  - "Since they parted" lists only the branch's files.
+  - "All differences" adds main's later docstring, with Petro's line on the right and the blame saying so.
+  - Two commits picked in the Log newest first still diff older to newer.
+- **Done when** all three ways in open a tab, the switch keeps the file, and blame sits at the right commits on both sides.
+
+### 22. Copy a link to a line (0.5–1 hour)
+
+- **What.** A right-click on a line number in either viewer offers "Copy GitHub link", "Copy path:line" and "Copy line".
+  - The link names a commit, not a branch, so it never goes stale: `https://github.com/{owner}/{name}/blob/{commit}/{path}#L{n}`.
+  - Lines selected first (a click on a number, Shift+click for a range; the same selection serves phase 25) give `#L{n}-L{m}`.
+  - A removed line links the left side's commit and old path; any other line links the right side's.
+- **Core.** `diff_sides(repo, spec, sections)` returns each section's two commit ids. It reuses `blame::revisions`, so links and blame always agree. The GitHub repo comes from `github::repo_of` (origin, or `refrail.github`).
+  - When the commit is on no origin branch (`git for-each-ref --contains <oid> refs/remotes/origin`, asked when the menu opens), the item adds "(not pushed: the link opens once it is)".
+  - A repo not on GitHub gets only "Copy path:line".
+- **The link.** The path in `/` form, each segment percent-encoded. Built by a pure function, checked from the console on a path with spaces, `#` and Cyrillic letters.
+- **Tests.** `diff_sides` for each kind of spec, on phase 19's sandbox repos.
+- **Check.** `theta` with `refrail.github` set to `team/theta`:
+  - An added line copies `…/blob/<right commit>/app/marks.py#L12`.
+  - A removed line copies `…/blob/<left commit>/app/grades.py#L7`, under its old name.
+  - A range copies `#L3-L5`. Each is read back from the clipboard.
+  - Once, a link to a pushed commit of refrail's own public repo is opened on github.com and shows the same lines.
+- **Done when** the three items copy the right text from both viewers.
+
+### 23. Moved lines and pictures (2–2.5 hours, two commits)
+
+**23a. Moved lines.**
+- **What.** Lines removed in one place and added unchanged in another, in the same file, are drawn as moved rather than as a removal and an addition.
+  - They get their own color (violet) in both viewers.
+  - Hovering says "Moved from line 120" or "Moved to line 40", and a click scrolls to the other end.
+- **How.** In the UI only, after the hunks are parsed:
+  - Runs of removed lines are matched against runs of added lines in the same file diff, comparing lines without trailing whitespace (and without any whitespace when the viewer ignores it).
+  - A run pairs when it is at least 3 lines and 20 non-space characters long and appears once on each side. Each line is hashed, and the longest runs pair first.
+  - A file with more than 5,000 changed lines is not searched.
+- **Not now:** lines moved between files, and lines moved and then edited (the word diff already marks edits).
+- **Check.** A sandbox commit moves a function of 12 lines lower in a file and edits one line of another function: the function shows as moved at both ends, the edit as a change. The matcher's own cases are run from the console: below the size floor, a run repeated twice, whitespace only.
+
+**23b. Pictures.**
+- **What.** A changed png, jpg, gif, webp, bmp, ico or svg shows its old and new versions side by side, on a checkerboard, with sizes and pixel dimensions, instead of "Binary file". An added picture shows only the right, a deleted one only the left.
+- **Core.** `diff_image(repo, spec, section, side, path)` reads `git cat-file blob <commit>:<path>` at that side's commit (phase 22's `diff_sides`).
+  - It returns the raw bytes as a Tauri `ipc::Response`, an ArrayBuffer in the UI: no base64, no JSON array.
+  - Over 10 MB a side says "Too big to show (12 MB)".
+- **Safety.** An svg is shown through `<img>`, where its scripts never run, never inlined into the page. The type comes from the extension.
+- **Tests.** A sandbox commit that changes a png and adds an svg: each side's bytes equal the file written. A deleted picture has only a left side. A file over the cap is refused.
+- **Check.** The same commit in both viewers: two pictures with their dimensions, then the svg alone on the right.
+- **Done when** moved runs and pictures show in both viewers and nothing else in a diff changes.
+
+### 24. A file's history (2–2.5 hours)
+
+- **What.** "History" on a file opens a History tab:
+  - the commits that changed it, following renames, each with date, author, subject and the path it had then;
+  - under the list, the selected commit's diff of that file, in the same viewers with blame.
+  - ↑ and ↓ step through the commits, keeping the viewer's choices.
+- **Ways in.** A diff tab's file header, the details pane's file menu, a file's card on the map, and later Ctrl+K (phase 34). "Show in Log" stays as it is, the Log filtered to the path.
+- **Core.** `file_history(repo, rev, path)`: `git log --follow -M --name-status -z --format=<fields> <rev> -- <path>`, read into entries of commit, author, email, time, subject, path then and status.
+  - At most 1,000 entries, with "and more".
+  - Timed read only on `ksu24.back`'s `CHANGELOG.md` (763 commits) and a django file before the cap is settled.
+- **UI.** A History tab kind beside the diff tabs. The list on the left (rows of one height, only those in view drawn), the diff on the right as `Commits { oids: [c] }` with the file picked through `DiffTab.want`.
+- **Tests.** On a sandbox repo:
+  - A file renamed once lists commits under both names, each with its path then.
+  - A file deleted and added again.
+  - A path that never existed gives an empty list, not an error.
+- **Check.** `theta`'s `marks.py`:
+  - The list runs from Olga's first commit (as `grades.py`) to the newest.
+  - ↓ steps through, with the rename commit shown as a rename.
+  - Blame works in each step.
+- **Done when** each way in opens the history and stepping never reloads the list.
+
+### 25. Line history (2–3 hours)
+
+- **What.** Lines selected in a viewer (a click on a line number, Shift+click for a range) offer "History of these lines". The result is the commits that changed them, newest first, each showing only the part of its diff that touched them, as `git log -L` does.
+- **Core.** `line_history(repo, rev, path, start, end)`: `git log -L <start>,<end>:<path> --format=<fields> <rev>`.
+  - Each entry's patch is parsed into the same `FileDiff` as a file's diff, so both viewers draw it, folded, since only the touched hunks are there.
+  - The lines are those of the right side's revision.
+  - At most 200 commits, with `SLOW` as the timeout. `-L` can be slow on a long history: it is timed read only on a long file in `ksu24.back` before the default cap is settled.
+- **UI.** The History tab of phase 24 in a lines mode. Its header names the range, for example "app/marks.py, lines 12–20 at 3f2a1b9c". ↑ and ↓ work as there.
+- **Tests.** A sandbox file whose function is changed in three commits, then pushed down by lines added above it in a fourth. The history of the function lists the three, not the fourth.
+- **Check.** `theta`: the reindented block lists Olga's writing, Ivan's reindent and Maria's change, each with only those lines.
+- **Done when** a range from either viewer opens its history and the numbers in the header match the selection.
+
+### 26. Search the code's history (1–2 hours)
+
+- **What.** The Log's search box gets a mode beside its regex and match-case toggles:
+  - **Messages**: today's search.
+  - **Added or removed** (`-S`): commits that change how many times the text appears.
+  - **Changed lines** (`-G`): commits whose diff has a line matching.
+  - With regex on, `-S` adds `--pickaxe-regex`. With match case off, `--regexp-ignore-case`, which git applies to `-S` and `-G` too (the tests prove it).
+- **Core.** `LogFilter` gains `search: Message | Added | Changed` (missing reads as `Message`). The pickaxe goes into the second `git log --format=%H` pass that `graph/filter.rs` already uses for matching, so the graph keeps its shape and the matches show.
+  - Pickaxe is slow on a long history. Timed read only on `ksu24.back` and django: `git log -S<word> --format=%H --all`.
+  - It shows progress, can be cancelled by changing the search, and has `SLOW` as its timeout.
+- **Tests.** A sandbox word added in one commit, moved within the file in a second (its count unchanged) and removed in a third:
+  - `-S` finds the first and third; `-G` finds all three.
+  - A regex and both cases.
+- **Check.** `theta`: "letter" in each mode gives the commits the tests predict, with progress shown.
+- **Done when** each mode filters the Log and an empty search returns to the full history.
+
+### 27. Live worktrees (2.5–3.5 hours)
+
+- **What.** A worktree's row in the rail (and the main checkout's) offers "Changes". It opens a tab of its uncommitted changes against its HEAD, staged and unstaged together, plus untracked files, kept up to date while open. This is how an agent's work in progress is watched.
+  - The header shows the branch, ahead and behind origin's trunk, and the time of the newest change.
+  - Read only, like everything else here: no stage, no discard, no edit.
+- **Core.** A new `DiffSpec::Worktree { path }`. The path must be one of the repo's worktrees (`git worktree list`).
+  - Files: `git diff HEAD -M -z --name-status` in the worktree, plus `git ls-files --others --exclude-standard -z` as added files.
+  - A tracked file: `git diff HEAD -- <path>` with the viewer's options. An untracked file is read from disk (up to 2 MB, binary when there is a NUL in the first 8,000 bytes, as git decides) and shown as all added.
+  - Every command goes through `git.rs`, which sets `GIT_OPTIONAL_LOCKS=0`, so a `diff` or `status` never refreshes the index.
+  - A fingerprint: `git status --porcelain=v2 -z --untracked-files=all`, plus the size and modified time of each file it lists. The UI asks for it every 2 seconds while the tab is visible (not when hidden or in the tray), and reloads the list and the open file only when it changes.
+  - Blame: the left side at HEAD. The right side is the file on disk (`git blame --incremental -- <path>`, no revision), its new lines "Not committed yet".
+  - Ahead and behind: `git rev-list --left-right --count <trunk>...HEAD`.
+- **UI.** "Changes" in the worktree row's menu. The tab is named after the worktree's folder and branch. The orange dot's tooltip gives the number of changed files.
+- **Tests.** A sandbox worktree with a staged change, an unstaged change, a rename, a deletion, an untracked file and an ignored one:
+  - The listing has all but the ignored file.
+  - Each diff, and the blame of a changed file.
+  - Before and after listing, diffing and blaming: the index file's bytes and modified time are the same and no `index.lock` was left.
+  - The fingerprint changes when a file is touched.
+- **Check.** A sandbox worktree of `theta`, its tab open:
+  - A file edited from the shell shows in the diff within 3 seconds; a new file appears as untracked.
+  - The index file's hash is the same before and after.
+  - The tab hidden, the polling stops (the Console shows no more status calls).
+- **Done when** an edit shows up without a click and the index is provably untouched.
+
+### 28. Viewed files (1.5–2 hours)
+
+- **What.** As on GitHub, each file in a diff tab's tree has a "Viewed" box.
+  - A ticked file dims and its diff folds, and the tab says "4 of 9 viewed".
+  - A ticked file unticks itself when its content changes: a new commit on the branch, then a reload.
+- **Core.** The file list carries each file's blob id, using `--raw` where it now uses `--name-status`, keeping the same file order. An untracked or unstaged file of phase 27 uses its size and modified time instead.
+- **Kept** in the webview's storage, keyed by repo, tab and path:
+  - The tab is keyed by what it compares as named (branch names, not commit ids), so the ticks survive the branch moving and the blob id decides whether the file changed.
+  - At most 5,000 entries, the oldest dropped first.
+- **Tests.** Each listing's blob ids equal `git rev-parse <rev>:<path>`, for every kind of spec.
+- **Check.** `theta`, `feature/retakes` against `main`:
+  - Two files are ticked; a sandbox script commits a change to one of them on the branch.
+  - After ⟳, that file is unticked and the other is still ticked.
+- **Done when** the ticks survive a restart of the app and only changed files lose them.
+
+### 29. Will it merge cleanly? (2 hours)
+
+- **What.** Whether a branch merges into origin's trunk without conflicts, and if not, which files conflict.
+  - A column on the branch board in Stats: ✓, or "2 conflicts" with the files in its tooltip.
+  - A fact in the rebase plan: "Merges cleanly with origin/dev", or "Conflicts with origin/dev in 2 files: a, b". A clean merge does not promise that each replayed commit applies, and the replay still stops on its own.
+  - The same fact under Finalize's "behind" block, which already sends a behind branch to Rebase.
+- **Core.** `merge_check(repo, trunk, branch)`: `git merge-tree --write-tree --name-only --no-messages -z <trunk> <branch>`. Exit 0 means clean; exit 1 means conflicts, with the files listed.
+  - merge-tree writes the merged trees and blobs as objects. So it runs with `GIT_OBJECT_DIRECTORY` set to a new temp folder and `GIT_ALTERNATE_OBJECT_DIRECTORIES` set to the repo's object folder. The repo is only read, the new objects land in the temp folder, and the folder is deleted afterwards.
+  - Kept in memory per (trunk tip, branch tip).
+  - The board checks only the branches it shows, in the background after it is drawn, one local git slot each.
+- **Tests.** On sandbox repos:
+  - A clean branch, a conflicting one (its files listed) and one already merged.
+  - `count-objects -v` and `for-each-ref` print the same before and after; the temp folder is gone.
+- **Check.** A sandbox repo with one conflicting branch:
+  - The board shows ✓ and "2 conflicts" with the right files.
+  - The rebase plan states it.
+- **Done when** every board branch has its answer and the repo's objects are unchanged.
+
+### 30. The team's commit rules at Finalize (1 hour)
+
+- **What.** Finalize's plan warns when a commit it would bring onto the trunk breaks the team's style. Warnings only, never a block, each listing its commits: "2 of 5 commits do not start with type(scope):".
+  - A subject that is not `type(scope): text`. The types are `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore` and `revert`. The scope is optional, and `!` after it is allowed.
+  - A missing `time:` footer, only in repos that use one: when at least 30% of the trunk's last 200 non-merge commits carry it (read with `stats::spent::values`).
+- **Core.** In `plans::finalize`, over the non-merge commits from the trunk to the branch. The subject rule is a small hand parser; there is no regex crate.
+- **Tests.**
+  - A sandbox branch with good and bad subjects.
+  - A repo whose trunk uses `time:` and one that does not: the footer warning appears only in the first.
+- **Check.** A sandbox Finalize dialog shows both warnings and still runs.
+- **Done when** a clean branch shows no new warning.
+
+### 31. Cherry-pick onto a branch (2 hours)
+
+- **What.** "Cherry-pick onto…" in the row menu of one commit, or of a selection that is one first-parent run. It copies the commits, oldest first, onto a local branch without a checkout.
+  - A selection with gaps is blocked: "pick one run at a time".
+- **Core.** A new `Request::CherryPick { commits, onto, push }` and its plan:
+  - The steps: `git replay --advance <onto> <oldest>^..<newest>` (with `--ref-action=print` where supported), piped into `update-ref --stdin`, as Rebase does. A conflict stops the replay before any ref moves.
+  - Before that, the checks every write plan has: `onto` not checked out in any worktree (`NotCheckedOut`), and `onto` still at the commit the plan saw (`RefsAre`).
+  - A preflight fact for one commit: `git merge-tree --write-tree --merge-base=<c>^ <onto> <c>` in the temp object folder of phase 29, giving "Applies cleanly" or the files that conflict.
+  - Optional push: a plain `git push origin <onto>`, no force. Origin refuses it if it moved.
+- **Blocked:**
+  - a merge commit (git replay does not replay merges);
+  - a target checked out anywhere (invariant 2: the Claude hand-off, as Rebase offers);
+  - a trunk as the target.
+- **Warned:** a commit already on the target, by patch id (`git cherry`).
+- **Targets offered:** local branches other than the trunks, in the branch tree's order, with those checked out shown but disabled, saying where.
+- **Tests.** On sandbox repos with a local bare origin:
+  - One commit and a run of three onto a branch: new commits with the same patch ids, the branch moved, nothing else moved, the working tree and index untouched.
+  - A conflict changes no ref.
+  - A checked-out target is blocked.
+  - A push lands on origin.
+- **Check.** A sandbox repo: a fix on `main` picked onto a feature branch. The plan shows its exact commands, the run moves the branch, and the Log shows the copy.
+- **Done when** the Console shows exactly the plan's commands and a refused case moves nothing.
+
+### 32. Review comments in compare tabs (2–3 hours)
+
+- **What.** A compare tab of a branch with an open pull request shows its review threads at their lines.
+  - A marker in the gutter with the count; a click opens the thread (author, time, text). The text is plain, never rendered as HTML.
+  - Resolved threads are dimmed. Outdated ones, on lines changed since, are listed at the top of their file.
+  - Read only: "Open on GitHub" for replying.
+- **Core.** GraphQL, the pull request's `reviewThreads` (100, then pages): `path`, `line`, `originalLine`, `startLine`, `diffSide`, `isResolved`, `isOutdated`, and per thread `comments` (50) with `author.login`, `body`, `createdAt` and `url`.
+  - Kept per pull request and head commit, read again with the pull request list.
+  - The threads sit at their lines only when the tab's head is the pull request's head commit. Otherwise they are all listed at the top, marked "for 3f2a1b9c; the branch has moved since".
+- **Tests.**
+  - The parser on a fixture: a thread on each side, resolved, outdated, a range.
+  - The fake GitHub server answers the query.
+- **Check.** The fake server with a pull request on `theta`'s `feature/retakes` and four threads (resolved, outdated, on a removed line, on an added range): each where it belongs, in both viewers.
+- **Done when** a thread's lines in refrail match its lines on GitHub's own diff (checked once, read only, on a pull request of a real repo).
+
+### 33. CI logs (3–4 hours)
+
+- **What.** A failed or running check's log read in refrail. "Show log" in the CI popover (the log row's mark and the Finalize dialog) opens a log tab:
+  - the failing step first;
+  - plain text with ANSI codes removed and error lines marked;
+  - its own find (Ctrl+F);
+  - "Open in browser" kept.
+- **GitHub Actions.**
+  - The check run query gains `databaseId`.
+  - The log comes from REST `GET /repos/{owner}/{name}/actions/jobs/{id}/logs`, with the token refrail already holds.
+  - GitHub answers with a redirect to a storage host. It is followed by hand, without the `Authorization` header, so the token never leaves `api.github.com`.
+  - `REFRAIL_GITHUB_REST` points the REST calls at the fake server, as `REFRAIL_GITHUB_API` does for GraphQL.
+- **Woodpecker.** A commit status whose `targetUrl` is `https://<host>/repos/<id>/pipeline/<n>[/<step>]` is read through `GET /api/repos/<id>/pipelines/<n>` (its workflows and steps, with ids and states) and `GET /api/repos/<id>/logs/<n>/<step id>` (log lines).
+  - **Before coding**, verify these paths and the token header against Woodpecker's API documentation, and against the version the team runs (its `/version`, read without a token).
+- **Tokens.**
+  - A Woodpecker token per host, entered by the author in a dialog like the GitHub one and kept in the OS keychain (`keyring`; one entry per host).
+  - Sent only to its own host, over HTTPS (a localhost fake excepted).
+  - No token: the popover offers to add one, and "Open in browser" still works.
+- **Limits.** The last 5 MB of a log. Logs of finished checks are kept in memory (10 at most); a running check's log is read again on ⟳.
+- **Tests.** A fake server for each:
+  - the GitHub redirect, proving the token is not sent to the redirect's host;
+  - a Woodpecker pipeline and two steps' logs;
+  - a token refused for a host it was not saved for;
+  - `http://` refused for a real host.
+- **Check.** The fake servers: a red CI mark, Show log, the failing step's log with its error marked; the Woodpecker token dialog stores and forgets.
+- **Stop and ask:** the real Woodpecker token is entered by the author, and the check uses the fake server only.
+- **Done when** both kinds of check show their logs and no token goes anywhere but its own host.
+
+### 34. Go to anything (Ctrl+K) (1.5–2 hours)
+
+- **What.** Ctrl+K opens a box that finds as you type:
+  - repos and projects (opens them);
+  - branches and tags of the open repo (selects the tip in the Log);
+  - a commit by its id's start (selects it in the Log);
+  - files of the open repo's HEAD (opens the file's History, phase 24).
+  - Arrow keys and Enter pick; recent picks come first.
+  - Ctrl+P stays free for the Files tab's filter (phase 20).
+- **Core.** `repo_files(repo)`: `git ls-tree -r -z --name-only HEAD`, kept per tree id. Commits use the existing `graph_find`.
+- **Matching** in the UI: letters in order, scored higher for runs and word starts, the top 50 shown. A pure function checked from the console: `mar` finds `app/marks.py` before `README.md`, Cyrillic letters, an empty query.
+- **Tests.** `repo_files` on a sandbox repo with a space and Cyrillic letters in paths, and a submodule entry.
+- **Check.** The sandbox:
+  - `mar` lists `marks.py` first and Enter opens its History.
+  - A commit id's first four characters select it.
+  - A repo's name switches to it.
+  - Esc closes the box and gives focus back to where it was.
+- **Done when** every kind of entry opens what it names and the box shows within one frame of the key.
 
 ## Targets
 
