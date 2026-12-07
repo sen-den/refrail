@@ -20,6 +20,9 @@ import { CiLogContext, type CiLogActions } from "./github";
 import CatchUp from "./claude/CatchUp";
 import ClaudeDialog from "./claude/ClaudeDialog";
 import RootsDialog from "./RootsDialog";
+import ThemeDialog from "./theme/ThemeDialog";
+import { useTheme, useThemeSettings } from "./theme/store";
+import { presetById } from "./theme/presets";
 import GoTo from "./goto/GoTo";
 import FilesView, { type FilesRequest } from "./files/FilesView";
 import type { GoItem } from "./goto/match";
@@ -112,6 +115,25 @@ function GithubItem({ status, repo, onOpen }: { status: GithubStatus | null; rep
       title={status.connected ? `GitHub as ${status.login}, token from ${status.source}. Click for details.` : (status.error ?? "Click to connect GitHub.")}
     >
       {status.connected ? `GitHub: ${status.login}${where}` : "GitHub: not connected"}
+    </button>
+  );
+}
+
+/** The theme in the status bar: its preset's name; a click opens Appearance. */
+function ThemeItem({ onOpen }: { onOpen: () => void }) {
+  const settings = useThemeSettings();
+  // The palette, not only the settings: in System mode the OS switching changes it alone.
+  const mode = useTheme().mode;
+  const name = presetById(settings[mode].preset, mode).name;
+  const changed = settings[mode].bg || settings[mode].fg || settings[mode].accent;
+  return (
+    <button
+      className="status-item status-button theme-item"
+      onClick={onOpen}
+      title={`Appearance: ${settings.mode === "system" ? `System (now ${mode})` : mode === "dark" ? "Dark" : "Light"}, ${name}${changed ? " with changed colors" : ""}, ${settings.contrast === "strong" ? "Strong" : "Default"} contrast. Click to change the theme and fonts.`}
+    >
+      ◐ {name}
+      {changed ? "*" : ""}
     </button>
   );
 }
@@ -274,6 +296,7 @@ export default function App() {
   const [claudeStatus, setClaudeStatus] = useState<ClaudeStatus | null>(null);
   const [claudeDialog, setClaudeDialog] = useState(false);
   const [rootsDialog, setRootsDialog] = useState(false);
+  const [themeDialog, setThemeDialog] = useState(false);
   const closeOp = useCallback(() => setOp(null), []);
 
   // "Go to anything": Ctrl+K anywhere, the K key whatever the keyboard layout. Dismissed, it
@@ -1071,6 +1094,7 @@ export default function App() {
       )}
       {claudeDialog && <ClaudeDialog status={claudeStatus} onStatus={setClaudeStatus} onClose={() => setClaudeDialog(false)} />}
       {rootsDialog && <RootsDialog onClose={() => setRootsDialog(false)} onSaved={scan} />}
+      {themeDialog && <ThemeDialog onClose={() => setThemeDialog(false)} />}
 
       <footer className="statusbar">
         <GitStatus />
@@ -1085,6 +1109,7 @@ export default function App() {
             )}
           </span>
         )}
+        <ThemeItem onOpen={() => setThemeDialog(true)} />
         {appVersion && (
           <span
             className="status-item app-version"

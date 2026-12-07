@@ -5,10 +5,21 @@ import { linkCases } from "./diff/links";
 import { movedCases } from "./diff/moved";
 import { gotoCases } from "./goto/match";
 import { filesCases } from "./files/tree";
+import { themeCases } from "./theme/checks";
+import { startTheme } from "./theme/store";
 
 // Pure functions' own cases, run from the console of a check build (there is no UI test
 // runner): each returns its failures, none when all pass.
-(window as unknown as { __refrailChecks: Record<string, () => string[]> }).__refrailChecks = { links: linkCases, moved: movedCases, goto: gotoCases, files: filesCases };
+(window as unknown as { __refrailChecks: Record<string, () => string[]> }).__refrailChecks = {
+  links: linkCases,
+  moved: movedCases,
+  goto: gotoCases,
+  files: filesCases,
+  theme: themeCases,
+};
+
+// The theme's colors and fonts go on the root element before anything is drawn.
+startTheme();
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>

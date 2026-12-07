@@ -1,5 +1,7 @@
 import { useEffect } from "react";
 import type { BranchRef, Identity, OpRequest, RefKind } from "./types";
+import { getPalette } from "./theme/store";
+import type { Palette } from "./theme/palette";
 
 // What every branch list shares: the colors (the graph's lanes, the tree's dots, the ref
 // labels), one order, the favorites, and the branch menu (the tree's and the ref labels').
@@ -26,27 +28,36 @@ export function colorId(name: string, kind: RefKind): number {
   return Math.imul(javaHash(short), 13) | 0;
 }
 
-/** The trunks keep fixed colors: dev on the olive of the JetBrains reference. */
-const FIXED = new Map<number, string>([
-  [colorId("dev", "local"), "#a3a84a"],
-  [colorId("main", "local"), "#5b8ad6"],
-  [colorId("master", "local"), "#5b8ad6"],
+/** The trunks keep fixed colors: dev on the olive of the JetBrains reference, main and master blue. */
+const FIXED = new Map<number, "dev" | "main">([
+  [colorId("dev", "local"), "dev"],
+  [colorId("main", "local"), "main"],
+  [colorId("master", "local"), "main"],
 ]);
 
+/** A lane's hue from a hash of its color id, as django-model2puml colors its apps. */
+const laneHue = (id: number) => (((Math.imul(id, 0x9e3779b1) >>> 0) / 0x1_0000_0000) * 360).toFixed(1);
+
 /**
- * A lane's color: a hue from a hash of its color id, as django-model2puml colors its apps, at
- * one lightness and chroma that read on the dark theme. Any id (a branch's, or a side
+ * A lane's color for a canvas: its hue at the one lightness and chroma the theme gives its
+ * lanes (lighter on a dark background, darker on a light one). Any id (a branch's, or a side
  * fragment's small layout index) lands on a well-spread hue.
  */
-export function laneColor(id: number): string {
+export function laneColor(id: number, lane: Palette["lane"] = getPalette().lane): string {
   const fixed = FIXED.get(id);
-  if (fixed) return fixed;
-  const hue = ((Math.imul(id, 0x9e3779b1) >>> 0) / 0x1_0000_0000) * 360;
-  return `oklch(0.72 0.12 ${hue.toFixed(1)})`;
+  if (fixed) return fixed === "dev" ? lane.dev : lane.main;
+  return `oklch(${lane.l} ${lane.c} ${laneHue(id)})`;
+}
+
+/** The same color as CSS for the page, through the theme's variables, so it follows a theme change by itself. */
+export function laneCss(id: number): string {
+  const fixed = FIXED.get(id);
+  if (fixed) return `var(--lane-${fixed})`;
+  return `oklch(var(--lane-l) var(--lane-c) ${laneHue(id)})`;
 }
 
 export function refColor(name: string, kind: RefKind): string {
-  return laneColor(colorId(name, kind));
+  return laneCss(colorId(name, kind));
 }
 
 // ---------------------------------------------------------------------------------------------

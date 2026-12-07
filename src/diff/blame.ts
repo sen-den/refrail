@@ -78,7 +78,10 @@ export function blameLabel(c: BlameCommit): string {
   return `${c.time === null ? "?" : isoDate(new Date(c.time * 1000))}  ${c.author}`;
 }
 
-/** The band behind a commit's lines: a warm tint, stronger the newer it is. */
+/**
+ * The band behind a commit's lines: the theme's warm tint, stronger the newer it is, as CSS
+ * that follows a theme change by itself (a canvas uses blameFill from the theme store).
+ */
 export function blameShade(age: number): string {
-  return `rgb(214 160 90 / ${(0.05 + 0.27 * age).toFixed(3)})`;
+  return `color-mix(in srgb, var(--blame) ${(100 * (0.05 + 0.27 * age)).toFixed(1)}%, transparent)`;
 }

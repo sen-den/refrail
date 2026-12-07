@@ -7,11 +7,11 @@ import type { StatsScope } from "./StatsView";
 const VIEWS = ["Churn", "Coupling", "Fixes", "Tests", "Types", "Rhythm"] as const;
 type View = (typeof VIEWS)[number];
 const VIEW_KEY = "stats.patterns";
-/** Categorical slots 1–7 of the reference palette, dark steps (validated on the app's surface); "no type" is neutral. */
-const SERIES = ["#3987e5", "#d95926", "#199e70", "#c98500", "#d55181", "#0ca30c", "#9085e9"];
-const NEUTRAL = "#5f6268";
-/** Commits per hour, light to dark on the dark surface: the blue ramp's 600 → 200 steps, as in Activity. */
-const HEAT = ["#184f95", "#256abf", "#3987e5", "#6da7ec", "#9ec5f4"];
+/** Categorical slots 1–7 of the theme's chart palette (the reference palette, validated per mode); "no type" is neutral. */
+const SERIES = [1, 2, 3, 4, 5, 6, 7].map((i) => `var(--series-${i})`);
+const NEUTRAL = "var(--series-other)";
+/** Commits per hour, from the background toward the strongest blue: the theme's heat ramp, as in Activity. */
+const HEAT = [1, 2, 3, 4, 5].map((i) => `var(--heat-${i})`);
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -324,9 +324,9 @@ function Bars({
               const y1 = y(base);
               const h = Math.max(1, y0 - y1);
               return k === topIndex ? (
-                <path key={k} d={roundTop(x, y0 - h, barW, h)} fill={series[k].color} className="seg" />
+                <path key={k} d={roundTop(x, y0 - h, barW, h)} style={{ fill: series[k].color }} className="seg" />
               ) : (
-                <rect key={k} x={x} y={y0 - h} width={barW} height={h} fill={series[k].color} className="seg" />
+                <rect key={k} x={x} y={y0 - h} width={barW} height={h} style={{ fill: series[k].color }} className="seg" />
               );
             })}
           </g>

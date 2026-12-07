@@ -235,7 +235,7 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
   - **Growth.**
     - The trunk's first-parent snapshot at the end of each month, from its first month.
     - Each step between two snapshots is a `git diff --numstat --no-renames`, cached per (base, head) in `growth_step`, so a moved file leaves its old folder as it enters the new one.
-    - Lines by language (by extension) or by top folder, a stacked area chart of the biggest seven and "N more". Colors: slots 1–7 of the dataviz reference palette's dark steps, validated on the app's surface.
+    - Lines by language (by extension) or by top folder, a stacked area chart of the biggest seven and "N more". Colors: slots 1–7 of the dataviz reference palette, its dark or light steps with the theme (phase 18), validated on each preset's background.
   - **A project** adds its repos up: a person across repos by their mailmapped name, folders with their repo, growth summed over the repos' months.
 - How phase 15 settled the history insights (the Stats tab's **Patterns** section, for a repo or a project, over the chosen period; its charts go by week up to a year and by month beyond):
   - **What is read.** The period's commits as Activity counts them (origin's branches, merges left out, a copy counted once).
@@ -949,6 +949,33 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
     - The picker lists commits opened from elsewhere, up to 8, under "Commits".
     - A file picked in Ctrl+K still opens its History, as phase 34 decided; the Files tab is one more way to a file, not a replacement.
     - Paths are shown and copied with the system's separator, as in the rest of the app.
+- [x] Phase 18: themes, light and dark, presets, contrast and fonts (see From use after v0.1.3).
+  - **Model.**
+    - `src/theme/presets.ts`: the 17 presets, each a background, a foreground, an accent and its own seven hues (green, red, yellow, orange, blue, purple, cyan) for meanings: added, removed, warnings, refs.
+    - `src/theme/palette.ts`: 116 colors, each a rule over the three colors and the hues, with the letters of the three it depends on. Text is held to a contrast floor on what it sits on (`readableOn` moves a color's OKLCH lightness until it reads), and a tint under text is made paler until the text reads on it. Default Dark pins the exact colors refrail had before; a pin holds while the colors it depends on are the preset's own and the contrast is Default.
+    - Whether a theme is dark is read from its background, so a light background put in the Dark slot still gets dark text.
+    - The selected row's color stands at least ΔE 14 (dark) or 9 (light) from the background, and the row's text, `on-selected`, moves to read on it. Solarized and Everforest, whose own text is soft, otherwise got a selection hardly seen.
+    - `src/theme/store.ts`: the settings (mode, a choice per mode, contrast, fonts, size) in `localStorage` under `refrail.theme`; the palette written as CSS variables on the document; `useTheme()` for canvases, which redraw when it changes. System mode follows `prefers-color-scheme` and switches with it.
+    - `src/theme/color.ts`: parsing, mixing, WCAG contrast, OKLab/OKLCH with the gamut kept, ΔE.
+  - **What moved to variables.** `App.css` holds no color literal now (151 were replaced). The log's canvas reads the background, selection and current-branch colors at draw time. The lanes are `oklch(var(--lane-l) var(--lane-c) hue)`, so the DOM's labels and dots follow by themselves. Blame's tint, the side-by-side viewer's bands, the charts' series and heat ramp, and the code map's nodes, links and labels all come from the palette. The file-type badges keep their own colors in both modes.
+  - **Light variants.** Lanes at OKLCH 0.56 and 0.14 on a light background (0.72 and 0.12 on a dark one; Strong 0.5 and 0.78), `dev` and `main` darkened to match. The charts take the dataviz reference palette's light steps (series and heat), validated against the light presets' backgrounds; the light series have a contrast warning on three slots, which the legends and tooltips answer.
+  - **Appearance** (◐ in the status bar, beside the version): Mode, Contrast, a tab per mode with ● on the one in use, the preset, the three colors with a picker, a hex field and Reset, the interface font, its size (12–16 px) and the code font. The fonts offered are those installed (measured on a canvas), and "Other…" takes a typed name. A preview beside them draws log rows with lanes and labels, a file list and a diff with word marks, in the colors being edited. Cancel puts back the settings at opening, Reset all the defaults.
+  - The size scales the whole interface (webview zoom, size ÷ 13). The title bar follows the mode (`setTheme`; System leaves it to the operating system).
+  - The theme's cases: every preset at Default and Strong contrast, 43 pairs of text and what it sits on each, every color present, the selection standing apart, and four presets with changed colors (a light background in the dark slot, a dark one in the light slot, a yellow and a green accent). Run from the console as `__refrailChecks.theme()` or with node; they return none.
+  - Checked in a sandbox build (screenshots in `output/phase18/`, not committed) on phase 20's `pi` repo:
+    - Default Dark's variables are the old colors exactly (background `#191a1c`, panel `#1e1f22`, border `#2b2d30`, text `#d1d3d8`, muted `#868a91`, selection `#2b4372`, links `#6f9ef8`, added lines `#1f3325`, a removed word `#6a3138`).
+    - Default Dark and Default Light: the log, the rename's diff with blame unified and side by side, the Files tab, Activity, Patterns, the map and a context menu. Each of the 17 presets: the diff with blame and its file list, and four of them with a selected log row. Strong contrast light and dark; the accent changed to orange and Reset.
+    - System mode with the webview's color scheme switched: light and back to dark, the palette following each time.
+    - Size 16 and 12: the window's CSS width went from 1500 to 1219 and 1625. Consolas and Segoe UI reached the code and the interface. Cancel undid a preset picked in the dialog. A reload kept Solarized Light.
+    - Found and fixed in the check: the rename hint (`← grades.py`) in a selected file row and the hash in a selected log row were nearly invisible on a strong selection; they take `on-selected-muted` now. The selection in Solarized Light stood ΔE 3.9 from the background. In System mode, the status item kept the dark preset's name after the switch to light. The preview's date column cut "12 h ago". A chosen font was repeated in its own fallback list.
+  - **Differs from the plan:**
+    - Dark is the default mode, not System, so the look does not change for anyone on update.
+    - The size scales the whole interface, not only the text, since the rows, the graph and the canvases are measured in pixels.
+    - Each preset brings its own hues for meanings, not only the three colors.
+    - A few near-identical old colors became one: `#26282d` is the hover, `#8fb3ef` the link, `#3d4a6b` the picked row.
+    - The chart series are fixed per mode, the dataviz palette's dark or light steps, not derived from the preset.
+    - The hash column uses the code font.
+    - Selected rows and the "on" toggles take their own text color, which is the old text in Default Dark; the hash and the rename hint in a selected row are brighter than before (3.5:1 at least).
 
 ## From daily use after M2 (2026-12-01)
 
@@ -962,7 +989,7 @@ What the author noted after a day on refrail, and what came of each point. The a
 3. **A count of new commits since you last looked, across all origin branches.** Already there since phase 4: the blue number on the rail. The orange dot is a worktree with uncommitted changes.
 4. **Branch order and colors.** Done.
    - Order: one everywhere (the branch tree, the details pane): `master`, `main`, `dev` (each local before its origin copy), favorites, your own branches (you wrote the tip), then the newest. The refs now carry the tip's date and author for it.
-   - Colors: a hue from a hash of the branch's color id (the same JetBrains `13 × hashCode` the lanes already used, spread by a golden-ratio mix), at one OKLCH lightness and chroma for the dark theme, in the spirit of django-model2puml's `app_name_to_colour`. `dev` keeps the reference olive and `main`/`master` a fixed blue. The same color is on the lane, on the ref label's icon, as a dot in the branch tree, and beside each name under "In N branches".
+   - Colors: a hue from a hash of the branch's color id (the same JetBrains `13 × hashCode` the lanes already used, spread by a golden-ratio mix), at one OKLCH lightness and chroma (since phase 18 the theme's: 0.72 and 0.12 on a dark background, 0.56 and 0.14 on a light one), in the spirit of django-model2puml's `app_name_to_colour`. `dev` keeps the reference olive and `main`/`master` a fixed blue. The same color is on the lane, on the ref label's icon, as a dot in the branch tree, and beside each name under "In N branches".
    - A trunk keeps its color down its own line even when a branch grows from its tip. In the JetBrains layout such a tip is no head, and its line took the first branch's color, which contradicted the tree's dot. Only colors change; the lanes stay as laid out.
 5. **The branch panel.** Done.
    - It starts folded into a narrow "Branches" strip; « folds it again, and the choice is remembered.
@@ -1026,7 +1053,7 @@ The author asked for three things, showing PyCharm's diff window and another app
    - The number of changes, and the next and previous change (F7, Shift+F7), as in PyCharm.
    - Whitespace: not ignored, ignored (`-w`), or ignored with blank lines (`-w --ignore-blank-lines`).
    - The viewer chosen is remembered.
-2. **Themes** (phase 18), planned for later, after the settings screen the author showed:
+2. **Themes** (phase 18, done; see Progress), after the settings screen the author showed:
    - Mode: System, Light or Dark. System follows the operating system and switches with it.
    - A preset per mode. Dark: Default Dark (today's look), Catppuccin, Dracula, Everforest, Gruvbox Material, Monokai, Nord, One Dark Pro, Tokyo Night, Solarized Dark, Vesper. Light: Default Light (after JetBrains' Light), Catppuccin Latte, Solarized Light, Everforest Light, Gruvbox Light, One Light.
    - Background, foreground and accent of each mode can be changed from the preset's, and every other color is derived from those three: panels, borders, muted text, selection, hover, the current-branch tint.

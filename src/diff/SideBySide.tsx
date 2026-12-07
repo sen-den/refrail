@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import type { FileDiff } from "../types";
-import { blameLabel, blameShade, type BlameHover, type BlameModel, type BlameSide } from "./blame";
+import { blameLabel, type BlameHover, type BlameModel, type BlameSide } from "./blame";
+import { blameFill, useTheme } from "../theme/store";
 import { BlameGrip, useBlameWidth } from "./blameWidth";
 import { isChange, rowsOf, sideBlocks, type Block, type SideLine } from "./blocks";
 import { picks, type LinePick } from "./links";
@@ -334,7 +335,8 @@ export default function SideBySide({ diff, titles, onExpand, blame, onBlameHover
     [lay],
   );
 
-  // The gutter: both sides' line numbers and the bands between them.
+  // The gutter: both sides' line numbers and the bands between them, drawn again on a theme change.
+  const theme = useTheme();
   useEffect(() => {
     const canvas = gutter.current;
     if (!canvas) return;
@@ -412,7 +414,7 @@ export default function SideBySide({ diff, titles, onExpand, blame, onBlameHover
           const c = owner(r);
           if (c < 0) continue;
           const y = r * LINE - top;
-          ctx.fillStyle = blameShade(blame.age[c]);
+          ctx.fillStyle = blameFill(theme, blame.age[c]);
           ctx.fillRect(x + 1, y, L - 2, LINE);
           if (r > from && owner(r - 1) === c) continue;
           ctx.fillStyle = blame.own[c] ? link : muted;
@@ -439,7 +441,7 @@ export default function SideBySide({ diff, titles, onExpand, blame, onBlameHover
         ctx.fillText(String(n), x, r * LINE - top + LINE / 2 + 0.5);
       }
     }
-  }, [lay, view, numW, blame, blameW, pick]);
+  }, [lay, view, numW, blame, blameW, pick, theme]);
 
   const rowsOfSide = (side: Side) => {
     const rows = lay.rows[side];

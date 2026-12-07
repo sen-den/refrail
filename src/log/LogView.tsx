@@ -8,6 +8,7 @@ import { ROW_H, arrowAt, colorAt, graphWidth, laneX, paintGraph } from "./paint"
 import { BranchMenu, loadFavorites, pickTargets, type BranchActions } from "../branches";
 import { logDate } from "../format";
 import { CiMark } from "../github";
+import { useTheme } from "../theme/store";
 import {
   NO_FILTER,
   type Ci,
@@ -42,9 +43,6 @@ const MAX_DETAILS = 100;
 /** The check column asks GitHub about the rows in view once scrolling rests this long. */
 const CI_DELAY = 400;
 
-const BG = "#191a1c";
-const CURRENT_BG = "#1d2335";
-const SELECTED_BG = "#2b4372";
 
 type Props = {
   repo: Repo;
@@ -610,7 +608,8 @@ export default function LogView({
     }, GC_DELAY);
   };
 
-  // Paint the lanes of the rendered window.
+  // Paint the lanes of the rendered window, again when the theme changes.
+  const theme = useTheme();
   const windowRows: (GraphRow | undefined)[] = [];
   for (let i = from; i < to; i++) windowRows.push(rowAt(i));
   const canvasWidth = Math.max(40, ...windowRows.map((r) => (r ? graphWidth(r) : 0)));
@@ -630,7 +629,9 @@ export default function LogView({
     if (!g) return;
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, w, h);
-    paintGraph(g, windowRows, 0, (row) => (sel.rows.has(row.row) ? SELECTED_BG : row.inHead && view.tintCurrent ? CURRENT_BG : BG), hover ?? highlight?.color ?? null);
+    // The head commit's ring is cut in the row's own background.
+    const { bg, current, selected } = theme.vars;
+    paintGraph(g, windowRows, 0, (row) => (sel.rows.has(row.row) ? selected : row.inHead && view.tintCurrent ? current : bg), hover ?? highlight?.color ?? null);
   });
 
   const isMine = (row: GraphRow) =>

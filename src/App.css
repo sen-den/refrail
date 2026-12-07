@@ -1,24 +1,13 @@
-/* JetBrains New UI dark (the Islands variant in the reference screenshot). Light theme later. */
+/* The colors are the theme's (src/theme): main.tsx writes them on this element before the first
+   render, with the interface and code fonts. Default Dark is JetBrains New UI dark. */
 :root {
-  --bg: #191a1c;
-  --panel: #1e1f22;
-  --border: #2b2d30;
-  --text: #d1d3d8;
-  --muted: #868a91;
-  --faint: #5f6268;
-  --accent: #3574f0;
-  --selected: #2b4372;
-  --current: #1d2335;
-  --hover: #222428;
-  --warn: #e5a03b;
-  --link: #6f9ef8;
   --mono: "JetBrains Mono", Consolas, "Cascadia Mono", monospace;
+  --ui-font: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
 
-  font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-family: var(--ui-font);
   font-size: 13px;
   color: var(--text);
   background: var(--bg);
-  color-scheme: dark;
 }
 
 * {
@@ -176,9 +165,9 @@ textarea {
 }
 
 .tab.active {
-  background: #253048;
-  border-color: #35538f;
-  color: #dfe6f3;
+  background: var(--sel-soft);
+  border-color: var(--sel-edge);
+  color: var(--sel-text);
 }
 
 .tab-body {
@@ -306,9 +295,9 @@ textarea {
 }
 
 .toggle.on {
-  background: #2e436e;
-  border-color: #3d5c99;
-  color: #dfe6f3;
+  background: var(--sel-on);
+  border-color: var(--sel-on-edge);
+  color: var(--sel-text);
 }
 
 .dropdown {
@@ -367,10 +356,10 @@ textarea {
   left: 0;
   min-width: 240px;
   max-width: 360px;
-  background: #2b2d30;
-  border: 1px solid #43454a;
+  background: var(--popup);
+  border: 1px solid var(--popup-border);
   border-radius: 6px;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 6px 18px var(--shadow);
   padding: 6px;
 }
 
@@ -409,7 +398,7 @@ textarea {
 }
 
 .pick-item:hover {
-  background: #393b40;
+  background: var(--menu-hover);
 }
 
 .pick-label {
@@ -443,13 +432,13 @@ textarea {
 }
 
 .menu-item:hover {
-  background: #393b40;
+  background: var(--menu-hover);
 }
 
 .date-range {
   display: grid;
   gap: 4px;
-  border-top: 1px solid #43454a;
+  border-top: 1px solid var(--popup-border);
   margin-top: 4px;
   padding-top: 6px;
 }
@@ -474,7 +463,7 @@ textarea {
   background: var(--accent);
   border: none;
   border-radius: 4px;
-  color: #fff;
+  color: var(--on-accent);
   padding: 2px 12px;
   cursor: pointer;
 }
@@ -518,12 +507,12 @@ textarea {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #73bd79;
+  background: var(--added);
   flex-shrink: 0;
 }
 
 .live-dot.stale {
-  background: #d9a343;
+  background: var(--stale);
 }
 
 .live-label .live-branch {
@@ -552,8 +541,8 @@ textarea {
 }
 
 .tool-icon.on {
-  background: #2e436e;
-  color: #dfe6f3;
+  background: var(--sel-on);
+  color: var(--sel-text);
 }
 
 /* The log table */
@@ -612,12 +601,17 @@ textarea {
 }
 
 .lrow.current:hover {
-  background: #222943;
+  background: var(--current-hover);
 }
 
 .lrow.selected,
 .lrow.selected:hover {
   background: var(--selected);
+  color: var(--on-selected);
+}
+
+.lrow.selected .c-hash {
+  color: var(--on-selected-muted);
 }
 
 .c-subject {
@@ -649,7 +643,7 @@ textarea {
   overflow: hidden;
   padding-right: 8px;
   color: var(--muted);
-  font-family: Consolas, "Cascadia Mono", monospace;
+  font-family: var(--mono);
   font-size: 12px;
 }
 
@@ -681,8 +675,8 @@ textarea {
   left: 50%;
   transform: translateX(-50%);
   z-index: 5;
-  background: #2b2d30;
-  border: 1px solid #43454a;
+  background: var(--popup);
+  border: 1px solid var(--popup-border);
   border-radius: 6px;
   padding: 4px 10px;
   color: var(--text);
@@ -734,20 +728,20 @@ textarea {
 }
 
 .ref-icon.local {
-  color: #d4b84a;
+  color: var(--star);
 }
 
 .ref-icon.remote {
-  color: #a882e0;
+  color: var(--remote);
 }
 
 .ref-icon.tag {
-  color: #6aab73;
+  color: var(--green);
 }
 
 .ref-icon.head,
 .ref-icon.other {
-  color: #5b8ad6;
+  color: var(--other-ref);
 }
 
 /* Branch tree */
@@ -824,7 +818,7 @@ textarea {
 }
 
 .bt-ref.filtered {
-  background: #253048;
+  background: var(--sel-soft);
 }
 
 .bt-wt {
@@ -849,7 +843,7 @@ textarea {
 
 .bt-star.on,
 .bt-row:hover .bt-star.on {
-  color: #d4b84a;
+  color: var(--star);
 }
 
 /* Details pane */
@@ -896,7 +890,7 @@ textarea {
   flex: none;
   width: 13px;
   height: 10px;
-  border: 1.2px solid #a9acb2;
+  border: 1.2px solid var(--icon-folder);
   border-radius: 1.5px;
   border-top-left-radius: 0;
   position: relative;
@@ -910,7 +904,7 @@ textarea {
   top: -3.4px;
   width: 6px;
   height: 2.6px;
-  border: 1.2px solid #a9acb2;
+  border: 1.2px solid var(--icon-folder);
   border-bottom: none;
   border-radius: 1.5px 1.5px 0 0;
 }
@@ -933,7 +927,7 @@ textarea {
 /* Review comments on a file of a compared branch's pull request. */
 .ft-notes {
   margin-left: 6px;
-  color: #e3c46b;
+  color: var(--notes);
   font-size: 11px;
   white-space: nowrap;
 }
@@ -973,7 +967,7 @@ textarea {
   border: 1px solid var(--border);
   border-radius: 6px;
   color: var(--muted);
-  font-family: Inter, "Segoe UI", system-ui, sans-serif;
+  font-family: var(--ui-font);
   font-size: 12.5px;
 }
 
@@ -993,20 +987,20 @@ textarea {
 .ft-file.s-A,
 .ft-file[class~="s-?"],
 .ft-file.s-C {
-  color: #73bd79;
+  color: var(--added);
 }
 
 .ft-file.s-M,
 .ft-file.s-T {
-  color: #70aeff;
+  color: var(--modified);
 }
 
 .ft-file.s-R {
-  color: #43a3b8;
+  color: var(--renamed);
 }
 
 .ft-file.s-D {
-  color: #868a91;
+  color: var(--deleted);
 }
 
 .commit-detail + .commit-detail {
@@ -1074,6 +1068,7 @@ textarea {
 
 .repo-row.selected {
   background: var(--selected);
+  color: var(--on-selected);
 }
 
 .worktree-row {
@@ -1173,14 +1168,14 @@ textarea {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #3c3f44;
+  background: var(--raised);
   border: 2px solid transparent;
   border-radius: 6px;
   background-clip: padding-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background-color: #50535a;
+  background-color: var(--raised-hover);
 }
 
 ::-webkit-scrollbar-button {
@@ -1248,6 +1243,11 @@ textarea {
 .ft-file.selected,
 .ft-file.selected:hover {
   background: var(--selected);
+  color: var(--on-selected);
+}
+
+.ft-file.selected .ft-count {
+  color: var(--on-selected-muted);
 }
 
 .diff-main {
@@ -1280,20 +1280,20 @@ textarea {
 .diff-path.s-A,
 .diff-path[class~="s-?"],
 .diff-path.s-C {
-  color: #73bd79;
+  color: var(--added);
 }
 
 .diff-path.s-M,
 .diff-path.s-T {
-  color: #70aeff;
+  color: var(--modified);
 }
 
 .diff-path.s-R {
-  color: #43a3b8;
+  color: var(--renamed);
 }
 
 .diff-path.s-D {
-  color: #868a91;
+  color: var(--deleted);
 }
 
 .diff-status,
@@ -1325,10 +1325,10 @@ textarea {
   position: sticky;
   top: 0;
   z-index: 1;
-  background: #22252b;
+  background: var(--head);
   border-bottom: 1px solid var(--border);
   padding: 3px 10px;
-  font-family: Inter, "Segoe UI", system-ui, sans-serif;
+  font-family: var(--ui-font);
   font-size: 12.5px;
 }
 
@@ -1340,7 +1340,7 @@ textarea {
 .dpatch-head {
   padding: 6px 10px 2px;
   color: var(--text);
-  font-family: Inter, "Segoe UI", system-ui, sans-serif;
+  font-family: var(--ui-font);
   font-size: 12.5px;
 }
 
@@ -1359,8 +1359,8 @@ textarea {
 }
 
 .dhunk-head {
-  background: #1d2433;
-  color: #7d8fb3;
+  background: var(--fold-bg);
+  color: var(--fold-text);
   padding: 0 10px;
   white-space: pre;
   overflow: hidden;
@@ -1391,32 +1391,32 @@ textarea {
 }
 
 .dl.add {
-  background: #1f3325;
+  background: var(--add-bg);
 }
 
 .dl.add .ln,
 .dl.add .sign {
-  background: #24402c;
-  color: #7fb88a;
+  background: var(--add-sign-bg);
+  color: var(--add-sign);
 }
 
 .dl.del {
-  background: #3a2326;
+  background: var(--del-bg);
 }
 
 .dl.del .ln,
 .dl.del .sign {
-  background: #47282c;
-  color: #c98c91;
+  background: var(--del-sign-bg);
+  color: var(--del-sign);
 }
 
 .dl.add .w {
-  background: #2f5c3a;
+  background: var(--add-word);
   border-radius: 2px;
 }
 
 .dl.del .w {
-  background: #6a3138;
+  background: var(--del-word);
   border-radius: 2px;
 }
 
@@ -1565,7 +1565,7 @@ textarea {
 
 .diff-toggle.on {
   background: var(--selected);
-  color: var(--text);
+  color: var(--on-selected);
 }
 
 .diff-changes {
@@ -1592,24 +1592,13 @@ textarea {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  --sbs-modify: #24324a;
-  --sbs-modify-edge: #3c5a86;
-  --sbs-modify-word: #36507c;
-  --sbs-insert: #213628;
-  --sbs-insert-edge: #3d7a4d;
-  --sbs-insert-word: #2f5c3a;
-  --sbs-delete: #2c2e33;
-  --sbs-delete-edge: #5a5e66;
-  --sbs-fold: #1d2433;
-  --sbs-head: #22252b;
-  --sbs-picked: #3b4a6b;
 }
 
 .sbs-titles {
   flex: none;
   display: grid;
   border-bottom: 1px solid var(--border);
-  font-family: Inter, "Segoe UI", system-ui, sans-serif;
+  font-family: var(--ui-font);
   font-size: 12px;
   color: var(--muted);
 }
@@ -1689,7 +1678,7 @@ textarea {
 
 .sr.fold,
 .sr.head {
-  font-family: Inter, "Segoe UI", system-ui, sans-serif;
+  font-family: var(--ui-font);
   font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1697,7 +1686,7 @@ textarea {
 
 .sr.fold {
   background: var(--sbs-fold);
-  color: #7d8fb3;
+  color: var(--fold-text);
   cursor: pointer;
 }
 
@@ -1727,7 +1716,7 @@ textarea {
 
 /* Rows that bring the next commit level with the other side. */
 .sr.pad {
-  background: repeating-linear-gradient(135deg, transparent 0 6px, #202226 6px 8px);
+  background: repeating-linear-gradient(135deg, transparent 0 6px, var(--stripe) 6px 8px);
 }
 
 /* Where a change has nothing on this side. */
@@ -1749,10 +1738,10 @@ textarea {
   position: fixed;
   z-index: 50;
   min-width: 200px;
-  background: #2b2d30;
-  border: 1px solid #43454a;
+  background: var(--popup);
+  border: 1px solid var(--popup-border);
   border-radius: 6px;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 6px 18px var(--shadow);
   padding: 4px;
 }
 
@@ -1773,7 +1762,7 @@ textarea {
   padding: 0 5px;
   border-radius: 8px;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   font-size: 10px;
   font-weight: 600;
   line-height: 15px;
@@ -1795,7 +1784,7 @@ textarea {
 }
 
 .fetch-warn.auth {
-  color: #f0776c;
+  color: var(--error);
 }
 
 .fetching {
@@ -1838,8 +1827,8 @@ textarea {
   font-size: 10px;
   font-weight: 600;
   line-height: 14px;
-  color: #5fb865;
-  background: rgba(95, 184, 101, 0.14);
+  color: var(--ok);
+  background: var(--ok-bg);
 }
 
 .unseen-dot {
@@ -1848,7 +1837,7 @@ textarea {
   height: 6px;
   margin-right: 5px;
   border-radius: 50%;
-  background: #5fb865;
+  background: var(--ok);
 }
 
 /* Console tab */
@@ -1898,7 +1887,7 @@ textarea {
 }
 
 .centry.notice .centry-text {
-  color: #e8c46a;
+  color: var(--notice);
 }
 
 .centry.info .centry-text {
@@ -1907,7 +1896,7 @@ textarea {
 
 .centry.failed .centry-text,
 .centry.failed .centry-mark {
-  color: #f0776c;
+  color: var(--error);
 }
 
 .centry-output {
@@ -1931,17 +1920,17 @@ textarea {
   align-items: flex-start;
   justify-content: center;
   padding-top: 8vh;
-  background: rgba(0, 0, 0, 0.45);
+  background: var(--backdrop);
 }
 
 .modal {
   display: flex;
   flex-direction: column;
   max-height: 84vh;
-  background: #2b2d30;
-  border: 1px solid #43454a;
+  background: var(--popup);
+  border: 1px solid var(--popup-border);
   border-radius: 8px;
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+  box-shadow: 0 12px 40px var(--shadow-strong);
 }
 
 .op-dialog {
@@ -1978,7 +1967,7 @@ textarea {
 .op-form input:not([type]) {
   width: 300px;
   background: var(--bg);
-  border: 1px solid #43454a;
+  border: 1px solid var(--popup-border);
   border-radius: 4px;
   color: var(--text);
   padding: 4px 6px;
@@ -1989,7 +1978,7 @@ textarea {
   /* Fixed: a checked-out branch's option names its folder, which would stretch the box. */
   width: 320px;
   background: var(--bg);
-  border: 1px solid #43454a;
+  border: 1px solid var(--popup-border);
   border-radius: 4px;
   color: var(--text);
   padding: 4px 6px;
@@ -2017,7 +2006,7 @@ textarea {
   margin: 0 0 8px;
   padding: 4px;
   list-style: none;
-  border: 1px solid #43454a;
+  border: 1px solid var(--popup-border);
   border-radius: 4px;
 }
 
@@ -2052,7 +2041,7 @@ textarea {
 
 .op-error,
 .op-result.failed {
-  color: #f0776c;
+  color: var(--error);
 }
 
 .op-result {
@@ -2060,15 +2049,15 @@ textarea {
 }
 
 .op-result.ok {
-  color: #6aab73;
+  color: var(--green);
 }
 
 .op-blocked {
   margin: 4px 0 8px;
   padding: 8px 10px;
-  border: 1px solid #6b4a1f;
+  border: 1px solid var(--blocked-edge);
   border-radius: 4px;
-  background: #2f2719;
+  background: var(--blocked-bg);
 }
 
 .op-blocked > p {
@@ -2098,16 +2087,16 @@ textarea {
 }
 
 .op-link-ci.success {
-  color: #0ca30c;
+  color: var(--ci-ok);
 }
 
 .op-link-ci.failure {
-  color: #e05252;
+  color: var(--ci-fail);
   font-weight: 700;
 }
 
 .op-link-ci.pending {
-  color: #fab219;
+  color: var(--ci-pending);
   font-size: 11px;
 }
 
@@ -2134,7 +2123,7 @@ textarea {
   display: flex;
   gap: 8px;
   padding: 4px 0;
-  border-top: 1px solid #393b40;
+  border-top: 1px solid var(--popup-line);
 }
 
 .op-step-mark {
@@ -2146,12 +2135,12 @@ textarea {
 }
 
 .op-step.ok .op-step-mark {
-  color: #6aab73;
+  color: var(--green);
 }
 
 .op-step.failed .op-step-mark,
 .op-step.failed .op-step-label {
-  color: #f0776c;
+  color: var(--error);
 }
 
 .op-step.running .op-step-mark {
@@ -2196,7 +2185,7 @@ textarea {
   gap: 8px;
   align-items: center;
   padding: 10px 16px 12px;
-  border-top: 1px solid #393b40;
+  border-top: 1px solid var(--popup-line);
 }
 
 .op-buttons .toolbar-gap {
@@ -2214,17 +2203,19 @@ textarea {
 }
 
 .apply.secondary {
-  background: #3c3f44;
+  background: var(--raised);
+  color: var(--on-raised);
 }
 
 .apply.danger {
-  background: #c94f4f;
+  background: var(--danger);
+  color: var(--on-danger);
 }
 
 .menu-separator {
   height: 1px;
   margin: 4px 2px;
-  background: #43454a;
+  background: var(--popup-border);
 }
 
 .bt-actions {
@@ -2237,11 +2228,6 @@ textarea {
 /* Stats tab. Chart colors are the dataviz reference palette's dark steps: blue for one series
    and for magnitude (a one-hue ramp), blue and red for the diverging added/removed pair. */
 .stats {
-  --viz-series: #3987e5;
-  --viz-added: #3987e5;
-  --viz-removed: #e66767;
-  --viz-empty: #24262a;
-  --viz-baseline: #383835;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -2290,7 +2276,7 @@ textarea {
 
 .segmented button.on {
   background: var(--selected);
-  color: var(--text);
+  color: var(--on-selected);
 }
 
 .segmented.small button {
@@ -2383,7 +2369,7 @@ textarea {
 
 .stats-table td {
   padding: 3px 10px 3px 0;
-  border-bottom: 1px solid #222428;
+  border-bottom: 1px solid var(--line-faint);
   vertical-align: top;
 }
 
@@ -2875,12 +2861,12 @@ textarea {
   display: grid;
   gap: 1px;
   padding: 5px 8px;
-  background: #2b2d30;
-  border: 1px solid #43454a;
+  background: var(--popup);
+  border: 1px solid var(--popup-border);
   border-radius: 4px;
   font-size: 12px;
   white-space: nowrap;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 4px 12px var(--shadow-soft);
 }
 
 .stats-tip span {
@@ -2935,7 +2921,7 @@ textarea {
 }
 
 .map-legend .swatch.unread {
-  background: #24262a;
+  background: var(--viz-empty);
   border: 1px dashed var(--faint);
 }
 
@@ -2965,7 +2951,7 @@ textarea {
 
 .map-tools button.on {
   background: var(--selected);
-  color: var(--text);
+  color: var(--on-selected);
 }
 
 .map-tools button:disabled,
@@ -2999,11 +2985,11 @@ textarea {
   gap: 2px;
   max-width: min(520px, calc(100% - 20px));
   padding: 7px 10px;
-  background: #2b2d30;
-  border: 1px solid #43454a;
+  background: var(--popup);
+  border: 1px solid var(--popup-border);
   border-radius: 5px;
   font-size: 12px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 4px 12px var(--shadow-soft);
 }
 
 .map-card strong {
@@ -3068,16 +3054,16 @@ textarea {
 }
 
 .ci-mark.success {
-  color: #0ca30c;
+  color: var(--ci-ok);
 }
 
 .ci-mark.failure {
-  color: #e05252;
+  color: var(--ci-fail);
   font-weight: 700;
 }
 
 .ci-mark.pending {
-  color: #fab219;
+  color: var(--ci-pending);
   font-size: 11px;
 }
 
@@ -3215,7 +3201,7 @@ textarea {
 }
 
 .digest-attention h4 {
-  color: #fab219;
+  color: var(--ci-pending);
 }
 
 .op-review {
@@ -3269,11 +3255,11 @@ textarea {
 }
 
 .risk.high .severity {
-  color: #e05252;
+  color: var(--ci-fail);
 }
 
 .risk.medium .severity {
-  color: #fab219;
+  color: var(--ci-pending);
 }
 
 .risk.low .severity {
@@ -3334,7 +3320,7 @@ textarea {
 
 .bt-ref.highlighted {
   background: var(--current);
-  outline: 1px solid #3d4a6b;
+  outline: 1px solid var(--picked);
 }
 
 /* In the log a label's icon wears its branch's lane color (the tree keeps the kind colors,
@@ -3505,7 +3491,7 @@ textarea {
   width: 14px;
   flex: none;
   text-align: center;
-  color: #8fb3ef;
+  color: var(--link);
 }
 
 .tool-icon svg {
@@ -3556,6 +3542,7 @@ textarea {
 
 .cp-row.active {
   background: var(--selected);
+  color: var(--on-selected);
 }
 
 .cp-name {
@@ -3605,7 +3592,7 @@ textarea {
 }
 
 .dl.picked .ln {
-  background: #3b4a6b;
+  background: var(--picked);
   color: var(--text);
 }
 
@@ -3624,13 +3611,13 @@ textarea {
 
 .dl.moved,
 .sr.moved {
-  background: #2a2440;
+  background: var(--moved-bg);
 }
 
 .dl.moved .ln,
 .dl.moved .sign {
-  background: #342b50;
-  color: #b7a3e6;
+  background: var(--moved-sign);
+  color: var(--moved-text);
 }
 
 .mv-tag {
@@ -3639,27 +3626,27 @@ textarea {
   top: 1px;
   height: 17px;
   padding: 0 6px;
-  border: 1px solid #5b4a8a;
+  border: 1px solid var(--moved-edge);
   border-radius: 4px;
-  background: #342b50;
-  color: #cbbaf2;
+  background: var(--moved-sign);
+  color: var(--moved-tag-text);
   font: 11px Inter, "Segoe UI", system-ui, sans-serif;
   white-space: nowrap;
   cursor: pointer;
 }
 
 .mv-tag:hover {
-  background: #403463;
+  background: var(--moved-hover);
 }
 
 /* A line's review threads: the count of their comments, dimmed once resolved (review.tsx). */
 .rv-mark {
   height: 17px;
   padding: 0 6px;
-  border: 1px solid #7a6420;
+  border: 1px solid var(--rv-edge);
   border-radius: 4px;
-  background: #3d3416;
-  color: #f0d58a;
+  background: var(--rv-bg);
+  color: var(--rv-text);
   font: 11px Inter, "Segoe UI", system-ui, sans-serif;
   line-height: 15px;
   white-space: nowrap;
@@ -3667,7 +3654,7 @@ textarea {
 }
 
 .rv-mark:hover {
-  background: #4d4220;
+  background: var(--rv-hover);
 }
 
 .rv-mark.resolved {
@@ -3685,16 +3672,16 @@ textarea {
 
 .dl.rv-range,
 .sr.rv-range {
-  box-shadow: inset 3px 0 0 #c9a43a;
+  box-shadow: inset 3px 0 0 var(--rv-range);
 }
 
 /* The threads not at a line of this diff, above it. */
 .rv-list {
   margin: 8px 12px;
   padding: 6px 10px;
-  border: 1px solid #5a4a1e;
+  border: 1px solid var(--rv-list-edge);
   border-radius: 6px;
-  background: #2a2414;
+  background: var(--rv-list-bg);
   font: 12px Inter, "Segoe UI", system-ui, sans-serif;
   flex: none;
 }
@@ -3726,7 +3713,7 @@ textarea {
 }
 
 .rv-why {
-  color: #f0d58a;
+  color: var(--rv-text);
   white-space: nowrap;
 }
 
@@ -3754,7 +3741,7 @@ textarea {
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--panel);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 8px 24px var(--shadow);
   color: var(--text);
   font: 13px Inter, "Segoe UI", system-ui, sans-serif;
 }
@@ -3836,7 +3823,7 @@ textarea {
 
 @keyframes flash {
   from {
-    box-shadow: inset 0 0 0 2px #b7a3e6;
+    box-shadow: inset 0 0 0 2px var(--moved-text);
   }
   to {
     box-shadow: inset 0 0 0 2px transparent;
@@ -3875,18 +3862,18 @@ textarea {
 }
 
 .pic-side.right .pic-label {
-  border-bottom-color: #3f7a4f;
+  border-bottom-color: var(--add-edge);
 }
 
 .pic-side.left .pic-label {
-  border-bottom-color: #8a4a4a;
+  border-bottom-color: var(--del-edge);
 }
 
 .pic-frame {
   max-width: 100%;
   line-height: 0;
   border: 1px solid var(--border);
-  background: conic-gradient(#2c2f35 25%, #202226 0 50%, #2c2f35 0 75%, #202226 0) 0 0 / 16px 16px;
+  background: conic-gradient(var(--checker) 25%, var(--stripe) 0 50%, var(--checker) 0 75%, var(--stripe) 0) 0 0 / 16px 16px;
 }
 
 .pic-frame img {
@@ -3982,16 +3969,17 @@ textarea {
   padding: 3px 10px;
   box-sizing: border-box;
   cursor: default;
-  border-bottom: 1px solid #222428;
+  border-bottom: 1px solid var(--line-faint);
 }
 
 .hist-row:hover {
-  background: #26282d;
+  background: var(--hover);
 }
 
 .hist-row.selected,
 .hist-row.selected:hover {
   background: var(--selected);
+  color: var(--on-selected);
 }
 
 .hist-line,
@@ -4013,7 +4001,7 @@ textarea {
 }
 
 .hist-row.selected .hist-meta {
-  color: #c9d3e6;
+  color: var(--sel-text-muted);
 }
 
 .hist-status {
@@ -4026,20 +4014,20 @@ textarea {
 
 .hist-status.s-A,
 .hist-status.s-C {
-  color: #73bd79;
+  color: var(--added);
 }
 
 .hist-status.s-M,
 .hist-status.s-T {
-  color: #70aeff;
+  color: var(--modified);
 }
 
 .hist-status.s-R {
-  color: #43a3b8;
+  color: var(--renamed);
 }
 
 .hist-status.s-D {
-  color: #868a91;
+  color: var(--deleted);
 }
 
 .hist-row.selected .hist-status {
@@ -4059,7 +4047,7 @@ textarea {
 .hist-path {
   overflow: hidden;
   text-overflow: ellipsis;
-  color: #43a3b8;
+  color: var(--renamed);
 }
 
 .hist-row.selected .hist-path {
@@ -4095,7 +4083,7 @@ textarea {
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--panel);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 8px 24px var(--shadow);
   color: var(--text);
   font: 12px Inter, "Segoe UI", system-ui, sans-serif;
 }
@@ -4193,9 +4181,9 @@ textarea {
 .cl-problem {
   margin: 12px;
   padding: 10px 12px;
-  border: 1px solid #5a4a1e;
+  border: 1px solid var(--rv-list-edge);
   border-radius: 6px;
-  background: #2a2414;
+  background: var(--rv-list-bg);
 }
 
 .cl-problem p {
@@ -4243,8 +4231,8 @@ textarea {
   align-items: center;
   gap: 8px;
   padding: 0 10px;
-  background: var(--sbs-head, #22252b);
-  font-family: Inter, "Segoe UI", system-ui, sans-serif;
+  background: var(--sbs-head);
+  font-family: var(--ui-font);
   cursor: pointer;
 }
 
@@ -4262,7 +4250,7 @@ textarea {
 }
 
 .cl-section.failing .cl-section-title {
-  color: #ff8a8a;
+  color: var(--killed);
 }
 
 .cl-state {
@@ -4277,19 +4265,19 @@ textarea {
 .cl-state.failure,
 .cl-state.error,
 .cl-state.killed {
-  color: #ff8a8a;
-  border-color: #6b3434;
+  color: var(--killed);
+  border-color: var(--killed-edge);
 }
 
 .cl-state.running,
 .cl-state.pending {
-  color: #fab219;
-  border-color: #6b5420;
+  color: var(--ci-pending);
+  border-color: var(--pending-edge);
 }
 
 .cl-state.success {
-  color: #4fc04f;
-  border-color: #2f5c3a;
+  color: var(--cl-ok);
+  border-color: var(--ok-edge);
 }
 
 .cl-cut {
@@ -4312,11 +4300,11 @@ textarea {
 }
 
 .cl-line.error {
-  background: rgba(224, 82, 82, 0.14);
+  background: var(--err-bg);
 }
 
 .cl-line.error .cl-text {
-  color: #ffb0b0;
+  color: var(--err-text);
 }
 
 .cl-line.current {
@@ -4325,7 +4313,7 @@ textarea {
 }
 
 .cl-text mark {
-  background: #6b5420;
+  background: var(--pending-edge);
   color: inherit;
   border-radius: 2px;
 }
@@ -4333,7 +4321,7 @@ textarea {
 /* Go to anything (Ctrl+K): a box near the top, the entries below it. */
 .goto-backdrop {
   padding-top: 12vh;
-  background: rgba(0, 0, 0, 0.3);
+  background: var(--backdrop-soft);
 }
 
 .goto {
@@ -4379,6 +4367,7 @@ textarea {
 
 .goto-row.active {
   background: var(--selected);
+  color: var(--on-selected);
 }
 
 .goto-kind {
@@ -4428,7 +4417,7 @@ textarea {
   align-items: center;
   gap: 12px;
   padding: 6px 12px;
-  border-top: 1px solid #43454a;
+  border-top: 1px solid var(--popup-border);
   font-size: 12px;
 }
 
@@ -4575,7 +4564,7 @@ textarea {
 }
 
 .fv-copied {
-  color: var(--ok, #5fb865);
+  color: var(--ok);
   font-size: 12px;
   white-space: nowrap;
 }
@@ -4681,12 +4670,12 @@ textarea {
 }
 
 .fv-row.picked .fv-ln {
-  background: #3b4a6b;
+  background: var(--picked);
   color: var(--text);
 }
 
 .fv-row.picked .fv-code {
-  background: rgb(53 116 240 / 0.08);
+  background: var(--picked-row);
 }
 
 .fv-code {
@@ -4695,12 +4684,179 @@ textarea {
 }
 
 .fv-hit {
-  background: rgb(214 160 90 / 0.35);
+  background: var(--hit);
   color: inherit;
   border-radius: 2px;
 }
 
 .fv-hit.current {
-  background: rgb(240 170 60 / 0.8);
-  color: #111;
+  background: var(--hit-current);
+  color: var(--on-hit);
+}
+
+/* Appearance (src/theme/ThemeDialog.tsx), opened from the status bar */
+
+.theme-item {
+  flex: none;
+  margin-left: auto;
+}
+
+.theme-item + .app-version {
+  margin-left: 16px;
+}
+
+.theme-dialog {
+  width: min(1000px, 94vw);
+}
+
+.theme-body {
+  display: flex;
+  gap: 20px;
+  align-items: flex-start;
+}
+
+.theme-controls {
+  flex: none;
+  width: 370px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 4px;
+}
+
+.theme-row {
+  display: grid;
+  grid-template-columns: 100px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.theme-row .segmented {
+  justify-self: start;
+}
+
+.theme-note {
+  margin: -3px 0 0 108px;
+  color: var(--faint);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.theme-slots {
+  align-self: flex-start;
+  margin-top: 10px;
+}
+
+.theme-in-use {
+  color: var(--link);
+  font-size: 9px;
+}
+
+.theme-select,
+.theme-hex {
+  background: var(--bg);
+  border: 1px solid var(--popup-border);
+  border-radius: 4px;
+  color: var(--text);
+  padding: 3px 6px;
+}
+
+.theme-select {
+  width: 100%;
+  min-width: 0;
+}
+
+.theme-color {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.theme-color input[type="color"] {
+  width: 30px;
+  height: 22px;
+  padding: 1px;
+  border: 1px solid var(--popup-border);
+  border-radius: 4px;
+  background: var(--bg);
+  cursor: pointer;
+}
+
+.theme-hex {
+  width: 84px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.theme-color button.link,
+.theme-dialog button.link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--link);
+  font: inherit;
+  cursor: pointer;
+}
+
+.theme-font {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.theme-font-name {
+  width: 100%;
+  font-family: inherit;
+}
+
+.theme-size {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.theme-size input {
+  flex: 1;
+  accent-color: var(--accent);
+}
+
+/* The preview carries the edited theme's variables on its own element. */
+.theme-preview {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.tp-log {
+  position: relative;
+  flex: none;
+  margin: 4px 0;
+}
+
+.tp-files {
+  margin: 0;
+  padding: 4px 0;
+  list-style: none;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.tp-files .ft-row {
+  padding-left: 10px;
+}
+
+.tp-diff {
+  flex: none;
+  overflow: hidden;
+  padding-bottom: 6px;
+  border-top: 1px solid var(--border);
 }

@@ -39,8 +39,8 @@ const DAYS_KEY = "stats.days";
 /** Author rows the Activity grid shows before "Show N more". */
 const ROWS = 30;
 
-/** Commits per author, light to dark on the dark surface: the blue ramp's 600 → 200 steps. */
-const HEAT = ["#184f95", "#256abf", "#3987e5", "#6da7ec", "#9ec5f4"];
+/** Commits per author, from the background toward the strongest blue: the theme's heat ramp (the reference blue ramp's 600 → 200 steps on a dark background, 150 → 550 on a light one). */
+const HEAT = [1, 2, 3, 4, 5].map((i) => `var(--heat-${i})`);
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];

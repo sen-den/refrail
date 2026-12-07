@@ -8,9 +8,9 @@ import type { StatsScope } from "./StatsView";
 const VIEWS = ["Survival", "Ownership", "Growth"] as const;
 type View = (typeof VIEWS)[number];
 const VIEW_KEY = "stats.code";
-/** Categorical slots 1–7 of the reference palette, dark steps (validated on the app's surface); the folded "N more" is neutral. */
-const SERIES = ["#3987e5", "#d95926", "#199e70", "#c98500", "#d55181", "#0ca30c", "#9085e9"];
-const OTHER = "#5f6268";
+/** Categorical slots 1–7 of the theme's chart palette (the reference palette, validated per mode); the folded "N more" is neutral. */
+const SERIES = [1, 2, 3, 4, 5, 6, 7].map((i) => `var(--series-${i})`);
+const OTHER = "var(--series-other)";
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 const count = (n: number) => n.toLocaleString("en-US");
@@ -375,7 +375,7 @@ function StackedArea({ months, series, showTip }: { months: string[]; series: Gr
           </g>
         ))}
         {bands.map((b) => (
-          <polygon key={b.s.name} points={b.points} fill={b.fill} className="band" />
+          <polygon key={b.s.name} points={b.points} style={{ fill: b.fill }} className="band" />
         ))}
         {years.map((label, i) => {
           if (!label) return null;

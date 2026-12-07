@@ -89,6 +89,8 @@ export function paintGraph(
   background: RowBackground,
   /** A branch's color id to brighten while the others dim, or null. */
   highlight: number | null = null,
+  /** A lane's color from its id: the theme in use, unless a preview draws another. */
+  laneOf: (color: number) => string = paint,
 ) {
   g.lineCap = "round";
   g.lineJoin = "round";
@@ -104,7 +106,7 @@ export function paintGraph(
     const mid = y0 + ROW_H / 2;
     for (const l of row.lines) {
       mark(l.color);
-      g.strokeStyle = paint(l.color);
+      g.strokeStyle = laneOf(l.color);
       g.setLineDash(l.dotted ? [2, 4] : []);
       g.beginPath();
       g.moveTo(laneX(l.from), mid);
@@ -118,7 +120,7 @@ export function paintGraph(
       const end = a.up ? y0 + 1 : y0 + ROW_H - 1;
       const tip = mid + dir * (ROW_H / 2 - 3);
       mark(a.color);
-      g.strokeStyle = paint(a.color);
+      g.strokeStyle = laneOf(a.color);
       g.beginPath();
       g.moveTo(x, mid);
       g.lineTo(x, end);
@@ -131,7 +133,7 @@ export function paintGraph(
     }
     const x = laneX(row.lane);
     mark(row.color);
-    const color = paint(row.color);
+    const color = laneOf(row.color);
     if (row.isHead) {
       // The current commit: a filled circle, a ring of the row's background, a dot.
       circle(g, x, mid, HEAD_RADIUS, color);

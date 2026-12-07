@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { CodeMap, Repo } from "../types";
+import type { Palette } from "../theme/palette";
+import { getPalette, uiFontStack, useTheme } from "../theme/store";
 import type { StatsScope } from "./StatsView";
 import { Simulation, type SimLink, type SimNode } from "./force";
 import {
@@ -24,15 +26,8 @@ import {
   type ShownKind,
 } from "./mapModel";
 
-/** Categorical slots 1–7 of the reference palette, dark steps (validated on the app's surface), for the seven people holding the most lines; the rest are neutral. */
-const SERIES = ["#3987e5", "#d95926", "#199e70", "#c98500", "#d55181", "#0ca30c", "#9085e9"];
-const OTHER = "#5f6268";
-const SURFACE = "#191a1c";
-const UNREAD = "#24262a";
-const TEXT = "#d1d3d8";
-const MUTED = "#868a91";
-const TREE_LINK = "#3a3c41";
-const COUPLE_LINK = "#c9ccd2";
+/** Categorical slots 1–7 of the theme's chart palette (validated per mode) for the seven people holding the most lines; the rest are neutral. */
+const SLOTS = 7;
 const PEOPLE_KEY = "stats.map.people";
 const LINKS_KEY = "stats.map.links";
 const GRAIN_KEY = "stats.map.step";
@@ -48,7 +43,8 @@ const PERSON_LINKS = 8;
 const count = (n: number) => Math.round(n).toLocaleString("en-US");
 const plural = (n: number, one: string, many: string) => `${count(n)} ${Math.round(n) === 1 ? one : many}`;
 const percent = (part: number, whole: number) => (whole > 0 ? `${Math.round((part / whole) * 100)}%` : "—");
-const personColor = (p: number) => (p >= 0 && p < SERIES.length ? SERIES[p] : OTHER);
+/** A person's slot's color in the theme drawn with; -1 is the neutral "other". */
+const personColor = (t: Palette, p: number) => (p >= 0 && p < SLOTS ? t.series[p] : t.vars["series-other"]);
 
 type Props = {
   scope: StatsScope;
@@ -95,7 +91,8 @@ type Drawn = SimNode & {
   /** Index into the layout's shown nodes; -1 for a person. */
   shown: number;
   person: number;
-  color: string;
+  /** The color's person slot (see personColor). */
+  color: number;
   unread: boolean;
   label: string;
 };
@@ -257,6 +254,15 @@ function MapBody({
     const { w, h } = size.current;
     const { x: vx, y: vy, k } = view.current;
     const { nodes, links, selected: sel, hover: hov, shares } = scene.current;
+    // The theme's colors, read at each frame so a theme change shows at the next one.
+    const t = getPalette();
+    const OTHER = t.vars["series-other"];
+    const SURFACE = t.vars.bg;
+    const UNREAD = t.vars["viz-empty"];
+    const TEXT = t.vars.text;
+    const MUTED = t.vars.muted;
+    const col = (slot: number) => personColor(t, slot);
+    const font = uiFontStack();
     // The bitmap follows the box and the display's scale (a window moved to another screen).
     const bw = Math.max(1, Math.round(w * dpr));
     const bh = Math.max(1, Math.round(h * dpr));
@@ -282,7 +288,7 @@ function MapBody({
 
     // Links: the tree faint, change coupling light by strength, people in their color.
     ctx.lineWidth = 1 / k;
-    ctx.strokeStyle = TREE_LINK;
+    ctx.strokeStyle = t.vars["map-tree-link"];
     ctx.beginPath();
     for (const l of links) {
       if (l.kind !== "tree") continue;
@@ -297,12 +303,12 @@ function MapBody({
       if (l.kind === "couple") {
         const f = l.weight / strongestWeight;
         ctx.globalAlpha = focus === null ? 0.18 + 0.45 * f : touches ? 0.85 : 0.06;
-        ctx.strokeStyle = COUPLE_LINK;
+        ctx.strokeStyle = t.vars["map-couple-link"];
         ctx.lineWidth = (1 + 3 * f) / k;
         ctx.setLineDash([]);
       } else {
         ctx.globalAlpha = focus === null ? 0.4 : touches ? 0.9 : 0.08;
-        ctx.strokeStyle = (l.source as Drawn).kind === "person" ? (l.source as Drawn).color : (l.target as Drawn).color;
+        ctx.strokeStyle = col((l.source as Drawn).kind === "person" ? (l.source as Drawn).color : (l.target as Drawn).color);
         ctx.lineWidth = 1.2 / k;
         ctx.setLineDash([3 / k, 3 / k]);
       }
@@ -324,7 +330,7 @@ function MapBody({
         ctx.fillStyle = SURFACE;
         ctx.fill();
         ctx.lineWidth = 3 / k;
-        ctx.strokeStyle = d.color;
+        ctx.strokeStyle = col(d.color);
         ctx.stroke();
       } else if (d.kind === "hub" || d.kind === "root") {
         ctx.beginPath();
@@ -334,7 +340,7 @@ function MapBody({
       } else {
         ctx.beginPath();
         ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
-        ctx.fillStyle = d.unread ? UNREAD : d.color;
+        ctx.fillStyle = d.unread ? UNREAD : col(d.color);
         ctx.fill();
         ctx.lineWidth = 2 / k;
         ctx.strokeStyle = SURFACE;
@@ -350,7 +356,7 @@ function MapBody({
           ctx.beginPath();
           ctx.arc(d.x, d.y, Math.max(0, d.r - 4 / k), 0, Math.PI * 2);
           ctx.lineWidth = 1 / k;
-          ctx.strokeStyle = "rgba(25, 26, 28, 0.55)";
+          ctx.strokeStyle = t.vars["map-ring"];
           ctx.stroke();
         }
       }
@@ -376,7 +382,7 @@ function MapBody({
       ctx.globalAlpha = share !== null && !always ? 0.3 + 0.7 * share : faded(d.key) ? 0.35 : 1;
       // A big circle's name grows with it, up to 16 px.
       const px = d.kind === "root" ? 13 : always ? 11.5 : Math.max(11.5, Math.min(16, onScreen / 5));
-      ctx.font = `${d.kind === "root" || d.kind === "hub" ? 600 : 400} ${px / k}px Inter, "Segoe UI", system-ui, sans-serif`;
+      ctx.font = `${d.kind === "root" || d.kind === "hub" ? 600 : 400} ${px / k}px ${font}`;
       const width = ctx.measureText(d.label).width;
       let y = d.y + d.r + (px * 0.9) / k;
       if (d.kind === "hub" || d.kind === "root") y = d.y - d.r - (px * 0.8) / k;
@@ -414,6 +420,12 @@ function MapBody({
     const k = Math.max(0.05, Math.min(3, Math.min(w / (x1 - x0 + 40), h / (y1 - y0 + 40))));
     view.current = { k, x: w / 2 - ((x0 + x1) / 2) * k, y: h / 2 - ((y0 + y1) / 2) * k };
   }, []);
+
+  // A theme change: the map again in the new colors.
+  const theme = useTheme();
+  useEffect(() => {
+    draw();
+  }, [theme, draw]);
 
   // The canvas follows its box.
   useEffect(() => {
@@ -480,7 +492,7 @@ function MapBody({
       const existing = old.get(key);
       if (existing) return existing;
       const p = place(key, near, r);
-      return { key, r, x: p.x, y: p.y, vx: 0, vy: 0, fx: null, fy: null, charge: 30, kind: "file", shown: -1, person: -1, color: OTHER, unread: false, label: "" };
+      return { key, r, x: p.x, y: p.y, vx: 0, vy: 0, fx: null, fy: null, charge: 30, kind: "file", shown: -1, person: -1, color: -1, unread: false, label: "" };
     };
     lay.shown.forEach((s, i) => {
       const parent = s.parent >= 0 ? (next.get(lay.shown[s.parent].key) ?? null) : null;
@@ -494,7 +506,7 @@ function MapBody({
       d.person = -1;
       d.charge = leaf ? 30 + 8 * r : 40;
       d.unread = leaf && !o;
-      d.color = o ? personColor(o.person) : OTHER;
+      d.color = o ? o.person : -1;
       d.label = labelOf(s, data);
       next.set(s.key, d);
       nodes.push(d);
@@ -519,7 +531,7 @@ function MapBody({
       d.person = p;
       d.charge = 80;
       d.unread = false;
-      d.color = personColor(p);
+      d.color = p;
       d.label = person.name;
       next.set(key, d);
       nodes.push(d);
@@ -788,7 +800,7 @@ function MapBody({
   const failed = data.repos.reduce((n, r) => n + r.failed, 0);
   const unreadAll = lay.shown.filter((s) => s.kind === "root").reduce((n, s) => n + s.unread, 0);
   const linesAll = lay.shown.filter((s) => s.kind === "root").reduce((n, s) => n + s.lines + s.unread, 0);
-  const legend = data.people.slice(0, SERIES.length).filter((p) => p.lines > 0);
+  const legend = data.people.slice(0, SLOTS).filter((p) => p.lines > 0);
   const tipInfo = hover && !gesture.current ? describe(hover.key) : null;
   const card = selected ? describe(selected) : null;
   const where = data.repos
@@ -829,14 +841,14 @@ function MapBody({
               title={`${p.name}: ${count(p.lines)} lines alive at the tip. Click to see where they are.`}
               onClick={() => setSelected(selected === `@${p.name.toLowerCase()}` ? null : `@${p.name.toLowerCase()}`)}
             >
-              <span className="swatch" style={{ background: SERIES[i] }} />
+              <span className="swatch" style={{ background: `var(--series-${i + 1})` }} />
               {p.name}
             </button>
           ))}
-          {data.people.length > SERIES.length && (
+          {data.people.length > SLOTS && (
             <span>
-              <span className="swatch" style={{ background: OTHER }} />
-              {plural(data.people.length - SERIES.length, "other", "others")}
+              <span className="swatch" style={{ background: "var(--series-other)" }} />
+              {plural(data.people.length - SLOTS, "other", "others")}
             </span>
           )}
           {unreadAll > 0 && (

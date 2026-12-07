@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import Dropdown from "./Dropdown";
 import { isoDate } from "../format";
 import type { Author, GraphSummary, Identity, LogFilter, OpRequest, Refs, Repo, SearchIn } from "../types";
-import { laneColor } from "../branches";
+import { laneCss } from "../branches";
 import ViewMenu, { saveDateOrder, type ViewOptions } from "./ViewMenu";
 
 // The JetBrains log toolbar: a text-or-hash search with regex (.*) and case (Cc) toggles, then
@@ -139,7 +139,7 @@ export default memo(function Toolbar(props: Props) {
       <PathFilter filter={filter} onFilter={onFilter} />
       {props.highlight && (
         <button className="chip" title="Highlighted in the graph: click or press Esc to clear" onClick={props.onClearHighlight}>
-          <span className="chip-dot" style={{ background: laneColor(props.highlight.color) }} />
+          <span className="chip-dot" style={{ background: laneCss(props.highlight.color) }} />
           {props.highlight.name} ×
         </button>
       )}

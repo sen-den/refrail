@@ -82,8 +82,8 @@ export default function FileIcon({ name }: { name: string }) {
   const kind = fileKind(name);
   return (
     <svg className="file-icon" width="16" height="14" viewBox="0 0 16 14" aria-hidden>
-      <path d="M2.5 0.6h6l3 3v9.8h-9Z" fill="none" stroke="#9da0a6" strokeWidth="1" strokeLinejoin="round" />
-      <path d="M8.5 0.6v3h3" fill="none" stroke="#9da0a6" strokeWidth="1" strokeLinejoin="round" />
+      <path d="M2.5 0.6h6l3 3v9.8h-9Z" fill="none" style={{ stroke: "var(--icon-file)" }} strokeWidth="1" strokeLinejoin="round" />
+      <path d="M8.5 0.6v3h3" fill="none" style={{ stroke: "var(--icon-file)" }} strokeWidth="1" strokeLinejoin="round" />
       {kind && (
         <>
           <rect x="0.5" y="6.2" width={kind.label.length > 2 ? 15 : 11} height="7" rx="1.5" fill={kind.color} />
