@@ -8,6 +8,7 @@ import { changeCount, changeRuns, hunkWords } from "./blocks";
 import SideBySide, { Marked, type NumberHandler, type SplitHandle } from "./SideBySide";
 import LineMenu from "./LineMenu";
 import { extendPick, picks, type LinePick } from "./links";
+import { moveLabel, movedLines, type MoveEnd } from "./moved";
 import type { Range } from "./words";
 
 // A Diff tab: the files of the comparison as a tree on the left, the chosen file's diff on the
@@ -143,9 +144,18 @@ function BlameTipHost({ model, bind }: { model: BlameModel; bind: RefObject<((h:
   return hover ? <BlameTip model={model} hover={hover} /> : null;
 }
 
-type HunkProps = { hunk: Hunk; blame: HunkBlame | null; section: number; pick: LinePick | null; onNumber: NumberHandler };
+type HunkProps = {
+  hunk: Hunk;
+  blame: HunkBlame | null;
+  section: number;
+  pick: LinePick | null;
+  onNumber: NumberHandler;
+  /** The section's moved lines, and a click on a moved run's tag. */
+  moves: Map<string, MoveEnd> | null;
+  onMove: (section: number, end: MoveEnd) => void;
+};
 
-const HunkView = memo(function HunkView({ hunk, blame, section, pick, onNumber }: HunkProps) {
+const HunkView = memo(function HunkView({ hunk, blame, section, pick, onNumber, moves, onMove }: HunkProps) {
   const words = useMemo(() => hunkWords(hunk), [hunk]);
   // The first line of each change, for F7.
   const firsts = useMemo(() => new Set(changeRuns(hunk).map(([start]) => start)), [hunk]);
@@ -153,23 +163,31 @@ const HunkView = memo(function HunkView({ hunk, blame, section, pick, onNumber }
   return (
     <div className="dhunk">
       <div className="dhunk-head">{hunk.header}</div>
-      {hunk.lines.map((line, i) => (
+      {hunk.lines.map((line, i) => {
+        const at = line.kind === "-" ? `left:${line.old}` : line.kind === "+" ? `right:${line.new}` : null;
+        const end = at && moves ? moves.get(at) : undefined;
+        const picked = picks(pick, section, "left", line.kind === "+" ? null : line.old) || picks(pick, section, "right", line.kind === "-" ? null : line.new);
+        return (
         <div
           key={i}
-          className={
-            picks(pick, section, "left", line.kind === "+" ? null : line.old) || picks(pick, section, "right", line.kind === "-" ? null : line.new)
-              ? `dl ${KIND_CLASS[line.kind]} picked`
-              : `dl ${KIND_CLASS[line.kind]}`
-          }
+          className={`dl ${KIND_CLASS[line.kind]}${end ? " moved" : ""}${picked ? " picked" : ""}`}
           data-change={firsts.has(i) ? "" : undefined}
+          data-mv={end ? `${section}:${at}` : undefined}
+          title={end ? moveLabel(end) : undefined}
         >
           {owners && blame && <BlameCell owners={owners} i={i} blame={blame} />}
           <LineNo n={line.kind === "+" ? null : line.old} section={section} side="left" onNumber={onNumber} />
           <LineNo n={line.kind === "-" ? null : line.new} section={section} side="right" onNumber={onNumber} />
           <span className="sign">{line.kind === "\\" ? "" : line.kind}</span>
-          {line.kind === "\\" ? <span className="code">{line.text.trim()}</span> : <Code line={line} words={words[i]} />}
+          {line.kind === "\\" ? <span className="code">{line.text.trim()}</span> : <Code line={line} words={end ? null : words[i]} />}
+          {end?.first && (
+            <button className="mv-tag" title="Go to the other end" onClick={() => onMove(section, end)}>
+              {moveLabel(end)} ↗
+            </button>
+          )}
         </div>
-      ))}
+        );
+      })}
     </div>
   );
 });
@@ -252,6 +270,16 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
     }
   }, []);
   const closeLineMenu = useCallback(() => setLineMenu(null), []);
+  /** Goes to the other end of a moved run: the side-by-side viewer scrolls that side, the unified one its row. */
+  const onMove = useCallback((section: number, end: MoveEnd) => {
+    if (split.current) return split.current.reveal(end.side, section, end.start);
+    const row = body.current?.querySelector<HTMLElement>(`[data-mv="${section}:${end.side}:${end.start}"]`);
+    if (!row) return;
+    row.scrollIntoView({ block: "center" });
+    row.classList.remove("flash");
+    void row.offsetWidth;
+    row.classList.add("flash");
+  }, []);
   const files = listed && listed.spec === specJson ? listed.files : null;
   const options: DiffOptions = { whole: !collapse[viewer], whitespace };
 
@@ -380,6 +408,7 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
   const shown = useMemo(() => (diff && !showAll && total > FIRST_LINES ? limitHunks(diff, FIRST_LINES) : diff), [diff, showAll, total]);
   const titles = sideTitles(tab, file, diff);
   const sides = compareSides(tab.spec);
+  const moves = useMemo(() => (diff ? movedLines(diff, whitespace !== "keep") : []), [diff, whitespace]);
   const blamePending = blameOn && blameKey !== null && model === null && blameError === null;
   const blameWarn = blameOn && blameError && <p className="placeholder warn">Blame failed: {blameError}</p>;
 
@@ -542,6 +571,8 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
                 onBlamePick={onPick}
                 pick={pick}
                 onNumber={onNumber}
+                moves={moves}
+                onMove={onMove}
               />
             )}
             {diff?.truncated && <p className="placeholder warn">The diff is longer than 50,000 lines; the rest is not shown.</p>}
@@ -571,7 +602,12 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
                   {patch.binary && <p className="placeholder">Binary file; no text diff.</p>}
                   {!patch.binary && patch.hunks.length === 0 && <p className="placeholder">No changes to the content.</p>}
                   {patch.hunks.map((hunk, h) => (
-                    <HunkView key={h} hunk={hunk} blame={hunkBlame?.[s] ?? null} section={s} pick={pick?.section === s ? pick : null} onNumber={onNumber} />
+                    <HunkView key={h} hunk={hunk} blame={hunkBlame?.[s] ?? null} section={s}
+                      pick={pick?.section === s ? pick : null}
+                      onNumber={onNumber}
+                      moves={moves[s] && moves[s].size > 0 ? moves[s] : null}
+                      onMove={onMove}
+                    />
                   ))}
                 </div>
               ))}

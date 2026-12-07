@@ -3,6 +3,7 @@ import type { FileDiff } from "../types";
 import { BLAME_W, blameLabel, blameShade, type BlameHover, type BlameModel, type BlameSide } from "./blame";
 import { isChange, rowsOf, sideBlocks, type Block, type SideLine } from "./blocks";
 import { picks, type LinePick } from "./links";
+import { moveLabel, type MoveEnd, type Moves } from "./moved";
 
 /** A click (or, with `menu`, a right-click) on a line number of a section's side. */
 export type NumberHandler = (section: number, side: BlameSide, n: number, e: { clientX: number; clientY: number; shiftKey: boolean }, menu: boolean) => void;
@@ -23,6 +24,8 @@ const PAD = 24;
 export type SplitHandle = {
   /** Scrolls to the next (1) or previous (-1) change. */
   step: (by: 1 | -1) => void;
+  /** Scrolls a side to a section's line, a third of the way down. */
+  reveal: (side: BlameSide, section: number, n: number) => void;
 };
 
 type Side = "left" | "right";
@@ -150,6 +153,9 @@ type Props = {
   /** The lines picked on their numbers, marked on both the numbers and the rows. */
   pick: LinePick | null;
   onNumber: NumberHandler;
+  /** Lines moved within the file, and a click on a moved run's tag. */
+  moves: Moves;
+  onMove: (section: number, end: MoveEnd) => void;
   ref?: Ref<SplitHandle>;
 };
 
@@ -166,7 +172,33 @@ function fit(ctx: CanvasRenderingContext2D, text: string, width: number): string
   return `${text.slice(0, lo)}…`;
 }
 
-export default function SideBySide({ diff, titles, onExpand, blame, onBlameHover, onBlamePick, pick, onNumber, ref }: Props) {
+/** A line of one side: marked when picked, violet with a tag at its first line when moved. */
+function SideRow({ kind, line, side, style, pick, moves, onMove, flash }: {
+  kind: string;
+  line: SideLine;
+  side: Side;
+  style: { top: number };
+  pick: LinePick | null;
+  moves: Moves;
+  onMove: (section: number, end: MoveEnd) => void;
+  /** Outlined for a moment: the line a moved run's tag went to. */
+  flash: boolean;
+}) {
+  const end = kind !== "same" && line.n !== null ? moves[line.s]?.get(`${side}:${line.n}`) : undefined;
+  const cls = `sr ${kind}${end ? " moved" : ""}${picks(pick, line.s, side, line.n) ? " picked" : ""}${flash ? " flash" : ""}`;
+  return (
+    <div className={cls} style={style} title={end ? moveLabel(end) : undefined}>
+      <Marked text={line.text} words={end ? null : line.words} />
+      {end?.first && (
+        <button className="mv-tag" title="Go to the other end" onClick={() => onMove(line.s, end)}>
+          {moveLabel(end)} ↗
+        </button>
+      )}
+    </div>
+  );
+}
+
+export default function SideBySide({ diff, titles, onExpand, blame, onBlameHover, onBlamePick, pick, onNumber, moves, onMove, ref }: Props) {
   const lay = useMemo(() => layoutOf(sideBlocks(diff)), [diff]);
   const panes = { left: useRef<HTMLDivElement>(null), right: useRef<HTMLDivElement>(null) };
   const gutter = useRef<HTMLCanvasElement>(null);
@@ -175,6 +207,13 @@ export default function SideBySide({ diff, titles, onExpand, blame, onBlameHover
   const lead = useRef<Side>("left");
   const [view, setView] = useState({ left: 0, right: 0, height: 0 });
   const frame = useRef(0);
+  /** The line a moved run's tag went to, outlined while its animation runs; `at` restarts it on a second jump. */
+  const [glow, setGlow] = useState<{ side: Side; s: number; n: number; at: number } | null>(null);
+  useEffect(() => {
+    if (!glow) return;
+    const timer = setTimeout(() => setGlow(null), 1200);
+    return () => clearTimeout(timer);
+  }, [glow]);
 
   const charW = charWidth(12.5);
   const numW = Math.ceil(lay.digits * charWidth(11.5) + 16);
@@ -271,6 +310,14 @@ export default function SideBySide({ diff, titles, onExpand, blame, onBlameHover
         if (target === undefined) return;
         lead.current = "left";
         l.scrollTop = target - third;
+      },
+      reveal(side, section, n) {
+        const pane = panes[side].current;
+        const r = lay.rows[side].findIndex((row) => row.line?.s === section && row.line.n === n);
+        if (!pane || r < 0) return;
+        lead.current = side;
+        pane.scrollTop = r * LINE - pane.clientHeight / 3;
+        setGlow({ side, s: section, n, at: Date.now() });
       },
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -410,12 +457,23 @@ export default function SideBySide({ diff, titles, onExpand, blame, onBlameHover
             {b.note && <span className="sr-note">{b.note}</span>}
           </div>,
         );
-      else
+      else {
+        const line = row.line!;
+        const flash = glow !== null && glow.side === side && glow.s === line.s && glow.n === line.n;
         out.push(
-          <div key={r} className={picks(pick, row.line!.s, side, row.line!.n) ? `sr ${b.kind} picked` : `sr ${b.kind}`} style={style}>
-            <Marked text={row.line!.text} words={row.line!.words} />
-          </div>,
+          <SideRow
+            key={flash ? `${r}@${glow?.at}` : r}
+            kind={b.kind}
+            line={line}
+            side={side}
+            style={style}
+            pick={pick}
+            moves={moves}
+            onMove={onMove}
+            flash={flash}
+          />,
         );
+      }
     }
     // Where a change has no lines on this side, a line marks its place.
     for (const i of lay.changes) {

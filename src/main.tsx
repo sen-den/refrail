@@ -2,10 +2,11 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import { linkCases } from "./diff/links";
+import { movedCases } from "./diff/moved";
 
 // Pure functions' own cases, run from the console of a check build (there is no UI test
 // runner): each returns its failures, none when all pass.
-(window as unknown as { __refrailChecks: Record<string, () => string[]> }).__refrailChecks = { links: linkCases };
+(window as unknown as { __refrailChecks: Record<string, () => string[]> }).__refrailChecks = { links: linkCases, moved: movedCases };
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>

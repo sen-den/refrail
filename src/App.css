@@ -3422,3 +3422,63 @@ textarea {
   color: var(--warn);
   font-size: 12px;
 }
+
+/* Lines moved within the file: violet in both viewers, with a tag at a run's first line. */
+/* .sr rows are already positioned; .dl rows hold the tag too. */
+.dl {
+  position: relative;
+}
+
+.dl.moved,
+.sr.moved {
+  background: #2a2440;
+}
+
+.dl.moved .ln,
+.dl.moved .sign {
+  background: #342b50;
+  color: #b7a3e6;
+}
+
+.mv-tag {
+  position: absolute;
+  right: 10px;
+  top: 1px;
+  height: 17px;
+  padding: 0 6px;
+  border: 1px solid #5b4a8a;
+  border-radius: 4px;
+  background: #342b50;
+  color: #cbbaf2;
+  font: 11px Inter, "Segoe UI", system-ui, sans-serif;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.mv-tag:hover {
+  background: #403463;
+}
+
+/* A side-by-side row is as wide as the longest line, so the tag keeps to the pane's visible right edge. */
+.sr .mv-tag {
+  position: sticky;
+  top: auto;
+  right: 10px;
+  display: block;
+  width: max-content;
+  margin: -18px 0 0 auto;
+}
+
+.dl.flash,
+.sr.flash {
+  animation: flash 1.2s ease-out;
+}
+
+@keyframes flash {
+  from {
+    box-shadow: inset 0 0 0 2px #b7a3e6;
+  }
+  to {
+    box-shadow: inset 0 0 0 2px transparent;
+  }
+}

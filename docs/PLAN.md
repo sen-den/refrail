@@ -117,6 +117,10 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
 - **Lines picked on their numbers** since phase 22: a click on a line number picks the line, Shift+click a range on the same side, in both viewers. A right-click on a number offers:
   - "Copy GitHub link to line 12" (or "lines 12–20"): `https://github.com/{owner}/{name}/blob/{commit}/{path}#L12-L20`, at the commit of the side the number belongs to and the path there, so a removed line links the old revision and the old name. The commits are the ones blame reads (`blame::diff_sides`). When origin has none of the side's commits (`git for-each-ref --contains`), the menu says the link opens once it is pushed. Offered only when the repo is on GitHub.
   - "Copy path:line" (`app/marks.py:12-20`) and "Copy line" or "Copy N lines" (the lines the diff holds).
+- **Moved lines** since phase 23: lines removed in one place of a file and added unchanged in another are violet in both viewers instead of red and green, and carry no word marks (`src/diff/moved.ts`).
+  - The first line of each run has a tag, "Moved to lines 26–37" at the old place or "Moved from lines 6–17" at the new one. A click on it goes to the other end and outlines that line for a moment; hovering any moved line says the same.
+  - A run pairs when it has at least 3 lines and 20 characters that are not spaces, and appears once on each side. Lines are compared without trailing whitespace, or without any when the viewer ignores it. The longest runs pair first, each line once. A section with more than 5,000 changed lines is not searched.
+  - Lines moved between files, and lines moved and then edited, are not paired: the word diff already marks an edit.
 
 ### Stats
 
@@ -677,6 +681,15 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
     - A local commit's menu said "Not on origin yet". Side by side, a click and Shift+click on the right numbers picked lines 12–15, marked in the gutter and the pane, and copied `#L12-L15` and the four lines.
     - A link of this form to refrail's own repo on github.com answered 200, and one to a missing file 404.
   - Fixed after the check: a menu opened at once after another kept the first one's commit (it is now keyed by its lines), and a second click before the next render did not extend the first.
+- [x] Phase 23a: moved lines ("From use after phase 19"; see Diffs).
+  - **UI only.** `src/diff/moved.ts` matches each section's runs of removed lines against its runs of added ones: the longest diagonals of equal lines first, each line used once, a run kept only when it appears once on each side.
+  - Both viewers color the pairs, drop their word marks, tag a run's first line and jump to its other end. Unified scrolls to the row; side by side scrolls that side's pane. Either way the line is outlined for a moment. `moved.ts` carries its own cases, run as `__refrailChecks.moved()`.
+  - 167 tests in all, none new: nothing changed in the core. Checked in a release build (screenshots in `output/phase23/`, not committed) on a new sandbox repo, `iota` (`output/tools/p23-sandbox.mjs`). Its second commit moves the 12-line `summary` below `body` and `footer` and edits the header's line.
+    - The console cases passed: a move found at both ends, two lines below the floor, three short lines below the character floor, a run added twice, and a reindented run that pairs only with whitespace ignored.
+    - Unified: 24 moved lines, 12 at each end, tagged "Moved to lines 26–37" and "Moved from lines 6–17", none with word marks. The header's line stayed a change with its word marked, and the two empty lines that went with the function a plain removal and addition: 3 changes. The first tag scrolled to line 26 and outlined it.
+    - Side by side: the same 12 and 12, both tags in view, and the left tag outlined the right side's `def summary`. With the left pane scrolled 200 px to the right, the tag stayed at its visible edge.
+  - Fixed after the check: side by side, a row is as wide as the longest line, so a tag at the row's right end sat out of view. It is now sticky to the pane's visible right edge. A jump in a diff that already fits gave no sign, so both viewers now outline the line they jump to.
+  - **Differs from the plan:** a click on a moved line picks it (phase 22), so the jump is on the tag at the run's first line; hovering any moved line names the other end.
 
 ## From daily use after M2 (2026-12-01)
 
@@ -883,7 +896,7 @@ Written for whoever builds the next phase, agent or person, starting with no oth
   - Once, a link to a pushed commit of refrail's own public repo is opened on github.com and shows the same lines.
 - **Done when** the three items copy the right text from both viewers.
 
-### 23. Moved lines and pictures (2–2.5 hours, two commits)
+### 23. Moved lines and pictures (2–2.5 hours, two commits; 23a done, see Progress)
 
 **23a. Moved lines.**
 - **What.** Lines removed in one place and added unchanged in another, in the same file, are drawn as moved rather than as a removal and an addition.
