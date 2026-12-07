@@ -53,7 +53,16 @@ type Props = {
   onLineHistory?: ((path: string, rev: string, from: number, to: number) => void) | null;
   /** Bumped when the repo's refs move: a tab comparing branches by name reads its files again. */
   version?: number;
+  /** Opens the shown file in the Files tab at the right side's revision and line. */
+  onOpenFile?: ((path: string, rev: string, line: number) => void) | null;
 };
+
+/** The right side's line of a diff's first change: its first added line, else where its first hunk starts. */
+function firstChange(diff: FileDiff | null): number {
+  const hunks = diff?.sections[0]?.patches.flatMap((p) => p.hunks) ?? [];
+  for (const h of hunks) for (const l of h.lines) if (l.kind === "+" && l.new !== null) return l.new;
+  return hunks[0]?.lines.find((l) => l.new !== null)?.new ?? 1;
+}
 
 /** The revision a file's history is read up to from a diff: its newest commit, the right side, or a worktree's HEAD. */
 function newestRev(spec: DiffSpec, status: WorktreeStatus | null): string | null {
@@ -176,7 +185,7 @@ function BlameCell({ owners, i, blame }: { owners: number[]; i: number; blame: H
  * The hover card, with its own state: a pointer moving over the lines re-renders the card, never
  * the diff. The viewers reach it through `bind`.
  */
-function BlameTipHost({ model, bind }: { model: BlameModel; bind: RefObject<((h: BlameHover | null) => void) | null> }) {
+export function BlameTipHost({ model, bind }: { model: BlameModel; bind: RefObject<((h: BlameHover | null) => void) | null> }) {
   const [hover, setHover] = useState<BlameHover | null>(null);
   useEffect(() => {
     bind.current = setHover;
@@ -291,7 +300,7 @@ function lineCount(diff: FileDiff) {
   return diff.sections.reduce((n, s) => n + s.patches.reduce((m, p) => m + p.hunks.reduce((k, h) => k + h.lines.length, 0), 0), 0);
 }
 
-export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSpec, github, onHistory = null, hideFiles = false, given = null, onLineHistory = null, version = 0 }: Props) {
+export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSpec, github, onHistory = null, hideFiles = false, given = null, onLineHistory = null, version = 0, onOpenFile = null }: Props) {
   /** The files of the spec they were listed for, so a switched comparison never picks from the last list. */
   const [listed, setListed] = useState<{ spec: string; files: FileChange[] } | null>(null);
   const [diff, setDiff] = useState<FileDiff | null>(null);
@@ -653,6 +662,15 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
                     onClick={() => onHistory(historyPath!, historyRev)}
                   >
                     History
+                  </button>
+                )}
+                {onOpenFile && !live && historyRev && file.status !== "D" && (
+                  <button
+                    className="link diff-history"
+                    title={`The whole file as ${shortRev(historyRev)} has it, in the Files tab, at this diff's first change`}
+                    onClick={() => onOpenFile(file.path, historyRev, firstChange(diff))}
+                  >
+                    Open file
                   </button>
                 )}
                 {canView && (

@@ -4,10 +4,11 @@ import App from "./App";
 import { linkCases } from "./diff/links";
 import { movedCases } from "./diff/moved";
 import { gotoCases } from "./goto/match";
+import { filesCases } from "./files/tree";
 
 // Pure functions' own cases, run from the console of a check build (there is no UI test
 // runner): each returns its failures, none when all pass.
-(window as unknown as { __refrailChecks: Record<string, () => string[]> }).__refrailChecks = { links: linkCases, moved: movedCases, goto: gotoCases };
+(window as unknown as { __refrailChecks: Record<string, () => string[]> }).__refrailChecks = { links: linkCases, moved: movedCases, goto: gotoCases, files: filesCases };
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>

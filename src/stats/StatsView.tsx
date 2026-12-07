@@ -150,6 +150,8 @@ type Props = {
   onShowAuthor: ((name: string) => void) | null;
   /** A file's history in a History tab of its repo, from the map. */
   onShowHistory: (repo: Repo, path: string, rev: string) => void;
+  /** A file in the Files tab of its repo, from the map. */
+  onOpenFile: (repo: Repo, path: string, rev: string) => void;
   /** The repo on GitHub when connected: the board's PR and CI columns (a repo's own Stats). */
   github: GithubRepo | null;
 };
@@ -176,7 +178,7 @@ function NotRead({ summary, boards }: { summary: StatsSummary | null; boards: Re
   );
 }
 
-export default function StatsView({ scope, version, onJump, onOperation, onShowPath, onShowAuthor, onShowHistory, github }: Props) {
+export default function StatsView({ scope, version, onJump, onOperation, onShowPath, onShowAuthor, onShowHistory, onOpenFile, github }: Props) {
   const [section, setSection] = useState<Section>(() => {
     const saved = localStorage.getItem(SECTION_KEY);
     return (SECTIONS as readonly string[]).includes(saved ?? "") ? (saved as Section) : "Branches";
@@ -242,7 +244,7 @@ export default function StatsView({ scope, version, onJump, onOperation, onShowP
   let body: ReactNode;
   const failed = (needBoard && shownBoard?.error) || (needSummary && shownSummary?.error);
   if (section === "Map") {
-    body = <MapView key={scope.id} scope={scope} days={days} version={version} onShowPath={onShowPath} onShowAuthor={onShowAuthor} onShowHistory={onShowHistory} />;
+    body = <MapView key={scope.id} scope={scope} days={days} version={version} onShowPath={onShowPath} onShowAuthor={onShowAuthor} onShowHistory={onShowHistory} onOpenFile={onOpenFile} />;
   } else if (section === "Code") {
     body = <CodeView scope={scope} version={version} showTip={showTip} onShowPath={onShowPath} />;
   } else if (section === "Patterns") {

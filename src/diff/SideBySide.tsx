@@ -111,7 +111,7 @@ function across(y: number, lay: Layout, from: Side): number {
 
 let measured: number | null = null;
 /** The width of a character of the code font at the viewer's size. */
-function charWidth(size: number): number {
+export function charWidth(size: number): number {
   if (measured === null) {
     const ctx = document.createElement("canvas").getContext("2d");
     const mono = getComputedStyle(document.documentElement).getPropertyValue("--mono") || "monospace";

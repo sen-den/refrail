@@ -906,6 +906,48 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
     - The recent picks are the last 20, by kind and repo. A recent pick that does not match the query stays out.
     - Ctrl+K and phase 33's Ctrl+F take the key's position (`KeyboardEvent.code`) as well as its letter: on a Ukrainian layout the K key is `л` and the F key is `а`.
     - The UI bundle passed 500 kB with this phase (it was 493 kB), so Vite now warns about its size; nothing is split yet.
+- [x] Phase 20: the Files tab, a revision's folders and files, each read only with its blame (see From use after phase 17).
+  - **Core.**
+    - `src-tauri/src/files.rs`: `repo_tree(path, rev)` resolves `<rev>^{commit}` and its tree with `rev-parse`, then lists the tree with `ls-tree -r -z --long --full-tree`, once per tree id: each entry's path, kind (file, executable, symlink or submodule) and size. Ctrl+K's `repo_files` reads the same kept listing and leaves the submodules out.
+    - `file_text(path, commit, file, whole)` streams `cat-file blob <commit>:<path>` and stops git after 2 MB (or 64 MB with `whole`), asking `cat-file -s` for the size only when it stopped. A NUL in the first 8,000 bytes makes the file binary. The text is cut at the last whole line, read as UTF-8 with bad bytes replaced, CR before LF dropped, and lines over 10,000 characters cut unless `whole`.
+    - `src-tauri/src/blame.rs`: `previous(path, commit, file, line)` runs `blame --porcelain -L n,n` and returns the parent and path from its `previous` header, with the line's number there; nothing when the commit added the file. `file_blame` reuses phase 19's kept blame.
+  - **UI.**
+    - `src/files/tree.ts`: the tree with counts, the rows with folders holding one folder compacted, the filter (every word a part of the path, case ignored) and sizes. `src/files/FilesView.tsx`: the picker, the filter, the tree's rows (only those in view are drawn), the keys and what is remembered. `src/files/FileViewer.tsx`: the header, the rows, find, go to line, the line and blame menus.
+    - App puts the tab between Log and Stats and carries requests from the ways in: the details pane's "Open at this commit", a diff tab's "Open file" and a map card's "Open file".
+  - 205 tests in all, four new and one changed:
+    - a revision's tree with each kind and size, from a branch and a tag, and errors for a missing name and `--all`;
+    - a file's text as a commit has it: CRLF, no final newline, an empty file, Cyrillic, a missing path, a name that is not an id, a big file cut and whole, a binary;
+    - long lines cut and bad bytes mended;
+    - a line followed back past the commit that wrote it and past a rename;
+    - the 200,000 cut, with the new listing.
+  - The tree's 7 cases (rows closed and open with a compacted chain, counts, the filter, ancestors, sizes), run from the console as `__refrailChecks.files()`, return none.
+  - Checked in a release build (screenshots in `output/phase20/`, not committed) on a new sandbox repo, `pi`, with a bare origin. It has a compacted `src/app/core/engine`, `docs/оцінки студентів.md` with CRLF, an executable, a symlink, a submodule's gitlink, a 23 KB binary, a 2.2 MB CSV, a minified line of 96,786 characters, three authors, `grades.py` renamed to `marks.py` with a change, `feature/retakes` and the tag `v1.0`:
+    - The tab: "11 files at main", folders first with counts, `src/app/core/engine` on one row, `latest-marks → link` and `lib submodule`; hovering a file shows its size and kind ("An executable").
+    - `marks.py` with blame: Olena's lines, Taras's two changed rules (14 and 16) and Claude Agent's appended rules, each run labelled once.
+    - Ctrl+F `PASS`: 17 marked, "1 of 17"; Enter, F3 and Shift+Enter went 2, 3, 2; Esc closed it. Ctrl with the F key on a Ukrainian layout (`а`) opened it too.
+    - Ctrl+G took only digits ("3a0" became "30") and picked line 30.
+    - Click on 5, Shift+click on 8, Ctrl+C: the four lines copied. The number's menu: History of these lines, Copy path:line ("marks.py:5-8"), Copy 4 lines.
+    - "Blame before this change" on line 14 opened `grades.py` at its parent, `9cbe357a`, with line 14 picked as it was before Taras's change; the commit joined the picker's Commits. On line 1 it said "Nothing before it: 9cbe357a added grades.py."
+    - A click on a blame cell selected its commit in the Log; Alt+click opened "Diff: grades.py".
+    - Ctrl+P with the P key on a Ukrainian layout (`з`), `оц`: "1 of 11 match", Enter opened the Cyrillic file with no CR left. `zzz`: "No path holds “zzz”."; Esc cleared the filter.
+    - `bundle.min.js`: "1 line is cut to 10,000 characters"; Show all drew the 96,786 characters.
+    - `big.csv`: "The first 2.0 MB of 2.2 MB are shown", 63,236 lines; Show all read 70,001 lines in 113 ms, and Ctrl+G 99999 went to line 70,001 with 62 rows drawn.
+    - `logo.png`: "Binary file, 23 KB." `latest-marks`: its content, `marks.py`, under "A symbolic link". `vendor/lib`: "A submodule: another repository's history, with nothing to read here."
+    - The tag `v1.0` showed its 8 files and `marks.py` as it was. On `feature/retakes`, a commit added from outside (`appeals.py`, one line more in `retakes.py`) showed by itself: 13 files, the open file read again with the new line blamed.
+    - Switching to django and back, and reloading the page, kept the revision, the open folders, the file, and line 186 at the top of `run.py`.
+    - Ways in: the details pane's "Open at this commit" on the rename commit opened `marks.py` there at line 1. The rename's diff tab "Open file" opened it with line 2, the first change, picked. A map card's "Open file" opened `marks.py` at the trunk's tip. History opened "History: run.py", Show in Log filtered the Log to the path, and Copy path copied `src\app\core\engine\run.py`.
+    - django, at an old commit of 1,190 files: the tree drawn 254 ms after the click on the repo, and every keystroke of the filter drawn by the next frame (10–17 ms).
+    - Read only, on ksu24.back: 12,550 files in 222 ms cold and 135 ms from the kept listing (the rest is the trip to the UI). The 7.8 MB minified `euscp.js`: its first 2 MB in 0.67 s (git alone takes 0.3 s). Blame of `manage.py`: 60 ms.
+    - Found and fixed in the check: with blame on, a binary file was blamed too; blame now waits for the text, and the toggle is hidden for a binary. The breadcrumbs and "Show all" were drawn as grey buttons. A tooltip said "A executable".
+  - **Differs from the plan:**
+    - A file is read as `<commit>:<path>` rather than by its blob id, so the viewer needs no second lookup.
+    - History opens the file's History tab (phase 24), and a separate "Show in Log" filters the Log to the path.
+    - The number column's menu also has phase 22's GitHub link and phase 25's line history.
+    - "Blame before this change" needs no `merge-base`: blame's own `previous` header names the parent and the path before a rename.
+    - The scroll is remembered as the line at the top; the picked lines are not remembered.
+    - The picker lists commits opened from elsewhere, up to 8, under "Commits".
+    - A file picked in Ctrl+K still opens its History, as phase 34 decided; the Files tab is one more way to a file, not a replacement.
+    - Paths are shown and copied with the system's separator, as in the rest of the app.
 
 ## From daily use after M2 (2026-12-01)
 
@@ -1020,7 +1062,7 @@ The author, with the side-by-side viewer in daily use, asked for two things. Bot
      - Unified: a column before the two line-number columns. Side-by-side: a column beside each side's line numbers in the middle gutter, which grows by about 240 px while blame is on.
      - Hovering shows the commit's id, author, date and time, and subject. A click selects the commit in the Log; Alt+click opens that commit's diff of the file.
    - **Measured** (read only, this machine, one file each): the six files changed in the most commits blame in 0.14–0.63 s on ksu24.back (`CHANGELOG.md`, 16,274 lines and 763 commits, the slowest) and 0.38–0.67 s on django. ksu24.front-new's 11,000–12,000-line translation files take 0.33–0.95 s. django's `tests/admin_views/tests.py` (8,395 lines) takes 1.2 s, the slowest found. `-w` costs up to 40% more, and blaming at `HEAD~50` instead of the tip costs the same.
-2. **The Files tab** (phase 20, 4–6 agent hours, planned): a repo's folders and files as a revision has them, apart from any selection in the Log, and each file read only with its blame.
+2. **The Files tab** (phase 20, 4–6 agent hours; done, see Progress): a repo's folders and files as a revision has them, apart from any selection in the Log, and each file read only with its blame.
    - A "Files" tab between Log and Stats, per repo (a project shows the same note as the Log).
    - **Which revision.** A picker above the tree: the checked-out branch by default, then the local and origin branches and tags in the branch tree's order, and any commit opened from elsewhere ("Browse files at 3f2a1b9c"). The choice is remembered per repo. A branch that moves is read again, as the Log is.
    - **The tree.** `git ls-tree -r -z --long <commit>`, once per tree id: 12,550 entries in 367 ms on ksu24.back, 7,010 in 225 ms on django, 3,612 in 112 ms on ksu24.front-new.

@@ -62,6 +62,8 @@ type Props = {
   onShowAuthor: ((name: string) => void) | null;
   /** A file's history up to the map's trunk tip, in a History tab of its repo. */
   onShowHistory: ((repo: Repo, path: string, rev: string) => void) | null;
+  /** A file as the map's trunk tip has it, in the Files tab of its repo. */
+  onOpenFile: ((repo: Repo, path: string, rev: string) => void) | null;
 };
 
 type View = { x: number; y: number; k: number };
@@ -100,7 +102,7 @@ type Drawn = SimNode & {
 type DrawnLink = SimLink & { kind: "tree" | "couple" | "person"; weight: number; pair: Pair | null };
 
 /** The code map: the trunk's folders and files as a graph you can open, drag and replay. */
-export default function MapView({ scope, days, version, onShowPath, onShowAuthor, onShowHistory }: Props) {
+export default function MapView({ scope, days, version, onShowPath, onShowAuthor, onShowHistory, onOpenFile }: Props) {
   const memory = memoryOf(scope.id);
   const [loaded, setLoaded] = useState<{ key: string; data: CodeMap | null; error: string | null; at: number } | null>(null);
   const [tick, setTick] = useState(0);
@@ -127,7 +129,7 @@ export default function MapView({ scope, days, version, onShowPath, onShowAuthor
 
   if (loaded?.error && loaded.key.startsWith(`${scope.id}|`)) return <div className="placeholder error">{loaded.error}</div>;
   if (!data) return <div className="placeholder">Reading the trunk's files and history…</div>;
-  return <MapBody data={data} loadedAt={loaded!.at} scope={scope} days={days} memory={memory} onShowPath={onShowPath} onShowAuthor={onShowAuthor} onShowHistory={onShowHistory} />;
+  return <MapBody data={data} loadedAt={loaded!.at} scope={scope} days={days} memory={memory} onShowPath={onShowPath} onShowAuthor={onShowAuthor} onShowHistory={onShowHistory} onOpenFile={onOpenFile} />;
 }
 
 function MapBody({
@@ -139,6 +141,7 @@ function MapBody({
   onShowPath,
   onShowAuthor,
   onShowHistory,
+  onOpenFile,
 }: {
   data: CodeMap;
   loadedAt: number;
@@ -149,6 +152,7 @@ function MapBody({
   onShowAuthor: ((name: string) => void) | null;
   /** A file's history up to the map's trunk tip, in a History tab. */
   onShowHistory: ((repo: Repo, path: string, rev: string) => void) | null;
+  onOpenFile: ((repo: Repo, path: string, rev: string) => void) | null;
 }) {
   const [grain, setGrainState] = useState<Grain>(() => {
     const g = localStorage.getItem(GRAIN_KEY) as Grain | null;
@@ -775,6 +779,7 @@ function MapBody({
     if (r && s.kind !== "more" && s.kind !== "root") actions.push({ label: "Show in Log", run: () => onShowPath(r, path) });
     const tip = data.repos[repo]?.tip;
     if (r && tip && onShowHistory && s.kind === "file") actions.push({ label: "Show history", run: () => onShowHistory(r, path, tip) });
+    if (r && tip && onOpenFile && s.kind === "file") actions.push({ label: "Open file", run: () => onOpenFile(r, path, tip) });
     return { title, lines, actions };
   };
 

@@ -354,10 +354,120 @@ pub fn diff_blame(
     Ok(out)
 }
 
+/// Where a line's last change started from, for "Blame before this change": the commit blame
+/// went on to (the parent of the one that wrote the line), the file's path there, and the line's
+/// number in the commit that wrote it, which is near where it stood before.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Previous {
+    pub commit: String,
+    pub path: String,
+    pub line: u32,
+}
+
+/// Line `line` of `path` at `commit`, followed back past the commit that wrote it. None when
+/// that commit added the file, or is a root commit: there is nothing before it.
+pub fn previous(
+    repo: &Path,
+    commit: &str,
+    path: &str,
+    line: u32,
+) -> Result<Option<Previous>, GitError> {
+    check_oid(commit)?;
+    let range = format!("{line},{line}");
+    let out = git([
+        "-c",
+        "core.quotePath=false",
+        "blame",
+        "--porcelain",
+        "-L",
+        &range,
+        commit,
+        "--",
+        path,
+    ])
+    .cwd(repo)
+    .timeout(git::SLOW)
+    .run()?;
+    Ok(parse_previous(&String::from_utf8_lossy(&out)))
+}
+
+/// `blame --porcelain` of one line: `<oid> <line there> <line here> <n>`, the commit's headers
+/// with `previous <oid> <path>` unless it added the file, then the line itself after a tab.
+fn parse_previous(text: &str) -> Option<Previous> {
+    let mut lines = text.lines();
+    let line = lines.next()?.split(' ').nth(1)?.parse().ok()?;
+    for l in lines {
+        if l.starts_with('\t') {
+            break;
+        }
+        if let Some(rest) = l.strip_prefix("previous ") {
+            let (commit, path) = rest.split_once(' ')?;
+            return Some(Previous {
+                commit: commit.to_string(),
+                path: path.to_string(),
+                line,
+            });
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testutil::{Sandbox, git_ok};
+
+    #[test]
+    fn follows_a_line_back_past_the_commit_that_wrote_it_and_its_rename() {
+        let sb = Sandbox::new();
+        let repo = sb.repo("theta");
+        let a = sb.commit_at(
+            &repo,
+            &[("a.txt", "one\ntwo\nthree\n")],
+            "feat: a",
+            (1_700_000_100, "+0000"),
+            None,
+        );
+        // Renamed and changed in one commit, then two lines added on top.
+        git_ok(&repo, &["mv", "a.txt", "b.txt"]);
+        let b = sb.commit_at(
+            &repo,
+            &[("b.txt", "zero\none\nTWO\nthree\n")],
+            "fix: b",
+            (1_700_000_200, "+0000"),
+            None,
+        );
+        let c = sb.commit_at(
+            &repo,
+            &[("b.txt", "new1\nnew2\nzero\none\nTWO\nthree\n")],
+            "feat: c",
+            (1_700_000_300, "+0000"),
+            None,
+        );
+        // "TWO", line 5 now, was line 3 of b's version; before b the file was a.txt.
+        assert_eq!(
+            previous(&repo, &c, "b.txt", 5).unwrap(),
+            Some(Previous {
+                commit: a.clone(),
+                path: "a.txt".into(),
+                line: 3
+            })
+        );
+        // "new1" was written by c itself: before it, b's b.txt.
+        assert_eq!(
+            previous(&repo, &c, "b.txt", 1).unwrap(),
+            Some(Previous {
+                commit: b.clone(),
+                path: "b.txt".into(),
+                line: 1
+            })
+        );
+        // "one" came with a, which added the file: nothing before it.
+        assert_eq!(previous(&repo, &c, "b.txt", 4).unwrap(), None);
+        assert!(previous(&repo, "main", "b.txt", 1).is_err());
+        assert!(previous(&repo, &c, "b.txt", 99).is_err());
+    }
 
     const OLGA: (&str, &str) = ("Olga", "olga@example.com");
     const IVAN: (&str, &str) = ("Ivan", "ivan@example.com");

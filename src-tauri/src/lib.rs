@@ -594,6 +594,55 @@ async fn repo_files(path: String) -> Result<files::RepoFiles, String> {
     blocking(move || files::repo_files(Path::new(&path)).map_err(|e| e.to_string())).await
 }
 
+/// The files of a revision (a branch, tag or commit), for the Files tab.
+#[tauri::command]
+async fn repo_tree(path: String, rev: String) -> Result<files::RepoTree, String> {
+    blocking(move || files::repo_tree(Path::new(&path), &rev).map_err(|e| e.to_string())).await
+}
+
+/// A file's text at a commit: its first 2 MB with long lines cut, or with `whole` all of it.
+#[tauri::command]
+async fn file_text(
+    path: String,
+    commit: String,
+    file: String,
+    whole: bool,
+) -> Result<files::FileText, String> {
+    blocking(move || {
+        files::file_text(Path::new(&path), &commit, &file, whole).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// Who wrote each line of a file at a commit, for the Files tab's blame column.
+#[tauri::command]
+async fn file_blame(
+    path: String,
+    commit: String,
+    file: String,
+) -> Result<blame::FileBlame, String> {
+    blocking(move || {
+        blame::at(Path::new(&path), &commit, &file, false)
+            .map(|b| blame::FileBlame::clone(&b))
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// A line followed back past the commit that wrote it, for "Blame before this change".
+#[tauri::command]
+async fn blame_previous(
+    path: String,
+    commit: String,
+    file: String,
+    line: u32,
+) -> Result<Option<blame::Previous>, String> {
+    blocking(move || {
+        blame::previous(Path::new(&path), &commit, &file, line).map_err(|e| e.to_string())
+    })
+    .await
+}
+
 /// Files a diff tab lists: the selection's changes, or a branch's since it left its base.
 #[tauri::command]
 async fn diff_files(path: String, spec: DiffSpec) -> Result<Vec<FileChange>, String> {
@@ -1413,6 +1462,10 @@ pub fn run() {
             graph_rows,
             graph_find,
             repo_files,
+            repo_tree,
+            file_text,
+            file_blame,
+            blame_previous,
             graph_gap,
             graph_authors,
             repo_refs,

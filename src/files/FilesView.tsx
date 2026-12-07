@@ -1,0 +1,452 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as KeyEvent, type ReactNode } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import FileIcon from "../FileIcon";
+import { displayPath } from "../format";
+import type { BlameCommit, BlamePrevious, GithubRepo, Refs, Repo, RepoTree, TreeEntry } from "../types";
+import FileViewer from "./FileViewer";
+import { ancestors, buildTree, matching, rowsOf, size, type Row } from "./tree";
+
+// The Files tab: a revision's folders and files, apart from any selection in the Log, and each
+// file read only, with its blame. The revision, the open folders, the file and where it was
+// scrolled are remembered per repo.
+
+const ROW = 21;
+const OVERSCAN = 10;
+/** Commits opened from elsewhere that the picker keeps offering. */
+const KEPT_COMMITS = 8;
+const BLAME_KEY = "diff.blame";
+
+/** A file to show, from a way in: at a revision (null: the checked-out branch), at a line. */
+export type FilesRequest = { rev: string | null; path: string; line: number; seq: number };
+
+type Saved = {
+  /** A ref's full name or a commit id; null follows the checked-out branch. */
+  rev: string | null;
+  open: string[];
+  file: string | null;
+  line: number;
+  commits: string[];
+};
+
+const savedKey = (id: string) => `files.${id}`;
+
+function load(id: string): Saved {
+  try {
+    const s = JSON.parse(localStorage.getItem(savedKey(id)) ?? "null") as Partial<Saved> | null;
+    if (s)
+      return {
+        rev: typeof s.rev === "string" ? s.rev : null,
+        open: Array.isArray(s.open) ? s.open.filter((x) => typeof x === "string") : [],
+        file: typeof s.file === "string" ? s.file : null,
+        line: typeof s.line === "number" ? s.line : 1,
+        commits: Array.isArray(s.commits) ? s.commits.filter((x) => typeof x === "string") : [],
+      };
+  } catch {
+    // A broken entry starts over.
+  }
+  return { rev: null, open: [], file: null, line: 1, commits: [] };
+}
+
+const isCommit = (rev: string) => /^[0-9a-f]{40,64}$/i.test(rev);
+
+type Props = {
+  repo: Repo;
+  refs: Refs | null;
+  /** Bumped when the repo's refs move: a branch shown is read again. */
+  version: number;
+  /** The tab shows: its keys are on. */
+  active: boolean;
+  request: FilesRequest | null;
+  onRequestDone: (seq: number) => void;
+  github: GithubRepo | null;
+  onJump: (oid: string, name: string) => void;
+  onOpenCommit: (commit: BlameCommit) => void;
+  onHistory: (path: string, rev: string) => void;
+  onLineHistory: (path: string, rev: string, from: number, to: number) => void;
+  onShowPath: (path: string) => void;
+};
+
+export default function FilesView({ repo, refs, version, active, request, onRequestDone, github, onJump, onOpenCommit, onHistory, onLineHistory, onShowPath }: Props) {
+  const [saved] = useState(() => load(repo.id));
+  const [rev, setRev] = useState<string | null>(saved.rev);
+  const [commits, setCommits] = useState<string[]>(saved.commits);
+  const [open, setOpen] = useState<Set<string>>(() => new Set(saved.open));
+  const [file, setFile] = useState<string | null>(saved.file);
+  const topLine = useRef(saved.line);
+  const [target, setTarget] = useState<{ line: number; seq: number } | null>(null);
+  const [tree, setTree] = useState<RepoTree | null>(null);
+  const [treeError, setTreeError] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [cursor, setCursor] = useState<string | null>(saved.file);
+  const [view, setView] = useState({ top: 0, height: 0 });
+  const [blameOn, setBlameOnState] = useState(() => localStorage.getItem(BLAME_KEY) === "1");
+  const filterBox = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+
+  const setBlameOn = (on: boolean) => {
+    localStorage.setItem(BLAME_KEY, on ? "1" : "0");
+    setBlameOnState(on);
+  };
+
+  const head = refs?.refs.find((r) => r.current) ?? null;
+  const shown = rev ?? head?.full ?? "HEAD";
+  const revLabel = rev === null ? (head?.name ?? "HEAD") : isCommit(rev) ? rev.slice(0, 8) : (refs?.refs.find((r) => r.full === rev)?.name ?? rev.replace(/^refs\/(heads|remotes|tags)\//, ""));
+
+  // What is remembered, a moment after it changes.
+  const save = useCallback(() => {
+    const s: Saved = { rev, open: [...open], file, line: topLine.current, commits };
+    localStorage.setItem(savedKey(repo.id), JSON.stringify(s));
+  }, [repo.id, rev, open, file, commits]);
+  const saveTimer = useRef(0);
+  const saveSoon = useCallback(() => {
+    clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(save, 300);
+  }, [save]);
+  useEffect(saveSoon, [saveSoon]);
+  useEffect(() => () => clearTimeout(saveTimer.current), []);
+
+  // The tree of the revision: read again when refs move; the same tree keeps its rows.
+  useEffect(() => {
+    let cancelled = false;
+    invoke<RepoTree>("repo_tree", { path: repo.path, rev: shown })
+      .then((t) => {
+        if (cancelled) return;
+        setTreeError(null);
+        setTree((prev) => (prev && prev.tree === t.tree && prev.commit === t.commit ? prev : t));
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        setTree(null);
+        setTreeError(String(e));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [repo.path, shown, version]);
+
+  const root = useMemo(() => (tree ? buildTree(tree.entries) : null), [tree]);
+  const byPath = useMemo(() => new Map((tree?.entries ?? []).map((e) => [e.path, e])), [tree]);
+  const found = useMemo(() => (tree && query.trim() ? matching(tree.entries, query) : null), [tree, query]);
+  const rows: Row[] = useMemo(() => {
+    if (found) return rowsOf(buildTree(found), () => true);
+    return root ? rowsOf(root, (p) => open.has(p)) : [];
+  }, [found, root, open]);
+
+  const showRow = useCallback(
+    (path: string) => {
+      requestAnimationFrame(() => {
+        const el = list.current;
+        if (!el) return;
+        const i = rows.findIndex((r) => (r.kind === "file" ? r.entry.path : r.folder.path) === path);
+        if (i < 0) return;
+        const y = i * ROW;
+        if (y < el.scrollTop || y + ROW > el.scrollTop + el.clientHeight) el.scrollTop = Math.max(0, y - el.clientHeight / 3);
+      });
+    },
+    [rows],
+  );
+
+  // Another file opens at its top; the same file again stays where it was.
+  const fileNow = useRef(file);
+  fileNow.current = file;
+  const openFile = useCallback((path: string) => {
+    if (path !== fileNow.current) topLine.current = 1;
+    setFile(path);
+    setCursor(path);
+    setOpen((o) => {
+      const want = ancestors(path).filter((p) => !o.has(p));
+      return want.length ? new Set([...o, ...want]) : o;
+    });
+  }, []);
+
+  // A way in: its revision, its file, its line.
+  const applied = useRef(0);
+  useEffect(() => {
+    if (!request || request.seq === applied.current) return;
+    applied.current = request.seq;
+    if (request.rev !== null) {
+      const r = request.rev;
+      if (isCommit(r)) setCommits((c) => [r, ...c.filter((x) => x !== r)].slice(0, KEPT_COMMITS));
+      setRev(r);
+    }
+    setQuery("");
+    openFile(request.path);
+    setTarget({ line: request.line, seq: request.seq });
+    onRequestDone(request.seq);
+  }, [request, openFile, onRequestDone]);
+
+  // The file opened from a way in shows in the tree once its folders are open.
+  const scrolledTo = useRef<string | null>(null);
+  useEffect(() => {
+    if (!file || !tree || scrolledTo.current === `${tree.commit}:${file}`) return;
+    scrolledTo.current = `${tree.commit}:${file}`;
+    showRow(file);
+  }, [file, tree, showRow]);
+
+  const previous = useRef(0);
+  const onPrevious = useCallback(
+    (to: BlamePrevious) => {
+      const seq = Date.now() + ++previous.current;
+      setCommits((c) => [to.commit, ...c.filter((x) => x !== to.commit)].slice(0, KEPT_COMMITS));
+      setRev(to.commit);
+      setQuery("");
+      openFile(to.path);
+      setTarget({ line: to.line, seq });
+    },
+    [openFile],
+  );
+
+  const onFolder = useCallback(
+    (path: string) => {
+      setQuery("");
+      setOpen((o) => new Set([...o, ...ancestors(path), path]));
+      setCursor(path);
+      requestAnimationFrame(() => showRow(path));
+    },
+    [showRow],
+  );
+
+  const toggle = (path: string, to?: boolean) =>
+    setOpen((o) => {
+      const next = new Set(o);
+      if (to ?? !next.has(path)) next.add(path);
+      else next.delete(path);
+      return next;
+    });
+
+  // Ctrl+P: the filter, as the IDE's "Go to file" box (and never the print dialog).
+  useEffect(() => {
+    if (!active) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.code === "KeyP" || e.key.toLowerCase() === "p")) {
+        e.preventDefault();
+        filterBox.current?.focus();
+        filterBox.current?.select();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [active]);
+
+  useEffect(() => {
+    const el = list.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => setView({ top: el.scrollTop, height: el.clientHeight }));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const rowPath = (r: Row) => (r.kind === "file" ? r.entry.path : r.folder.path);
+  const pickRow = (r: Row) => {
+    if (r.kind === "file") openFile(r.entry.path);
+    else {
+      setCursor(r.folder.path);
+      if (!found) toggle(r.folder.path);
+    }
+  };
+
+  const onTreeKey = (e: KeyEvent) => {
+    const at = rows.findIndex((r) => rowPath(r) === cursor);
+    const move = (i: number) => {
+      const r = rows[Math.max(0, Math.min(rows.length - 1, i))];
+      if (!r) return;
+      setCursor(rowPath(r));
+      showRow(rowPath(r));
+    };
+    const r = rows[at];
+    if (e.key === "ArrowDown") move(at + 1);
+    else if (e.key === "ArrowUp") move(at < 0 ? 0 : at - 1);
+    else if (e.key === "Home") move(0);
+    else if (e.key === "End") move(rows.length - 1);
+    else if (e.key === "Enter" && r) pickRow(r);
+    else if (e.key === "ArrowRight" && r?.kind === "folder" && !found) toggle(r.folder.path, true);
+    else if (e.key === "ArrowLeft" && r) {
+      if (r.kind === "folder" && r.open && !found) toggle(r.folder.path, false);
+      else {
+        const up = rows.slice(0, at).reverse().find((x) => x.kind === "folder" && x.depth === r.depth - 1);
+        if (up) move(rows.indexOf(up));
+      }
+    } else return;
+    e.preventDefault();
+  };
+
+  const first = Math.max(0, Math.floor(view.top / ROW) - OVERSCAN);
+  const last = Math.min(rows.length, Math.ceil((view.top + view.height) / ROW) + OVERSCAN);
+  const drawn: ReactNode[] = [];
+  for (let i = first; i < last; i++) {
+    const r = rows[i];
+    const path = rowPath(r);
+    const cls = ["ft-row", "fl-row"];
+    if (r.kind === "file") cls.push("ft-file");
+    if (r.kind === "file" && path === file) cls.push("selected");
+    if (path === cursor) cls.push("cursor");
+    const style = { top: i * ROW, paddingLeft: 6 + r.depth * 16 + (r.kind === "file" ? 14 : 0) };
+    if (r.kind === "folder")
+      drawn.push(
+        <div key={`d${path}`} className={cls.join(" ")} style={style} title={displayPath(path)} onClick={() => pickRow(r)}>
+          <span className="bt-chevron">{r.open ? "⌄" : "›"}</span>
+          <span className="ft-folder-icon" />
+          <span className="ft-dir">{r.name}</span>
+          <span className="ft-count">{r.folder.count.toLocaleString("en-US")}</span>
+        </div>,
+      );
+    else {
+      const e: TreeEntry = r.entry;
+      const kind = e.kind === "link" ? "A symbolic link" : e.kind === "module" ? "A submodule" : e.kind === "exec" ? "An executable" : null;
+      drawn.push(
+        <div
+          key={`f${path}`}
+          className={cls.join(" ")}
+          style={style}
+          title={`${displayPath(path)}${e.size !== null ? `\n${size(e.size)}` : ""}${kind ? `\n${kind}` : ""}`}
+          onClick={() => pickRow(r)}
+        >
+          <FileIcon name={r.name} />
+          <span className="ft-dir">{r.name}</span>
+          {e.kind === "link" && <span className="fl-kind">→ link</span>}
+          {e.kind === "module" && <span className="fl-kind">submodule</span>}
+        </div>,
+      );
+    }
+  }
+
+  const locals = refs?.refs.filter((r) => r.kind === "local") ?? [];
+  const remotes = refs?.refs.filter((r) => r.kind === "remote" && !r.name.endsWith("/HEAD")) ?? [];
+  const tags = refs?.refs.filter((r) => r.kind === "tag") ?? [];
+  const entry = file ? (byPath.get(file) ?? null) : null;
+  const total = tree?.entries.length ?? 0;
+
+  let viewer: ReactNode;
+  if (treeError) viewer = <p className="placeholder">{treeError}</p>;
+  else if (!tree) viewer = <p className="placeholder">Reading {revLabel}…</p>;
+  else if (!file) viewer = <p className="placeholder">Pick a file on the left, or press Ctrl+P and type part of its path.</p>;
+  else if (!entry) viewer = <p className="placeholder">{displayPath(file)} is not in {revLabel}.</p>;
+  else
+    viewer = (
+      <FileViewer
+        key={`${tree.commit}:${entry.path}`}
+        repo={repo}
+        commit={tree.commit}
+        revLabel={revLabel}
+        entry={entry}
+        target={target}
+        onTargetDone={(seq) => setTarget((t) => (t?.seq === seq ? null : t))}
+        topLine={topLine.current}
+        onTopLine={(line) => {
+          topLine.current = line;
+          saveSoon();
+        }}
+        active={active}
+        blameOn={blameOn}
+        onBlame={setBlameOn}
+        github={github}
+        onFolder={onFolder}
+        onJump={onJump}
+        onOpenCommit={onOpenCommit}
+        onHistory={onHistory}
+        onLineHistory={onLineHistory}
+        onShowPath={onShowPath}
+        onPrevious={onPrevious}
+      />
+    );
+
+  return (
+    <div className="files-tab">
+      <div className="files-side">
+        <div className="files-pick">
+          <select
+            className="files-rev"
+            value={rev ?? ""}
+            title="The revision whose files are shown"
+            onChange={(e) => {
+              setRev(e.target.value === "" ? null : e.target.value);
+            }}
+          >
+            <option value="">{head ? `${head.name} (checked out)` : "HEAD"}</option>
+            {locals.length > 0 && (
+              <optgroup label="Branches">
+                {locals.map((r) => (
+                  <option key={r.full} value={r.full}>
+                    {r.name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {remotes.length > 0 && (
+              <optgroup label="Remote branches">
+                {remotes.map((r) => (
+                  <option key={r.full} value={r.full}>
+                    {r.name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {tags.length > 0 && (
+              <optgroup label="Tags">
+                {tags.map((r) => (
+                  <option key={r.full} value={r.full}>
+                    {r.name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {commits.length > 0 && (
+              <optgroup label="Commits">
+                {commits.map((c) => (
+                  <option key={c} value={c}>
+                    {c.slice(0, 8)}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+          </select>
+          <div className="search-box files-filter">
+            <span className="search-icon">⌕</span>
+            <input
+              ref={filterBox}
+              value={query}
+              placeholder="Filter paths (Ctrl+P)"
+              spellCheck={false}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  const hit = rows.find((r) => r.kind === "file");
+                  if (hit && hit.kind === "file") openFile(hit.entry.path);
+                } else if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  list.current?.focus();
+                  const firstFile = rows.find((r) => r.kind === "file");
+                  if (firstFile) setCursor(rowPath(firstFile));
+                } else if (e.key === "Escape") {
+                  e.stopPropagation();
+                  setQuery("");
+                }
+              }}
+            />
+          </div>
+        </div>
+        <div className="files-count">
+          {treeError
+            ? "Not read"
+            : !tree
+              ? "Reading…"
+              : found
+                ? `${found.length.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} match`
+                : `${total.toLocaleString("en-US")} ${total === 1 ? "file" : "files"} at ${revLabel}${tree.cut ? " (the first 200,000)" : ""}`}
+          {treeError && rev !== null && (
+            <button className="link" onClick={() => setRev(null)}>
+              Show the checked-out branch
+            </button>
+          )}
+        </div>
+        <div className="files-list" ref={list} tabIndex={0} onKeyDown={onTreeKey} onScroll={(e) => setView({ top: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight })}>
+          <div className="files-rows" style={{ height: rows.length * ROW }}>
+            {drawn}
+          </div>
+          {found && found.length === 0 && <p className="placeholder">No path holds “{query.trim()}”.</p>}
+        </div>
+      </div>
+      <div className="files-main">{viewer}</div>
+    </div>
+  );
+}

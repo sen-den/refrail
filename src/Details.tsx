@@ -24,6 +24,8 @@ type Props = {
   onOpenDiff: (file: FileChange, label: string) => void;
   /** Opens a file's history up to a commit in a History tab. */
   onHistory: (path: string, rev: string) => void;
+  /** Opens a file in the Files tab as a commit has it. */
+  onOpenFile: (path: string, rev: string) => void;
   /** For the order of "In N branches": the branch tree's refs, who you are. */
   refs: Refs | null;
   me: Identity | null;
@@ -78,7 +80,7 @@ function selectionLabel(oids: string[], details: CommitDetails[] | null): string
   return `${oids.length} commits, ${oids[oids.length - 1].slice(0, 8)}…${oids[0].slice(0, 8)}`;
 }
 
-export default function Details({ repo, oids, onOpenDiff, onHistory, refs, me }: Props) {
+export default function Details({ repo, oids, onOpenDiff, onHistory, onOpenFile, refs, me }: Props) {
   const [files, setFiles] = useState<FileChange[] | null>(null);
   /** The menu of a right-click on a file. */
   const [menu, setMenu] = useState<{ file: FileChange; x: number; y: number } | null>(null);
@@ -172,6 +174,21 @@ export default function Details({ repo, oids, onOpenDiff, onHistory, refs, me }:
             }}
           >
             Show history
+          </button>
+          <button
+            className="menu-item"
+            disabled={menu.file.status === "D"}
+            title={
+              menu.file.status === "D"
+                ? `${menu.file.path} is deleted at ${oids[0].slice(0, 8)}`
+                : `${menu.file.path} as ${oids[0].slice(0, 8)} has it, in the Files tab, with its blame`
+            }
+            onClick={() => {
+              onOpenFile(menu.file.path, oids[0]);
+              setMenu(null);
+            }}
+          >
+            Open at this commit
           </button>
         </div>
       )}

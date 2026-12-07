@@ -21,6 +21,7 @@ import CatchUp from "./claude/CatchUp";
 import ClaudeDialog from "./claude/ClaudeDialog";
 import RootsDialog from "./RootsDialog";
 import GoTo from "./goto/GoTo";
+import FilesView, { type FilesRequest } from "./files/FilesView";
 import type { GoItem } from "./goto/match";
 import { colorId, type BranchActions } from "./branches";
 import { fileName } from "./FileTree";
@@ -49,7 +50,7 @@ import {
   type Worktree,
 } from "./types";
 
-const TABS = ["Log", "Stats", "Console"] as const;
+const TABS = ["Log", "Files", "Stats", "Console"] as const;
 const TREE_FOLDED = "refrail.branches.folded";
 /** The project whose Stats were open last, if one was. */
 const LAST_PROJECT = "refrail.lastProject";
@@ -64,7 +65,7 @@ function loadHidden(repoId: string): string[] {
     return [];
   }
 }
-/** "Log", "Stats", "Console", a Diff tab as `diff:<id>` or a History tab as `history:<id>`. */
+/** "Log", "Files", "Stats", "Console", a Diff tab as `diff:<id>`, a History tab as `history:<id>` or a CI log as `log:<id>`. */
 type Tab = (typeof TABS)[number] | `diff:${number}` | `history:${number}` | `log:${number}`;
 /** Diff tabs kept open at most; opening another closes the oldest. */
 const MAX_DIFF_TABS = 10;
@@ -215,6 +216,13 @@ export default function App() {
   const [diffTabs, setDiffTabs] = useState<DiffTab[]>([]);
   const [historyTabs, setHistoryTabs] = useState<HistoryTab[]>([]);
   const [logTabs, setLogTabs] = useState<CiLogTab[]>([]);
+  /** The Files tab is drawn once shown (then kept, as the Log is), and a file asked for from elsewhere. */
+  const [filesSeen, setFilesSeen] = useState(false);
+  const [filesRequest, setFilesRequest] = useState<FilesRequest | null>(null);
+  const filesSeq = useRef(0);
+  useEffect(() => {
+    if (tab === "Files") setFilesSeen(true);
+  }, [tab]);
   /** The Woodpecker server whose token dialog is open, and what to do once a token is saved. */
   const [tokenFor, setTokenFor] = useState<{ server: TokenHost; then?: () => void } | null>(null);
   const diffTabId = useRef(0);
@@ -522,6 +530,8 @@ export default function App() {
     setDiffTabs([]);
     setHistoryTabs([]);
     setLogTabs([]);
+    setFilesRequest(null);
+    setFilesSeen(false);
     setTab("Log");
   };
 
@@ -591,6 +601,13 @@ export default function App() {
     [openHistory],
   );
 
+  /** A file in the Files tab, at a revision (null: the checked-out branch) and a line. */
+  const openFile = useCallback((path: string, rev: string | null, line = 1) => {
+    setFilesRequest({ rev, path, line, seq: ++filesSeq.current });
+    setTab("Files");
+  }, []);
+  const filesRequestDone = useCallback((seq: number) => setFilesRequest((r) => (r?.seq === seq ? null : r)), []);
+
   /** A check's log in its own tab; the same check of the same commit goes back to its tab. */
   const openLog = useCallback((log: LogRef) => {
     setLogTabs((tabs) => {
@@ -646,9 +663,9 @@ export default function App() {
     project && projectRepos.length > 0 ? { id: `project:${project.name}`, name: project.name, repos: projectRepos, project: true } : null;
 
   const diffActive = (tab.startsWith("diff:") || tab.startsWith("history:")) && !projectScope;
-  // A Diff tab and the Stats tab take the details column too: the details describe the log's
-  // selection. A project has no log of its own.
-  const wide = diffActive || tab === "Stats" || projectScope !== null;
+  // A Diff tab, the Files tab and the Stats tab take the details column too: the details
+  // describe the log's selection. A project has no log of its own.
+  const wide = diffActive || tab === "Files" || tab === "Stats" || projectScope !== null;
   const compareBase = COMPARE_BASES.map((b) => refs?.refs.find((r) => r.full === b)).find((r) => r !== undefined) ?? null;
   const onCompare = useCallback(
     (head: BranchRef) => {
@@ -704,6 +721,13 @@ export default function App() {
     if (selectedProject) open(repo, true);
     else if (repo.id !== selectedId) open(repo);
     openHistory(path, rev);
+  };
+
+  /** A file in the Files tab from Stats, at a revision: its repo is opened first when it is not open. */
+  const openFileIn = (repo: Repo, path: string, rev: string) => {
+    if (selectedProject) open(repo, true);
+    else if (repo.id !== selectedId) open(repo);
+    openFile(path, rev);
   };
 
   // Hidden branches are kept per repo.
@@ -863,9 +887,9 @@ export default function App() {
             </span>
           ))}
         </nav>
-        {projectScope && tab === "Log" && (
+        {projectScope && (tab === "Log" || tab === "Files") && (
           <div className="placeholder">
-            The Log is per repo; open one of {projectScope.name}'s:{" "}
+            The {tab === "Log" ? "Log" : "Files tab"} is per repo; open one of {projectScope.name}'s:{" "}
             {projectScope.repos.map((r, i) => (
               <span key={r.id}>
                 {i > 0 && ", "}
@@ -899,7 +923,26 @@ export default function App() {
             />
           </div>
         ) : (
-          tab === "Log" && !projectScope && <div className="placeholder">{selected?.error ?? "Select a repository."}</div>
+          (tab === "Log" || tab === "Files") && !projectScope && <div className="placeholder">{selected?.error ?? "Select a repository."}</div>
+        )}
+        {selected && !selected.error && filesSeen && (
+          <div className="tab-body" hidden={tab !== "Files" || projectScope !== null}>
+            <FilesView
+              key={selected.id}
+              repo={selected}
+              refs={refs}
+              version={version}
+              active={tab === "Files" && projectScope === null}
+              request={filesRequest}
+              onRequestDone={filesRequestDone}
+              github={ghRepo}
+              onJump={onJump}
+              onOpenCommit={openBlamed}
+              onHistory={openHistory}
+              onLineHistory={openLineHistory}
+              onShowPath={showPath}
+            />
+          </div>
         )}
         {tab === "Stats" &&
           (projectScope ? (
@@ -911,6 +954,7 @@ export default function App() {
                 onOperation={setOp}
                 onShowPath={showPathIn}
                 onShowHistory={showHistoryIn}
+                onOpenFile={openFileIn}
                 onShowAuthor={null}
                 github={null}
               />
@@ -924,6 +968,7 @@ export default function App() {
                 onOperation={setOp}
                 onShowPath={showPathIn}
                 onShowHistory={showHistoryIn}
+                onOpenFile={openFileIn}
                 onShowAuthor={showAuthor}
                 github={github}
               />
@@ -954,6 +999,7 @@ export default function App() {
                   github={ghRepo}
                   onHistory={openHistory}
                   onLineHistory={openLineHistory}
+                  onOpenFile={openFile}
                 />
               </div>
             ))}
@@ -988,6 +1034,7 @@ export default function App() {
           oids={selection}
           onOpenDiff={(file, label) => openDiff({ kind: "commits", oids: selection }, file, label)}
           onHistory={openHistory}
+          onOpenFile={(path, rev) => openFile(path, rev)}
         />
       ) : (
         <aside className="pane details" />

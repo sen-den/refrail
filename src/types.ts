@@ -314,6 +314,18 @@ export type BlameCommit = {
 /** A file's lines by commit (blame::FileBlame): runs of [first line, lines, commit index]. */
 export type FileBlame = { commits: BlameCommit[]; runs: [number, number, number][] };
 
+/** An entry of a revision's tree (files::TreeEntry): a file, an executable, a symlink or a submodule. */
+export type TreeEntry = { path: string; kind: "file" | "exec" | "link" | "module"; size: number | null };
+
+/** A revision's files, for the Files tab (files::RepoTree). */
+export type RepoTree = { commit: string; tree: string; entries: TreeEntry[]; cut: boolean };
+
+/** A file's text at a commit (files::FileText): `leftOut` bytes past the part shown, `longLines` cut to 10,000 characters. */
+export type FileText = { size: number; binary: boolean; lines: string[]; leftOut: number; longLines: number };
+
+/** Where a line's last change started from (blame::Previous): the commit before it, the path there and the line. */
+export type BlamePrevious = { commit: string; path: string; line: number };
+
 /** Both sides of a diff section, blamed (blame::SideBlame). */
 export type SideBlame = { left: FileBlame | null; right: FileBlame | null };
 

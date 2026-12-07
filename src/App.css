@@ -4404,3 +4404,276 @@ textarea {
   border-top: 1px solid #43454a;
   font-size: 12px;
 }
+
+/* The Files tab: a revision's tree on the left, a file on the right. */
+.files-tab {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(220px, 24%) 1fr;
+  border-top: 1px solid var(--border);
+}
+
+.files-side {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  border-right: 1px solid var(--border);
+}
+
+.files-pick {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 8px 4px;
+}
+
+.files-rev {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  font: inherit;
+  font-size: 12.5px;
+  padding: 3px 4px;
+  min-width: 0;
+}
+
+.files-filter.search-box {
+  width: auto;
+}
+
+.files-count {
+  display: flex;
+  gap: 8px;
+  padding: 2px 10px 4px;
+  color: var(--faint);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.files-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  outline: none;
+}
+
+.files-rows {
+  position: relative;
+}
+
+.fl-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  padding-right: 8px;
+}
+
+.files-list:focus .fl-row.cursor {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.fl-kind {
+  color: var(--faint);
+  font-size: 11.5px;
+  margin-left: 4px;
+}
+
+.files-main {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.fv {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.fv-head {
+  flex: none;
+  border-bottom: 1px solid var(--border);
+}
+
+.fv-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  min-width: 0;
+}
+
+.fv-title .toolbar-gap {
+  flex: 1;
+}
+
+.fv-path {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.files-tab button.link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--link);
+  font: inherit;
+  cursor: pointer;
+}
+
+.fv-sep {
+  color: var(--faint);
+  margin: 0 3px;
+}
+
+.fv-facts {
+  color: var(--faint);
+  font-size: 12px;
+  white-space: nowrap;
+  flex: none;
+}
+
+.fv-facts .hash {
+  color: var(--muted);
+}
+
+.fv-copied {
+  color: var(--ok, #5fb865);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.fv-note {
+  padding: 3px 10px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.fv-note.warn {
+  color: var(--warn);
+}
+
+.fv-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-top: 1px solid var(--border);
+}
+
+.fv-find.search-box {
+  width: 320px;
+}
+
+.fv-goto {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.fv-goto input {
+  width: 90px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  font: inherit;
+  padding: 2px 6px;
+}
+
+.fv-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  outline: none;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 19px;
+}
+
+.fv-content {
+  position: relative;
+}
+
+.fv-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 19px;
+  display: flex;
+  white-space: pre;
+  tab-size: 4;
+}
+
+/* The numbers and blame stay put while the code scrolls sideways. */
+.fv-gutter {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  flex: none;
+  display: flex;
+  background: var(--bg);
+  border-right: 1px solid var(--border);
+}
+
+.fv-bl {
+  width: 150px;
+  flex: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 8px 0 6px;
+  color: var(--muted);
+  font-size: 11px;
+  user-select: none;
+}
+
+.fv-bl[style] {
+  cursor: pointer;
+}
+
+.fv-ln {
+  flex: none;
+  text-align: right;
+  padding-right: 10px;
+  color: var(--faint);
+  cursor: pointer;
+  user-select: none;
+}
+
+.fv-row.picked .fv-ln {
+  background: #3b4a6b;
+  color: var(--text);
+}
+
+.fv-row.picked .fv-code {
+  background: rgb(53 116 240 / 0.08);
+}
+
+.fv-code {
+  flex: 1;
+  padding: 0 12px 0 8px;
+}
+
+.fv-hit {
+  background: rgb(214 160 90 / 0.35);
+  color: inherit;
+  border-radius: 2px;
+}
+
+.fv-hit.current {
+  background: rgb(240 170 60 / 0.8);
+  color: #111;
+}
