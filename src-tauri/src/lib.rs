@@ -9,6 +9,7 @@ pub mod git;
 pub mod github;
 pub mod graph;
 pub mod ops;
+pub mod picture;
 pub mod projects;
 pub mod refs;
 pub mod schedule;
@@ -547,6 +548,29 @@ async fn diff_sides(
 ) -> Result<Vec<(Option<String>, Option<String>)>, String> {
     blocking(move || {
         blame::diff_sides(Path::new(&path), &spec, &sections).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// A picture at one side of a section of a file's diff, as raw bytes (an ArrayBuffer in the UI,
+/// no JSON): empty when the side has no commit, refused with a message over the size cap.
+#[tauri::command]
+async fn diff_picture(
+    path: String,
+    spec: DiffSpec,
+    sections: Vec<blame::SectionFile>,
+    section: usize,
+    left: bool,
+    file: String,
+) -> Result<tauri::ipc::Response, String> {
+    blocking(move || {
+        match picture::at_side(Path::new(&path), &spec, &sections, section, left, &file)
+            .map_err(|e| e.to_string())?
+        {
+            picture::Picture::Bytes(bytes) => Ok(tauri::ipc::Response::new(bytes)),
+            picture::Picture::Absent => Ok(tauri::ipc::Response::new(Vec::new())),
+            picture::Picture::TooBig(size) => Err(picture::too_big(size)),
+        }
     })
     .await
 }
@@ -1130,6 +1154,7 @@ pub fn run() {
             diff_file,
             diff_blame,
             diff_sides,
+            diff_picture,
             commit_on_origin,
             repo_statuses,
             schedule_info,

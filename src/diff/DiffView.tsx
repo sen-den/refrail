@@ -7,6 +7,7 @@ import { MAX_SECTIONS, blameLabel, blameModel, blameShade, sectionFiles, type Bl
 import { changeCount, changeRuns, hunkWords } from "./blocks";
 import SideBySide, { Marked, type NumberHandler, type SplitHandle } from "./SideBySide";
 import LineMenu from "./LineMenu";
+import PictureDiff, { isPicturePatch } from "./PictureDiff";
 import { extendPick, picks, type LinePick } from "./links";
 import { moveLabel, movedLines, type MoveEnd } from "./moved";
 import type { Range } from "./words";
@@ -291,7 +292,11 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
   // What blame asks about this file; the same for the whole file and the changes only.
   const sections = useMemo(() => (diff ? sectionFiles(diff) : null), [diff]);
   const tooMany = (sections?.length ?? 0) > MAX_SECTIONS;
-  const blameKey = sections && sections.some((s) => s.oldPath || s.newPath) && !tooMany ? JSON.stringify([specJson, sections, whitespace]) : null;
+  /** A diff of pictures only: both viewers draw the pictures, and there is nothing to blame. */
+  const pictures = !!diff && diff.sections.some((s) => s.patches.length > 0) && diff.sections.every((s) => s.patches.every(isPicturePatch));
+  const textual = !!diff && diff.sections.some((s) => s.patches.some((p) => !p.binary));
+  const blameKey =
+    sections && textual && sections.some((s) => s.oldPath || s.newPath) && !tooMany ? JSON.stringify([specJson, sections, whitespace]) : null;
   useEffect(() => {
     if (!blameOn || !blameKey || !sections || blame?.key === blameKey) return;
     let cancelled = false;
@@ -560,7 +565,26 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
             {blameWarn}
             {!error && file && !diff && <p className="placeholder">Reading the diff…</p>}
             {diff && diff.sections.every((s) => s.patches.length === 0) && <p className="placeholder">No changes to this file here.</p>}
-            {diff && diff.sections.some((s) => s.patches.length > 0) && (
+            {diff && pictures && sections && (
+              <div className="pic-list">
+                {diff.sections.map((section, s) => (
+                  <div key={s} className="dsec">
+                    {section.oid && (
+                      <div className="dsec-head" title={section.oid}>
+                        <span className="hash">{section.oid.slice(0, 8)}</span> {section.subject}
+                      </div>
+                    )}
+                    {section.patches.map((patch, p) => (
+                      <div key={p}>
+                        <PictureDiff repoPath={repo.path} spec={tab.spec} sections={sections} section={s} patch={patch} />
+                        {patch.hunks.length > 0 && <p className="placeholder">Its text changes are in the Unified viewer.</p>}
+                      </div>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            )}
+            {diff && !pictures && diff.sections.some((s) => s.patches.length > 0) && (
               <SideBySide
                 ref={split}
                 diff={diff}
@@ -599,7 +623,11 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
                       {patch.notes.length > 0 && <span className="dpatch-notes">{patch.notes.join(" · ")}</span>}
                     </div>
                   )}
-                  {patch.binary && <p className="placeholder">Binary file; no text diff.</p>}
+                  {isPicturePatch(patch) && sections ? (
+                    <PictureDiff repoPath={repo.path} spec={tab.spec} sections={sections} section={s} patch={patch} />
+                  ) : (
+                    patch.binary && <p className="placeholder">Binary file; no text diff.</p>
+                  )}
                   {!patch.binary && patch.hunks.length === 0 && <p className="placeholder">No changes to the content.</p>}
                   {patch.hunks.map((hunk, h) => (
                     <HunkView key={h} hunk={hunk} blame={hunkBlame?.[s] ?? null} section={s}

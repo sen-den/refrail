@@ -121,6 +121,11 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
   - The first line of each run has a tag, "Moved to lines 26–37" at the old place or "Moved from lines 6–17" at the new one. A click on it goes to the other end and outlines that line for a moment; hovering any moved line says the same.
   - A run pairs when it has at least 3 lines and 20 characters that are not spaces, and appears once on each side. Lines are compared without trailing whitespace, or without any when the viewer ignores it. The longest runs pair first, each line once. A section with more than 5,000 changed lines is not searched.
   - Lines moved between files, and lines moved and then edited, are not paired: the word diff already marks an edit.
+- **Pictures** since phase 23: a changed png, jpg, jpeg, gif, webp, bmp, ico or svg shows its old version on the left and its new one on the right, each on a checkerboard with its pixel dimensions and size, in both viewers (`src/diff/PictureDiff.tsx`). An added picture has only the right side, a deleted one only the left.
+  - The bytes are `git cat-file blob <commit>:<path>` at the side's commit, the one blame and line links use (`picture::at_side`). They arrive as raw bytes, an ArrayBuffer in the UI. Over 10 MB a side says "Too big to show (12.0 MB)".
+  - They are drawn through `<img>` from a blob URL, never inlined into the page, so an svg's scripts never run.
+  - An svg is text to git: unified shows its text diff under the pictures, and side by side says its text is in the Unified viewer.
+  - A diff with no text in it (pictures or other binary files only) is not blamed.
 
 ### Stats
 
@@ -690,6 +695,14 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
     - Side by side: the same 12 and 12, both tags in view, and the left tag outlined the right side's `def summary`. With the left pane scrolled 200 px to the right, the tag stayed at its visible edge.
   - Fixed after the check: side by side, a row is as wide as the longest line, so a tag at the row's right end sat out of view. It is now sticky to the pane's visible right edge. A jump in a diff that already fits gave no sign, so both viewers now outline the line they jump to.
   - **Differs from the plan:** a click on a moved line picks it (phase 22), so the jump is on the tag at the run's first line; hovering any moved line names the other end.
+- [x] Phase 23b: pictures in diffs ("From use after phase 19"; see Diffs).
+  - **Core.** `picture.rs`: `at_side` reads one side's picture at the commit `blame::diff_sides` names, after `git cat-file -s` checks the size. It gives the bytes, too big (with the size) or absent (a root commit's left side). The command `diff_picture` returns the bytes as a raw `ipc::Response`, empty for absent.
+  - **UI.** `src/diff/PictureDiff.tsx`: each side reads its bytes, makes a blob URL of the extension's type and shows it in an `<img>` on a checkerboard, with the pixel size from the loaded picture and the byte size. Unified draws it in place of "Binary file". Side by side draws the pictures in place of the viewer when every patch of the diff is a picture.
+  - 170 tests in all, three new: each side's bytes for a changed png, an added svg and a deleted gif, a side the patch does not have refused, a root commit's absent left side, a picture over the cap, and the extensions. Checked in a release build (screenshots in `output/phase23/`, not committed) on `iota`'s third commit, which redraws `img/logo.png` larger, adds `img/chart.svg` with a `<script>` that sets the window title, and deletes `img/old.png`:
+    - Unified: `logo.png` was 64 × 48 px and 6.4 KB on the left and 96 × 72 px and 14.8 KB on the right, as git's 6,533 and 15,201 bytes. `chart.svg` was 120 × 80 px on the right only, its one line of text under it, and the window title stayed "refrail": the script never ran. `old.png` was 32 × 32 px on the left only.
+    - Side by side: the same pictures in place of the viewer. Under the svg, "Its text changes are in the Unified viewer."
+    - With blame on, the png diffs asked for no blame; the svg's text line was blamed to Olga. The moved-lines check of 23a gave the same results in this build.
+  - **Differs from the plan:** git sees an svg as text, so it would never have reached the picture view. An svg is drawn as pictures whether git calls it binary or not: unified keeps its text diff under the pictures, and side by side points to the Unified viewer for it. A diff with no text in it is no longer blamed: a picture's blame is noise.
 
 ## From daily use after M2 (2026-12-01)
 
@@ -896,7 +909,7 @@ Written for whoever builds the next phase, agent or person, starting with no oth
   - Once, a link to a pushed commit of refrail's own public repo is opened on github.com and shows the same lines.
 - **Done when** the three items copy the right text from both viewers.
 
-### 23. Moved lines and pictures (2–2.5 hours, two commits; 23a done, see Progress)
+### 23. Moved lines and pictures (2–2.5 hours, two commits; done, see Progress)
 
 **23a. Moved lines.**
 - **What.** Lines removed in one place and added unchanged in another, in the same file, are drawn as moved rather than as a removal and an addition.
