@@ -70,6 +70,8 @@ type Tab = (typeof TABS)[number] | `diff:${number}` | `history:${number}` | `log
 const MAX_DIFF_TABS = 10;
 /** Bases a branch is compared with, the first one the repo has. */
 const COMPARE_BASES = ["refs/remotes/origin/dev", "refs/remotes/origin/main", "refs/remotes/origin/master"];
+/** The commit this build is made from, shown next to the version: builds between releases share the version. */
+const BUILD_COMMIT = __BUILD_COMMIT__;
 
 function diffTabTitle(t: DiffTab): string {
   if (t.spec.kind !== "commits") return t.label;
@@ -1037,8 +1039,16 @@ export default function App() {
           </span>
         )}
         {appVersion && (
-          <span className="status-item app-version" title={`refrail ${appVersion}`}>
+          <span
+            className="status-item app-version"
+            title={
+              BUILD_COMMIT
+                ? `refrail ${appVersion}, built from commit ${BUILD_COMMIT.replace("+", "")}${BUILD_COMMIT.endsWith("+") ? " with changes not committed" : ""}`
+                : `refrail ${appVersion}`
+            }
+          >
             v{appVersion}
+            {BUILD_COMMIT && ` · ${BUILD_COMMIT}`}
           </span>
         )}
       </footer>
