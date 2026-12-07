@@ -45,6 +45,8 @@ impl Scratch {
             command: "refrail".into(),
             message: format!("cannot create {}: {e}", dir.display()),
         })?;
+        #[cfg(test)]
+        tests::MADE.with_borrow_mut(|made| made.push(dir.clone()));
         Ok(Scratch(dir))
     }
 }
@@ -205,6 +207,13 @@ pub fn listed(files: &[String]) -> String {
 mod tests {
     use super::*;
     use crate::testutil::{Sandbox, git_ok};
+    use std::cell::RefCell;
+
+    thread_local! {
+        /// The object folders made on this thread. Tests that run next to this one (the ops
+        /// plans) make theirs in the same temp dir at the same time, on their own threads.
+        pub(super) static MADE: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+    }
 
     /// What the repo's objects and refs are, to compare before and after.
     fn snapshot(repo: &Path) -> (String, String) {
@@ -214,14 +223,14 @@ mod tests {
         )
     }
 
-    fn leftovers() -> Vec<String> {
-        let prefix = format!("refrail-merge-{}-", std::process::id());
-        fs::read_dir(std::env::temp_dir())
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| n.starts_with(&prefix))
-            .collect()
+    /// Checks that this thread's merge-tree runs since the last call made `runs` object folders
+    /// and that none is left.
+    #[track_caller]
+    fn assert_made_and_gone(runs: usize) {
+        let made = MADE.take();
+        assert_eq!(made.len(), runs, "one object folder per merge-tree run");
+        let left: Vec<&PathBuf> = made.iter().filter(|d| d.exists()).collect();
+        assert!(left.is_empty(), "the object folders are gone: {left:?}");
     }
 
     #[test]
@@ -256,7 +265,7 @@ mod tests {
         let merged = check(&repo, "main", "merged").unwrap();
         assert!(merged.clean, "a branch main already has merges cleanly");
         assert_eq!(snapshot(&repo), before, "no object and no ref written");
-        assert!(leftovers().is_empty(), "the object folder is gone");
+        assert_made_and_gone(3);
 
         assert_eq!(
             describe("main", &clashing),
@@ -305,7 +314,8 @@ mod tests {
         );
         assert!(pick(&repo, &main, "--output=x", &clean_tip).is_err());
         assert_eq!(snapshot(&repo), before, "no object and no ref written");
-        assert!(leftovers().is_empty(), "the object folder is gone");
+        // The check by commit id and the three picks; check_all's runs were on its own threads.
+        assert_made_and_gone(4);
         assert!(CHECKED.lock().unwrap().contains_key(&(
             repo.clone(),
             Some(base.clone()),
