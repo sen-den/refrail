@@ -187,7 +187,12 @@ export type FileChange = {
 };
 
 /** What a Diff tab compares (diff::DiffSpec). Commits are newest first. */
-export type DiffSpec = { kind: "commits"; oids: string[] } | { kind: "compare"; base: string; head: string };
+export type DiffSpec =
+  | { kind: "commits"; oids: string[] }
+  /** `base...head`: the head's changes since it left the base. */
+  | { kind: "compare"; base: string; head: string }
+  /** `from to`: every difference between the two trees. */
+  | { kind: "between"; from: string; to: string };
 
 export type DiffLine = {
   /** " " context, "+" added, "-" removed, "\\" no newline at end of file. */

@@ -232,17 +232,11 @@ fn revisions(
                 .and_then(|d| d.parents.into_iter().next());
             (parent, Some(oids[0].clone()))
         }
+        DiffSpec::Between { from, to } => {
+            (Some(commit_of(repo, from)?), Some(commit_of(repo, to)?))
+        }
         DiffSpec::Compare { base, head } => {
-            let tip = git([
-                "rev-parse",
-                "--verify",
-                "--end-of-options",
-                &format!("{head}^{{commit}}"),
-            ])
-            .cwd(repo)
-            .text()?
-            .trim()
-            .to_string();
+            let tip = commit_of(repo, head)?;
             // No common history leaves the left side unblamed.
             let fork = git(["merge-base", base.as_str(), head.as_str()])
                 .cwd(repo)
@@ -254,6 +248,20 @@ fn revisions(
         }
     };
     Ok(vec![sides; sections.len()])
+}
+
+/// The commit a ref or commit id names.
+fn commit_of(repo: &Path, rev: &str) -> Result<String, GitError> {
+    Ok(git([
+        "rev-parse",
+        "--verify",
+        "--end-of-options",
+        &format!("{rev}^{{commit}}"),
+    ])
+    .cwd(repo)
+    .text()?
+    .trim()
+    .to_string())
 }
 
 /// The blame of both sides of each section of a file's diff under `spec`, with `-w` when the
@@ -568,6 +576,31 @@ mod tests {
             olga.path, "old.txt",
             "the path in the commit that wrote the lines"
         );
+
+        // All differences: the left side is main as it is now, the right the branch.
+        let between = DiffSpec::Between {
+            from: "refs/heads/main".into(),
+            to: "refs/heads/feature".into(),
+        };
+        let sides = diff_blame(
+            &repo,
+            &between,
+            &[section(None, Some("old.txt"), Some("new.txt"))],
+            Whitespace::Keep,
+        )
+        .unwrap();
+        let left = sides[0].left.as_ref().unwrap();
+        assert_eq!(owners(left, &[&a, &b, &m]), "20", "main's tip, its X");
+        assert_eq!(
+            owners(sides[0].right.as_ref().unwrap(), &[&a, &b, &m]),
+            "001"
+        );
+        let missing = DiffSpec::Between {
+            from: "refs/heads/nowhere".into(),
+            to: "refs/heads/feature".into(),
+        };
+        let file = [section(None, Some("old.txt"), Some("new.txt"))];
+        assert!(diff_blame(&repo, &missing, &file, Whitespace::Keep).is_err());
     }
 
     #[test]

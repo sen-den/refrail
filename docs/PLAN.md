@@ -92,6 +92,10 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
 - A file in one commit.
 - Several selected commits combined. A contiguous range is `git diff A^..B`. A non-contiguous selection shows, per file, the changes of each selected commit in order.
 - A branch vs `origin/dev` from their merge-base (`git diff origin/dev...branch`), as a file tree.
+- Any two branches, tags or commits since phase 21 ("From use after phase 19"):
+  - "Compare with…" in a branch's menu picks the other side from the branches and tags in the branch tree's order, or a commit id typed in; the one picked is the left side. "Compare these two" in the row menu of two selected commits puts the older on the left.
+  - A comparison is either "Since they parted" (`git diff A...B`, the right side's changes since it left the left) or "All differences" (`git diff A B`, the two trees as they are). The picker remembers the last choice; the tab switches between them, and ⇄ swaps the sides, keeping the open file when the new list has it.
+  - Blame of "All differences" reads each side at its own revision.
 - A diff opens as its own tab.
   - Opened by double-clicking a file in the details pane (the log's selection) or from a branch's context menu ("Compare with origin/dev"; `origin/main` or `origin/master` when the repo has no `origin/dev`). The same comparison reuses its tab, up to 10 stay open, switching repos closes them, and an active diff tab takes the details column.
   - "Contiguous" means the selection is one first-parent chain (each commit's first parent is the next selected one); a chain from a root commit is diffed against the empty tree. Otherwise `git log --no-walk -p -- <file>` gives each selected commit's own change, oldest first; commits that miss the file have no section.
@@ -652,6 +656,14 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
     - Hovering the left side's third line named Olga's first commit and its path then, `app\grades.py`. A click on Maria's run selected "feat(grades): the letter scale" in the Log. Alt+click on Olga's opened that commit's own diff of `app\grades.py`, 20 added lines, all its own.
     - The branch compared with `origin/main` blamed its left side at the merge-base (Olga's docstring, not Petro's later one). The added lines read Maria, 2026-08-23. Turning blame off brought the gutter back to 110 px.
     - A selection with a gap in `zeta` blamed each commit's section on its own.
+- [x] Phase 21: compare any two commits or branches ("From use after phase 19"; see Diffs).
+  - **Core.** `DiffSpec::Between { from, to }`: the files and a file's diff from `git diff from to`, blame at `from` and `to`. `Compare` and `Between` share one file lister.
+  - **UI.** `src/ComparePicker.tsx`; "Compare with…" in the branch menu; "Compare these two" in the log's row menu when two commits are selected; the kind switch and ⇄ in the diff tab. A diff tab's file list is kept with the spec it was read for, so a switched tab never picks from the last list.
+  - 166 tests in all; the comparison and blame tests gained `Between` both ways round, a missing ref and an option in place of a ref. Checked in a release build (screenshots in `output/phase21/`, not committed) on `theta`:
+    - "Compare with…" on `feature/retakes` listed `main` (checked out), `origin/main` and `origin/feature/retakes`; "mai" narrowed it to the first two and Enter compared with `main`.
+    - All differences showed main's later docstring on the left, blamed to Petro, and the branch's `retake_allowed` on the right, blamed to Maria. Since they parted left only the branch's change, the left side at the merge-base. ⇄ made it main's changes since it left the branch: the docstring alone, now on the right.
+    - Two commits picked newest first in the Log compared older to newer: `grades.py` deleted and `marks.py` added, as git sees a rename with most lines changed.
+  - **Differs from the plan:** the kind switch sits in the file's row, beside its path, and the toolbar row shows the two sides with ⇄ between them instead of the label: on a diff 820 px wide the label and the switch did not both fit. The plan's check expected main's docstring on the right for main against the branch; it is on the left, since main has it.
 
 ## From daily use after M2 (2026-12-01)
 
@@ -817,7 +829,7 @@ Written for whoever builds the next phase, agent or person, starting with no oth
    - The requirement text above (Diffs, Operations, GitHub and so on) changes where the phase changes it.
 10. **The check tools** live in `output/tools/` and are not committed: the DevTools driver, the check build's config, the sandbox scripts, the fake GitHub server.
 
-### 21. Compare any two commits or branches (1.5–2 hours)
+### 21. Compare any two commits or branches (1.5–2 hours; done, see Progress)
 
 - **What.** Two branches, tags or commits diffed in a tab, with the same viewers and blame as any diff. Today a branch can only be compared with origin's trunk, from where it left it.
 - **Core.** A new `DiffSpec::Between { from, to }`.

@@ -32,6 +32,8 @@ type Props = {
   onJump: (oid: string, name: string) => void;
   /** A blamed line's commit, opened as its own diff of the file. */
   onOpenCommit: (commit: BlameCommit) => void;
+  /** A comparison turned into the other kind, or its sides swapped. */
+  onSpec: (spec: DiffSpec) => void;
 };
 
 /** The card a blamed line shows on hover. */
@@ -183,8 +185,9 @@ function lineCount(diff: FileDiff) {
   return diff.sections.reduce((n, s) => n + s.patches.reduce((m, p) => m + p.hunks.reduce((k, h) => k + h.lines.length, 0), 0), 0);
 }
 
-export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit }: Props) {
-  const [files, setFiles] = useState<FileChange[] | null>(null);
+export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSpec }: Props) {
+  /** The files of the spec they were listed for, so a switched comparison never picks from the last list. */
+  const [listed, setListed] = useState<{ spec: string; files: FileChange[] } | null>(null);
   const [diff, setDiff] = useState<FileDiff | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
@@ -199,6 +202,7 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit }: Pr
   const split = useRef<SplitHandle>(null);
   const tip = useRef<((h: BlameHover | null) => void) | null>(null);
   const specJson = JSON.stringify(tab.spec);
+  const files = listed && listed.spec === specJson ? listed.files : null;
   const options: DiffOptions = { whole: !collapse[viewer], whitespace };
 
   const setBlameOn = (on: boolean) => {
@@ -260,9 +264,9 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit }: Pr
 
   useEffect(() => {
     let cancelled = false;
-    setFiles(null);
+    const spec = specJson;
     invoke<FileChange[]>("diff_files", { path: repo.path, spec: tab.spec })
-      .then((f) => !cancelled && setFiles(f))
+      .then((f) => !cancelled && setListed({ spec, files: f }))
       .catch((e) => !cancelled && setError(String(e)));
     return () => {
       cancelled = true;
@@ -279,7 +283,10 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit }: Pr
 
   const file = tab.file;
   useEffect(() => {
-    if (!file) return;
+    if (!file) {
+      setDiff(null);
+      return;
+    }
     let cancelled = false;
     setDiff(null);
     setError(null);
@@ -320,6 +327,7 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit }: Pr
   // Kept between renders, so the hunks drawn are not drawn again when nothing changed.
   const shown = useMemo(() => (diff && !showAll && total > FIRST_LINES ? limitHunks(diff, FIRST_LINES) : diff), [diff, showAll, total]);
   const titles = sideTitles(tab, file, diff);
+  const sides = compareSides(tab.spec);
   const blamePending = blameOn && blameKey !== null && model === null && blameError === null;
   const blameWarn = blameOn && blameError && <p className="placeholder warn">Blame failed: {blameError}</p>;
 
@@ -355,6 +363,26 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit }: Pr
             ) : (
               <span className="diff-status">No file</span>
             )}
+            {sides && (
+              <>
+                <div className="segmented small" role="group" aria-label="What to compare">
+                  <button
+                    className={tab.spec.kind === "compare" ? "on" : ""}
+                    title={`Only ${shortRev(sides[1])}'s changes since it left ${shortRev(sides[0])} (git diff A...B)`}
+                    onClick={() => tab.spec.kind !== "compare" && onSpec({ kind: "compare", base: sides[0], head: sides[1] })}
+                  >
+                    Since they parted
+                  </button>
+                  <button
+                    className={tab.spec.kind === "between" ? "on" : ""}
+                    title="Every difference between the two, whatever happened on each side (git diff A B)"
+                    onClick={() => tab.spec.kind !== "between" && onSpec({ kind: "between", from: sides[0], to: sides[1] })}
+                  >
+                    All differences
+                  </button>
+                </div>
+              </>
+            )}
             <span className="toolbar-gap" />
             {diff && (
               <span className="diff-changes">
@@ -380,10 +408,30 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit }: Pr
             </button>
           </div>
           <div className="diff-tools">
-            <div className="diff-label">
-              {tab.label}
-              {diff && !diff.combined && " · each commit's own change to this file, oldest first (the selection has gaps)"}
-            </div>
+            {sides ? (
+              <div className="diff-label diff-sides">
+                <span title={sides[0]}>{shortRev(sides[0])}</span>
+                <button
+                  className="tool-icon"
+                  title={`Swap the sides: ${shortRev(sides[1])} on the left, ${shortRev(sides[0])} on the right`}
+                  onClick={() =>
+                    onSpec(
+                      tab.spec.kind === "compare"
+                        ? { kind: "compare", base: sides[1], head: sides[0] }
+                        : { kind: "between", from: sides[1], to: sides[0] },
+                    )
+                  }
+                >
+                  ⇄
+                </button>
+                <span title={sides[1]}>{shortRev(sides[1])}</span>
+              </div>
+            ) : (
+              <div className="diff-label">
+                {tab.label}
+                {diff && !diff.combined && " · each commit's own change to this file, oldest first (the selection has gaps)"}
+              </div>
+            )}
             <span className="toolbar-gap" />
             <select className="diff-select" value={whitespace} title="Whitespace" onChange={(e) => setWhitespace(e.target.value as Whitespace)}>
               {WHITESPACE.map((w) => (
@@ -492,9 +540,23 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit }: Pr
   );
 }
 
-/** Short names of a ref: "origin/dev" for refs/remotes/origin/dev. */
-function shortRef(name: string): string {
-  return name.replace(/^refs\/(heads|remotes|tags)\//, "");
+/** Short names of a ref ("origin/dev" for refs/remotes/origin/dev) or a commit id (its first 8). */
+function shortRev(name: string): string {
+  return name.startsWith("refs/") ? name.replace(/^refs\/(heads|remotes|tags)\//, "") : name.slice(0, 8);
+}
+
+/** A comparison's name: "origin/dev...feature" since they parted, "v1.2..main" for all differences. */
+export function specLabel(spec: DiffSpec): string {
+  if (spec.kind === "compare") return `${shortRev(spec.base)}...${shortRev(spec.head)}`;
+  if (spec.kind === "between") return `${shortRev(spec.from)}..${shortRev(spec.to)}`;
+  return spec.oids.length === 1 ? spec.oids[0].slice(0, 8) : `${spec.oids.length} commits`;
+}
+
+/** The two sides of a comparison, left first. */
+function compareSides(spec: DiffSpec): [string, string] | null {
+  if (spec.kind === "compare") return [spec.base, spec.head];
+  if (spec.kind === "between") return [spec.from, spec.to];
+  return null;
 }
 
 /** What each side of the side-by-side viewer shows, as PyCharm heads them: a revision and the path. */
@@ -505,8 +567,11 @@ function sideTitles(tab: DiffTab, file: FileChange | null, diff: FileDiff | null
   let before = "Before";
   let after = "After";
   if (spec.kind === "compare") {
-    before = `${shortRef(spec.base)}, where ${shortRef(spec.head)} left it`;
-    after = shortRef(spec.head);
+    before = `${shortRev(spec.base)}, where ${shortRev(spec.head)} left it`;
+    after = shortRev(spec.head);
+  } else if (spec.kind === "between") {
+    before = shortRev(spec.from);
+    after = shortRev(spec.to);
   } else if (!diff || diff.combined) {
     // Commits are newest first; a chain is diffed from the oldest one's parent.
     before = `${spec.oids[spec.oids.length - 1].slice(0, 8)}^`;

@@ -6,7 +6,8 @@
 //! - several commits: when they form one first-parent chain, a single diff from the oldest one's
 //!   parent to the newest (`git diff A^ B`); otherwise each commit's own changes to the file, oldest
 //!   first, one section per commit;
-//! - a branch against a base from their merge-base (`git diff base...branch`).
+//! - a branch against a base from their merge-base (`git diff base...branch`);
+//! - any two commits or refs as their trees are (`git diff from to`).
 //!
 //! External diff tools and textconv filters are switched off: a background diff must never start
 //! another program.
@@ -29,6 +30,8 @@ pub enum DiffSpec {
     Commits { oids: Vec<String> },
     /// `base...head`: the head's changes since it left the base.
     Compare { base: String, head: String },
+    /// `from to`: every difference between the two trees, whatever their history.
+    Between { from: String, to: String },
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -156,6 +159,10 @@ pub(crate) fn check_spec(spec: &DiffSpec) -> Result<(), GitError> {
             check_ref(base)?;
             check_ref(head)
         }
+        DiffSpec::Between { from, to } => {
+            check_ref(from)?;
+            check_ref(to)
+        }
     }
 }
 
@@ -164,27 +171,29 @@ pub fn files(repo: &Path, spec: &DiffSpec) -> Result<Vec<FileChange>, GitError> 
     check_spec(spec)?;
     match spec {
         DiffSpec::Commits { oids } => commit::changed_files(repo, oids),
-        DiffSpec::Compare { base, head } => {
-            let range = format!("{base}...{head}");
-            let out = git([
-                "-c",
-                "core.quotePath=false",
-                "diff",
-                "--no-color",
-                "--no-ext-diff",
-                "-M",
-                "-z",
-                "--name-status",
-                "--end-of-options",
-                &range,
-            ])
-            .cwd(repo)
-            .run()?;
-            let mut files = commit::parse_name_status_tokens(&String::from_utf8_lossy(&out));
-            files.sort_by(|a, b| a.path.cmp(&b.path));
-            Ok(files)
-        }
+        DiffSpec::Compare { base, head } => tree_files(repo, &[&format!("{base}...{head}")]),
+        DiffSpec::Between { from, to } => tree_files(repo, &[from, to]),
     }
+}
+
+/// The files `git diff <revs>` changes, by path.
+fn tree_files(repo: &Path, revs: &[&str]) -> Result<Vec<FileChange>, GitError> {
+    let mut args = vec![
+        "-c",
+        "core.quotePath=false",
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
+        "-M",
+        "-z",
+        "--name-status",
+        "--end-of-options",
+    ];
+    args.extend(revs);
+    let out = git(args).cwd(repo).run()?;
+    let mut files = commit::parse_name_status_tokens(&String::from_utf8_lossy(&out));
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(files)
 }
 
 /// The diff of one file (and its old name, for a rename) under a spec, read as the viewer asks.
@@ -202,6 +211,10 @@ pub fn file_diff(
         DiffSpec::Compare { base, head } => {
             let range = format!("{base}...{head}");
             let text = diff_text(repo, &["diff"], options, &[range.as_str()], &paths)?;
+            Ok(whole(parse_patches(&text)))
+        }
+        DiffSpec::Between { from, to } => {
+            let text = diff_text(repo, &["diff"], options, &[from, to], &paths)?;
             Ok(whole(parse_patches(&text)))
         }
         DiffSpec::Commits { oids } if oids.len() == 1 => {
@@ -679,6 +692,34 @@ mod tests {
         assert_eq!(patch.old_path.as_deref(), Some("shared.txt"));
         assert_eq!(patch.new_path.as_deref(), Some("moved.txt"));
         assert!(patch.notes.iter().any(|n| n == "rename from shared.txt"));
+
+        // All differences: main's own file shows too, as removed on the way to the branch.
+        let between = DiffSpec::Between {
+            from: "refs/heads/main".into(),
+            to: "refs/heads/feature".into(),
+        };
+        let listed: Vec<(String, char)> = files(&repo, &between)
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.path, f.status))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("feature.txt".into(), 'A'),
+                ("main-only.txt".into(), 'D'),
+                ("moved.txt".into(), 'R')
+            ]
+        );
+        let gone = file_diff(&repo, &between, "main-only.txt", None, Options::default()).unwrap();
+        assert_eq!(kinds(&gone), ["-main moved on"]);
+        // And the other way round.
+        let back = DiffSpec::Between {
+            from: "refs/heads/feature".into(),
+            to: "refs/heads/main".into(),
+        };
+        let added = file_diff(&repo, &back, "main-only.txt", None, Options::default()).unwrap();
+        assert_eq!(kinds(&added), ["+main moved on"]);
     }
 
     #[test]
@@ -735,6 +776,12 @@ mod tests {
             head: "refs/heads/main".into(),
         };
         assert!(files(&repo, &bad).is_err());
+        let bad = DiffSpec::Between {
+            from: "refs/heads/main".into(),
+            to: "-p".into(),
+        };
+        assert!(files(&repo, &bad).is_err());
+        assert!(file_diff(&repo, &bad, "README.md", None, Options::default()).is_err());
         assert!(
             file_diff(
                 &repo,

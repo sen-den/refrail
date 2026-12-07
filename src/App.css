@@ -3318,3 +3318,84 @@ textarea {
   display: block;
   margin: auto;
 }
+
+/* "Compare with…": the other side of a comparison. */
+.compare-picker {
+  width: min(560px, 92vw);
+}
+
+.cp-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.cp-search {
+  flex: 1;
+  width: auto;
+  margin-right: 0;
+}
+
+.cp-list {
+  display: flex;
+  flex-direction: column;
+  max-height: min(360px, 50vh);
+  min-height: 96px;
+  overflow: auto;
+}
+
+.cp-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  height: 24px;
+  padding: 0 8px;
+  background: none;
+  border: none;
+  border-radius: 4px;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cp-row.active {
+  background: var(--selected);
+}
+
+.cp-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.cp-note,
+.cp-hint {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* A comparison's two sides in the diff toolbar, with the swap between them. */
+.diff-sides {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.diff-sides > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.diff-sides > .tool-icon {
+  flex: none;
+}
+
+.diff-title > .segmented {
+  flex: none;
+  margin-left: 8px;
+}

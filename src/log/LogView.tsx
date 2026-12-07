@@ -451,7 +451,8 @@ export default function LogView({
   );
 
   // A row's context menu: operations on its commit.
-  const [menu, setMenu] = useState<{ x: number; y: number; oid: string } | null>(null);
+  /** The row menu; `pair` holds two selected commits, older first, to compare. */
+  const [menu, setMenu] = useState<{ x: number; y: number; oid: string; pair: [string, string] | null } | null>(null);
   useEffect(() => {
     if (!menu) return;
     const close = () => setMenu(null);
@@ -470,8 +471,12 @@ export default function LogView({
       e.preventDefault();
       const row = rowAt(i);
       if (!row) return;
-      if (!selRef.current.rows.has(i)) setSel({ rows: new Set([i]), lead: i, anchor: i });
-      setMenu({ x: e.clientX, y: e.clientY, oid: row.oid });
+      const rows = selRef.current.rows;
+      if (!rows.has(i)) setSel({ rows: new Set([i]), lead: i, anchor: i });
+      // Two commits picked: the lower row is the older one, the left side.
+      const two = rows.has(i) && rows.size === 2 ? [...rows].sort((a, b) => b - a).map((r) => rowAt(r)?.oid) : [];
+      const pair: [string, string] | null = two.length === 2 && two[0] && two[1] ? [two[0], two[1]] : null;
+      setMenu({ x: e.clientX, y: e.clientY, oid: row.oid, pair });
     },
     [rowAt],
   );
@@ -671,6 +676,21 @@ export default function LogView({
           })()}
         {menu && (
           <div className="context-menu" style={{ left: menu.x, top: menu.y }} onMouseDown={(e) => e.stopPropagation()}>
+            {menu.pair && (
+              <>
+                <button
+                  className="menu-item"
+                  title={`Every difference from ${menu.pair[0].slice(0, 8)} (older, left) to ${menu.pair[1].slice(0, 8)} (right): git diff A B`}
+                  onClick={() => {
+                    if (menu.pair) actions.onBetween(menu.pair[0], menu.pair[1]);
+                    setMenu(null);
+                  }}
+                >
+                  Compare these two
+                </button>
+                <div className="menu-separator" />
+              </>
+            )}
             <button
               className="menu-item"
               onClick={() => {

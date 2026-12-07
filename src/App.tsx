@@ -9,7 +9,8 @@ import LogView from "./log/LogView";
 import Details from "./Details";
 import Console from "./Console";
 import OpDialog from "./ops/OpDialog";
-import DiffView, { type DiffTab } from "./diff/DiffView";
+import DiffView, { specLabel, type DiffTab } from "./diff/DiffView";
+import ComparePicker from "./ComparePicker";
 import StatsView, { type StatsScope } from "./stats/StatsView";
 import GithubDialog from "./GithubDialog";
 import CatchUp from "./claude/CatchUp";
@@ -62,7 +63,7 @@ const MAX_DIFF_TABS = 10;
 const COMPARE_BASES = ["refs/remotes/origin/dev", "refs/remotes/origin/main", "refs/remotes/origin/master"];
 
 function diffTabTitle(t: DiffTab): string {
-  if (t.spec.kind === "compare") return t.label;
+  if (t.spec.kind !== "commits") return t.label;
   return t.file ? `Diff: ${fileName(t.file.path)}` : "Diff";
 }
 
@@ -242,6 +243,8 @@ export default function App() {
   const [marks, setMarks] = useState(0);
   // The operation being planned or run in the dialog.
   const [op, setOp] = useState<OpRequest | null>(null);
+  /** "Compare with…" open for this branch. */
+  const [comparing, setComparing] = useState<BranchRef | null>(null);
   const [ghStatus, setGhStatus] = useState<GithubStatus | null>(null);
   const [ghRepo, setGhRepo] = useState<GithubRepo | null>(null);
   const [ghDialog, setGhDialog] = useState(false);
@@ -530,6 +533,17 @@ export default function App() {
     setDiffTabs((tabs) => tabs.map((t) => (t.id === id ? { ...t, file } : t)));
   }, []);
 
+  /** A comparison switched to the other kind or swapped: the same tab, the same file if the new list has it. */
+  const setDiffSpec = useCallback((id: number, spec: DiffSpec) => {
+    setDiffTabs((tabs) => tabs.map((t) => (t.id === id ? { ...t, spec, label: specLabel(spec), file: null, want: t.file?.path ?? t.want ?? null } : t)));
+  }, []);
+
+  /** Two revisions compared: all differences from the left to the right. */
+  const onBetween = useCallback((from: string, to: string) => {
+    const spec: DiffSpec = { kind: "between", from, to };
+    openDiff(spec, null, specLabel(spec));
+  }, [openDiff]);
+
   // The open project's repos the rail shows; with none, the open repo is shown instead.
   const project = projects.find((p) => p.name === selectedProject) ?? null;
   const projectRepos = project && repos ? repos.filter((r) => project.repos.includes(r.id) && !r.error && !hidden.has(r.id)) : [];
@@ -594,6 +608,8 @@ export default function App() {
     onJump,
     onFilterBranch: (full) => setFilter((f) => ({ ...f, branches: [full] })),
     onCompare,
+    onCompareWith: setComparing,
+    onBetween,
     onOperation: setOp,
     // Clicking the highlighted branch again clears it; another shows its tip too.
     onHighlight: (ref) => {
@@ -755,7 +771,14 @@ export default function App() {
             .filter((t) => tab === `diff:${t.id}`)
             .map((t) => (
               <div key={t.id} className="tab-body">
-                <DiffView repo={selected} tab={t} onFile={(f) => setDiffFile(t.id, f)} onJump={onJump} onOpenCommit={openBlamed} />
+                <DiffView
+                  repo={selected}
+                  tab={t}
+                  onFile={(f) => setDiffFile(t.id, f)}
+                  onJump={onJump}
+                  onOpenCommit={openBlamed}
+                  onSpec={(spec) => setDiffSpec(t.id, spec)}
+                />
               </div>
             ))}
       </main>
@@ -777,6 +800,20 @@ export default function App() {
         <OpDialog repo={selected} request={op} onClose={closeOp} onRequest={setOp} claude={claudeStatus} />
       )}
 
+      {comparing && selected && refs && (
+        <ComparePicker
+          repo={selected}
+          refs={refs.refs}
+          me={me}
+          head={comparing}
+          onClose={() => setComparing(null)}
+          onPick={(base, kind) => {
+            const spec: DiffSpec =
+              kind === "compare" ? { kind: "compare", base: base.rev, head: comparing.full } : { kind: "between", from: base.rev, to: comparing.full };
+            openDiff(spec, null, specLabel(spec));
+          }}
+        />
+      )}
       {ghDialog && <GithubDialog status={ghStatus} onStatus={setGhStatus} onClose={() => setGhDialog(false)} />}
       {claudeDialog && <ClaudeDialog status={claudeStatus} onStatus={setClaudeStatus} onClose={() => setClaudeDialog(false)} />}
       {rootsDialog && <RootsDialog onClose={() => setRootsDialog(false)} onSaved={scan} />}

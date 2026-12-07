@@ -140,6 +140,10 @@ export type BranchActions = {
   onJump: (oid: string, name: string) => void;
   onFilterBranch: (full: string) => void;
   onCompare: (ref: BranchRef) => void;
+  /** Pick the other side of a comparison with this branch. */
+  onCompareWith: (ref: BranchRef) => void;
+  /** Two revisions (full refs or commit ids), every difference from the left to the right. */
+  onBetween: (from: string, to: string) => void;
   onOperation: (request: OpRequest) => void;
   /** Highlight a branch's commits in the graph. */
   onHighlight: (ref: BranchRef) => void;
@@ -194,6 +198,7 @@ export function BranchMenu({ x, y, refs, onClose, ...a }: BranchActions & { x: n
         a.compareBase ? `The changes on ${ref.name} since it left ${base} (git diff ${base}...${ref.name})` : "The repo has no origin/dev, origin/main or origin/master",
         !a.compareBase || a.compareBase === ref.name,
       )}
+      {item("Compare with…", () => a.onCompareWith(ref), "Pick a branch, tag or commit to compare it with: all differences, or only its changes since they parted")}
       {item("New branch here…", () => a.onOperation({ kind: "create", tag: false, name: "", at: ref.oid, push: false }), "Create a branch or a tag at this commit")}
       {ops.length > 0 && <div className="menu-separator" />}
       {ops.map(([label, request, title]) =>
