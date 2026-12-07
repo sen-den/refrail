@@ -39,10 +39,11 @@ fn main() {
     match logs.read(&log, true) {
         Ok(log) => {
             println!(
-                "{} log in {} ms, running {}, {} bytes left out",
+                "{} log in {} ms, running {}, waiting for approval {}, {} bytes left out",
                 log.source,
                 started.elapsed().as_millis(),
                 log.running,
+                log.waits_for_approval,
                 log.left_out
             );
             for s in &log.sections {

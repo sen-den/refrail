@@ -227,6 +227,11 @@ impl Pipeline {
             .any(|w| w.steps.iter().any(Step::running))
     }
 
+    /// Held until someone approves it in Woodpecker ("blocked"): no step runs before that.
+    pub fn waits_for_approval(&self) -> bool {
+        self.status == "blocked"
+    }
+
     /// The steps a page shows: those of the workflow its pid names (a workflow's pid, or one
     /// of its steps'), else every workflow's.
     pub fn steps_for(&self, pid: Option<u64>) -> Vec<&Step> {

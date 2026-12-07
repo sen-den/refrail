@@ -705,7 +705,8 @@ export type LogRef = { oid: string; check: CiCheck };
 /** A step of a CI log: plain text, the failing ones first. */
 export type LogSection = { title: string; state: string | null; failing: boolean; exitCode: number | null; lines: string[]; leftOut: number };
 
-export type CiLog = { source: string; check: string; url: string | null; running: boolean; sections: LogSection[]; leftOut: number; server: TokenHost | null };
+/** `waitsForApproval`: held until someone approves it in the CI (Woodpecker's "blocked"); `running` stays true. */
+export type CiLog = { source: string; check: string; url: string | null; running: boolean; waitsForApproval: boolean; sections: LogSection[]; leftOut: number; server: TokenHost | null };
 
 /** A Woodpecker server, by host (`ci.example.org`) and address. */
 export type TokenHost = { host: string; base: string };

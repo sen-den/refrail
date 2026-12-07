@@ -4175,12 +4175,18 @@ textarea {
   margin: 0 0 8px;
 }
 
-.cl-cut-note {
+.cl-cut-note,
+.cl-note {
   margin: 0;
   padding: 4px 10px;
   color: var(--warn);
   border-bottom: 1px solid var(--border);
   flex: none;
+}
+
+/* Not a warning about the log, only what it waits for. */
+.cl-note {
+  color: var(--muted);
 }
 
 .cl-scroll {

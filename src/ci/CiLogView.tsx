@@ -192,7 +192,7 @@ export default function CiLogView({ tab, onAddToken }: { tab: CiLogTab; onAddTok
           <b>{check.name}</b>{" "}
           <span className="muted">
             {log?.source ?? "CI"} · {tab.log.oid.slice(0, 8)}
-            {log?.running ? " · running" : failing ? ` · failed in ${failing.title}` : ""}
+            {log?.waitsForApproval ? " · waiting for approval" : log?.running ? " · running" : failing ? ` · failed in ${failing.title}` : ""}
           </span>
         </span>
         <span className="toolbar-gap" />
@@ -211,7 +211,7 @@ export default function CiLogView({ tab, onAddToken }: { tab: CiLogTab; onAddTok
           />
           <span className="cl-count">{query ? (matches.length ? `${at + 1} of ${matches.length}` : "no match") : ""}</span>
         </div>
-        <button className="diff-toggle" disabled={loading} title={log?.running ? "Read the running log again" : "Read the log again"} onClick={() => load(true)}>
+        <button className="diff-toggle" disabled={loading} title={log?.running && !log.waitsForApproval ? "Read the running log again" : "Read the log again"} onClick={() => load(true)}>
           {loading ? "Reading…" : "⟳"}
         </button>
         {log?.server && (
@@ -236,6 +236,12 @@ export default function CiLogView({ tab, onAddToken }: { tab: CiLogTab; onAddTok
         </div>
       )}
       {!log && !error && <p className="placeholder">Reading the log…</p>}
+      {log?.waitsForApproval && (
+        <p className="cl-note">
+          {log.source} holds this pipeline until someone approves it, so no step has run and there is no log yet. Approve it in the browser, then read it
+          again with ⟳.
+        </p>
+      )}
       {log && log.leftOut > 0 && (
         <p className="cl-cut-note">The log is over 5 MB: its first {size(log.leftOut)} are left out here. Open it in the browser for all of it.</p>
       )}

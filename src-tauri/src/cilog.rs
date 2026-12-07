@@ -143,6 +143,9 @@ pub struct CiLog {
     pub url: Option<String>,
     /// Still running: read it again for more.
     pub running: bool,
+    /// Held until someone approves it in the CI (Woodpecker's "blocked"): no step has run, and
+    /// `running` stays true so the next read asks again.
+    pub waits_for_approval: bool,
     /// The failing steps first, then the others in their order.
     pub sections: Vec<Section>,
     /// Bytes left out from the start, over 5 MB in all.
@@ -450,6 +453,7 @@ impl CiLogs {
             check: check.name.clone(),
             url: check.url.clone(),
             running,
+            waits_for_approval: false,
             sections: failing_first(actions_sections(&text, left_out > 0)),
             left_out,
             server: None,
@@ -499,6 +503,7 @@ impl CiLogs {
             check: check.name.clone(),
             url: check.url.clone(),
             running: pipeline.running(),
+            waits_for_approval: pipeline.waits_for_approval(),
             sections,
             left_out,
             server: Some(TokenHost {
@@ -816,6 +821,51 @@ mod tests {
             seen.iter()
                 .all(|(_, a)| a.as_deref() == Some("Bearer wp-token")),
             "{seen:?}"
+        );
+    }
+
+    #[test]
+    fn a_pipeline_waiting_for_approval_says_so_and_is_asked_again_each_time() {
+        let pipeline = json!({ "number": 390, "status": "blocked", "workflows": [
+            { "pid": 1, "name": "build", "state": "blocked", "children": [
+                { "id": 21, "pid": 2, "name": "clone", "state": "blocked", "exit_code": 0, "started": 0 },
+                { "id": 22, "pid": 3, "name": "build", "state": "blocked", "exit_code": 0, "started": 0 }
+            ]}
+        ]});
+        let (wp, seen) = fake(vec![route(
+            "/api/repos/7/pipelines/390",
+            200,
+            &[],
+            &pipeline.to_string(),
+        )]);
+        let host = wp.trim_start_matches("http://").to_string();
+        let tokens = Memory::default();
+        tokens.set(&host, "wp-token").unwrap();
+        let logs = logs(github("http://127.0.0.1:9"), tokens);
+        let r = check(
+            "ci/woodpecker/push/build",
+            CiState::Pending,
+            &format!("{wp}/repos/7/pipeline/390/1"),
+            None,
+        );
+        let log = logs.read(&r, false).unwrap();
+        assert!(log.waits_for_approval);
+        assert!(log.running, "not final, so it is not kept");
+        let titles: Vec<(&str, Option<&str>, usize)> = log
+            .sections
+            .iter()
+            .map(|s| (s.title.as_str(), s.state.as_deref(), s.lines.len()))
+            .collect();
+        assert_eq!(
+            titles,
+            [("clone", Some("blocked"), 0), ("build", Some("blocked"), 0)]
+        );
+        logs.read(&r, false).unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(
+            seen.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(),
+            ["/api/repos/7/pipelines/390", "/api/repos/7/pipelines/390"],
+            "no step's log is asked for, and the pipeline is asked again after approval"
         );
     }
 
