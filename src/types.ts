@@ -16,6 +16,8 @@ export type Worktree = {
   head: string | null;
   /** null until `git status` has run (or when it could not). */
   dirty: boolean | null;
+  /** The entries `git status` lists (an untracked folder counts once); null with `dirty`. */
+  changes: number | null;
   locked: boolean;
   prunable: boolean;
   /** Outside every root folder (found through `git worktree list`). */
@@ -192,7 +194,8 @@ export type CommitDetails = {
 export type FileChange = {
   path: string;
   oldPath: string | null;
-  status: "A" | "M" | "D" | "R" | "C" | "T";
+  /** "?": untracked, in a worktree's Changes. */
+  status: "A" | "M" | "D" | "R" | "C" | "T" | "?";
 };
 
 /** A commit of a file's history (history::HistoryEntry), with the path the file had in it. */
@@ -226,7 +229,24 @@ export type DiffSpec =
   /** `base...head`: the head's changes since it left the base. */
   | { kind: "compare"; base: string; head: string }
   /** `from to`: every difference between the two trees. */
-  | { kind: "between"; from: string; to: string };
+  | { kind: "between"; from: string; to: string }
+  /** A worktree's uncommitted changes against its HEAD, untracked files included. */
+  | { kind: "worktree"; path: string };
+
+/** How a worktree stands (worktree::WorktreeStatus), asked every 2 s while its Changes tab shows. */
+export type WorktreeStatus = {
+  /** Changes with anything the tab shows. */
+  fingerprint: string;
+  files: number;
+  branch: string | null;
+  head: string | null;
+  /** origin's trunk (dev, main or master), and HEAD's distance from it. */
+  trunk: string | null;
+  ahead: number | null;
+  behind: number | null;
+  /** The newest modified time of the listed files, ms since the epoch. */
+  newest: number | null;
+};
 
 export type DiffLine = {
   /** " " context, "+" added, "-" removed, "\\" no newline at end of file. */

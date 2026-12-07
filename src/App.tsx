@@ -39,6 +39,7 @@ import {
   type Repo,
   type RepoStatus,
   type ScheduleInfo,
+  type Worktree,
 } from "./types";
 
 const TABS = ["Log", "Stats", "Console"] as const;
@@ -626,6 +627,13 @@ export default function App() {
     showPath(path);
   };
 
+  /** A worktree's uncommitted changes, in a tab of its repo kept up to date. */
+  const openChanges = (repo: Repo, wt: Worktree) => {
+    if (selectedProject) open(repo, true);
+    else if (repo.id !== selectedId) open(repo);
+    openDiff({ kind: "worktree", path: wt.path }, null, `Changes: ${wt.name}${wt.branch ? ` (${wt.branch})` : ""}`);
+  };
+
   /** A file's history from Stats: its repo is opened first when it is not open. */
   const showHistoryIn = (repo: Repo, path: string, rev: string) => {
     if (selectedProject) open(repo, true);
@@ -679,6 +687,7 @@ export default function App() {
         onRescan={scan}
         onFetch={fetchRepos}
         onMarkRead={markRead}
+        onChanges={openChanges}
         onHide={hideRepo}
         onRoots={() => setRootsDialog(true)}
         projects={projects}

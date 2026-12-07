@@ -188,7 +188,7 @@ fn refused(message: String) -> GitError {
 }
 
 /// The commits a section's sides are blamed at: (left, right), either missing.
-type Sides = (Option<String>, Option<String>);
+pub(crate) type Sides = (Option<String>, Option<String>);
 
 /// The revisions each section's sides are blamed at.
 fn revisions(
@@ -235,6 +235,9 @@ fn revisions(
         DiffSpec::Between { from, to } => {
             (Some(commit_of(repo, from)?), Some(commit_of(repo, to)?))
         }
+        DiffSpec::Worktree { .. } => {
+            return Err(refused("a worktree's sides are read in worktree.rs".into()));
+        }
         DiffSpec::Compare { base, head } => {
             let tip = commit_of(repo, head)?;
             // No common history leaves the left side unblamed.
@@ -272,6 +275,9 @@ pub fn diff_sides(
     sections: &[SectionFile],
 ) -> Result<Vec<Sides>, GitError> {
     diff::check_spec(spec)?;
+    if let DiffSpec::Worktree { path } = spec {
+        return crate::worktree::diff_sides(repo, path, sections);
+    }
     revisions(repo, spec, sections)
 }
 
@@ -306,6 +312,9 @@ pub fn diff_blame(
         return Err(refused(format!(
             "blame covers at most {MAX_SECTIONS} commits of a selection with gaps"
         )));
+    }
+    if let DiffSpec::Worktree { path } = spec {
+        return crate::worktree::diff_blame(repo, path, sections, whitespace);
     }
     let ignore_ws = whitespace != Whitespace::Keep;
     let revs = revisions(repo, spec, sections)?;

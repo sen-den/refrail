@@ -49,6 +49,7 @@ export const STATUS_TEXT: Record<FileChange["status"], string> = {
   R: "renamed",
   C: "copied",
   T: "type changed",
+  "?": "untracked",
 };
 
 export function fileName(path: string) {

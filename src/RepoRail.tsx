@@ -36,6 +36,8 @@ type Props = {
   /** Fetch these repos now, or all of them but the hidden ones with null. */
   onFetch: (ids: string[] | null) => void;
   onMarkRead: (repo: Repo) => void;
+  /** A worktree's uncommitted changes, in a Changes tab kept up to date. */
+  onChanges: (repo: Repo, wt: Worktree) => void;
   /** Hide a repo, or show it again. */
   onHide: (repo: Repo, hidden: boolean) => void;
   /** Choose the folders scanned for repos. */
@@ -53,6 +55,9 @@ const HIDE_TITLE = "Leave it out of this list, the background fetch, the notific
 /** The command a fetch runs, shown before it runs. */
 export const FETCH_COMMAND = "git fetch --prune origin";
 
+const CHANGES_TITLE =
+  "The worktree's uncommitted changes against its HEAD, staged or not, and its untracked files, kept up to date while the tab shows. Read only.";
+
 function shortHead(wt: Worktree) {
   return wt.head ? wt.head.slice(0, 7) : "no commits";
 }
@@ -63,7 +68,11 @@ function BranchLabel({ wt }: { wt: Worktree }) {
 }
 
 function DirtyDot({ wt }: { wt: Worktree }) {
-  if (wt.dirty === true) return <span className="dot dirty" title="Uncommitted changes" />;
+  if (wt.dirty === true) {
+    const n = wt.changes ?? 0;
+    const what = n > 0 ? `${n} uncommitted ${n === 1 ? "change" : "changes"}` : "Uncommitted changes";
+    return <span className="dot dirty" title={`${what}; right-click: Changes`} />;
+  }
   if (wt.dirty === false) return <span className="dot" />;
   return <span className="dot unknown" title="Checking status…" />;
 }
@@ -155,6 +164,7 @@ export default function RepoRail({
   onRescan,
   onFetch,
   onMarkRead,
+  onChanges,
   onHide,
   onRoots,
   projects,
@@ -192,7 +202,7 @@ export default function RepoRail({
   const groups = shown
     ? projects.map((project) => ({ project, members: byPins(shown.filter((r) => project.repos.includes(r.id))) })).filter((g) => g.members.length > 0)
     : [];
-  const [menu, setMenu] = useState<{ x: number; y: number; repo?: Repo; project?: Project } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; repo?: Repo; project?: Project; worktree?: { repo: Repo; wt: Worktree } } | null>(null);
   /** The projects after moving a repo into `to` (null: out of every project). */
   const moveRepo = (id: string, to: Project | null) =>
     projects
@@ -291,7 +301,15 @@ export default function RepoRail({
         {open && linked.length > 0 && (
           <ul className="worktree-list">
             {linked.map((wt) => (
-              <li key={wt.path} className="worktree-row" title={worktreeTitle(wt)}>
+              <li
+                key={wt.path}
+                className="worktree-row"
+                title={worktreeTitle(wt)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setMenu({ x: e.clientX, y: e.clientY, worktree: { repo, wt } });
+                }}
+              >
                 <span className="wt-name">
                   {wt.name}
                   {wt.external && <span className="marker">ext</span>}
@@ -431,10 +449,29 @@ export default function RepoRail({
           onMarkRead={onMarkRead}
           onPin={(on) => pin(menu.repo!.id, on)}
           onHide={() => onHide(menu.repo!, true)}
+          onChanges={(() => {
+            const main = menu.repo!.worktrees.find((w) => w.main && !w.prunable);
+            return main ? () => onChanges(menu.repo!, main) : null;
+          })()}
           onMove={(to) => onProjects(moveRepo(menu.repo!.id, to))}
           onNewProject={() => setDraft(draftFrom(menu.repo!, shown ?? [], projects))}
           onClose={() => setMenu(null)}
         />
+      )}
+      {menu?.worktree && (
+        <div className="context-menu" style={{ left: menu.x, top: menu.y }} onMouseDown={(e) => e.stopPropagation()}>
+          <button
+            className="menu-item"
+            title={CHANGES_TITLE}
+            disabled={menu.worktree.wt.prunable}
+            onClick={() => {
+              onChanges(menu.worktree!.repo, menu.worktree!.wt);
+              setMenu(null);
+            }}
+          >
+            Changes
+          </button>
+        </div>
       )}
       {menu?.project && (
         <div className="context-menu" style={{ left: menu.x, top: menu.y }} onMouseDown={(e) => e.stopPropagation()}>
@@ -519,6 +556,7 @@ function RepoMenu({
   onHide,
   onMove,
   onNewProject,
+  onChanges,
   onClose,
 }: {
   x: number;
@@ -534,6 +572,8 @@ function RepoMenu({
   onMarkRead: (repo: Repo) => void;
   onPin: (on: boolean) => void;
   onHide: () => void;
+  /** The main checkout's Changes; null for a bare repo. */
+  onChanges: (() => void) | null;
   /** Into another project, or out of its own with null. */
   onMove: (to: Project | null) => void;
   onNewProject: () => void;
@@ -562,6 +602,7 @@ function RepoMenu({
         () => onFetch([repo.id]),
         { title: `Runs ${FETCH_COMMAND} in ${repo.path}`, disabled: status?.fetch.running || status?.fetch.noOrigin },
       )}
+      {onChanges && item("Changes", onChanges, { title: CHANGES_TITLE })}
       {item("Mark as read", () => onMarkRead(repo), {
         title: "Take a new snapshot of the origin branches without opening the repo",
         disabled: !unread || (unread.commits === 0 && branchChanges(unread) === 0),

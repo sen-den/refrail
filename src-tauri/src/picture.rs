@@ -59,6 +59,15 @@ pub fn at_side(
     if path.is_empty() || path.contains(['\0', '\n']) {
         return Err(refused(format!("not a path: {path:?}")));
     }
+    // A worktree's right side is the file on disk.
+    if let (DiffSpec::Worktree { path: worktree }, false) = (spec, left) {
+        return Ok(
+            match crate::worktree::read_on_disk(repo, worktree, path, MAX_BYTES)? {
+                Ok(bytes) => Picture::Bytes(bytes),
+                Err(size) => Picture::TooBig(size),
+            },
+        );
+    }
     let sides = blame::diff_sides(repo, spec, sections)?;
     let Some((l, r)) = sides.get(section) else {
         return Err(refused(format!("no section {section}")));

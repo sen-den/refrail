@@ -32,6 +32,9 @@ pub enum DiffSpec {
     Compare { base: String, head: String },
     /// `from to`: every difference between the two trees, whatever their history.
     Between { from: String, to: String },
+    /// A worktree's uncommitted changes against its HEAD, untracked files included. `path`
+    /// must be one of the repo's worktrees (see `worktree.rs`).
+    Worktree { path: String },
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -163,6 +166,16 @@ pub(crate) fn check_spec(spec: &DiffSpec) -> Result<(), GitError> {
             check_ref(from)?;
             check_ref(to)
         }
+        // Checked against the repo's worktrees where it is read.
+        DiffSpec::Worktree { path } => {
+            if path.is_empty() || path.contains(['\0', '\n']) {
+                return Err(GitError::Output {
+                    command: "refrail".into(),
+                    message: format!("not a worktree: {path:?}"),
+                });
+            }
+            Ok(())
+        }
     }
 }
 
@@ -173,6 +186,7 @@ pub fn files(repo: &Path, spec: &DiffSpec) -> Result<Vec<FileChange>, GitError> 
         DiffSpec::Commits { oids } => commit::changed_files(repo, oids),
         DiffSpec::Compare { base, head } => tree_files(repo, &[&format!("{base}...{head}")]),
         DiffSpec::Between { from, to } => tree_files(repo, &[from, to]),
+        DiffSpec::Worktree { path } => crate::worktree::files(repo, path),
     }
 }
 
@@ -208,6 +222,9 @@ pub fn file_diff(
     let mut paths = vec![path.to_string()];
     paths.extend(old_path.filter(|p| *p != path).map(String::from));
     match spec {
+        DiffSpec::Worktree { path: worktree } => {
+            crate::worktree::file_diff(repo, worktree, path, old_path, options)
+        }
         DiffSpec::Compare { base, head } => {
             let range = format!("{base}...{head}");
             let text = diff_text(repo, &["diff"], options, &[range.as_str()], &paths)?;
@@ -272,7 +289,7 @@ pub fn file_diff(
     }
 }
 
-fn whole((patches, truncated): (Vec<Patch>, bool)) -> FileDiff {
+pub(crate) fn whole((patches, truncated): (Vec<Patch>, bool)) -> FileDiff {
     FileDiff {
         sections: vec![Section {
             oid: None,
@@ -286,7 +303,7 @@ fn whole((patches, truncated): (Vec<Patch>, bool)) -> FileDiff {
 
 /// Runs a diff-printing command with the shared options and the viewer's, revisions after
 /// `--end-of-options`, and paths after `--`.
-fn diff_text(
+pub(crate) fn diff_text(
     repo: &Path,
     command: &[&str],
     options: Options,
@@ -305,7 +322,7 @@ fn diff_text(
 }
 
 /// The empty tree's id in this repo's hash (SHA-1 or SHA-256), to diff a root commit against.
-fn empty_tree(repo: &Path) -> Result<String, GitError> {
+pub(crate) fn empty_tree(repo: &Path) -> Result<String, GitError> {
     // Without -w nothing is written; stdin is closed, so git hashes an empty input.
     Ok(git(["hash-object", "-t", "tree", "--stdin"])
         .cwd(repo)

@@ -20,6 +20,7 @@ pub mod store;
 pub mod tray;
 pub mod unread;
 pub mod watch;
+pub mod worktree;
 
 #[cfg(test)]
 mod testutil;
@@ -681,6 +682,16 @@ async fn commit_on_origin(path: String, oid: String) -> Result<bool, String> {
     blocking(move || blame::on_origin(Path::new(&path), &oid).map_err(|e| e.to_string())).await
 }
 
+/// How a worktree stands, for its Changes tab: a fingerprint that changes with anything the
+/// tab shows, the number of files, the branch and its distance from origin's trunk.
+#[tauri::command]
+async fn worktree_status(
+    path: String,
+    worktree: String,
+) -> Result<worktree::WorktreeStatus, String> {
+    blocking(move || worktree::status(Path::new(&path), &worktree).map_err(|e| e.to_string())).await
+}
+
 /// Who wrote each line of both sides of each section of a file's diff, for the viewers'
 /// blame column, blamed with `-w` when the viewer ignores whitespace.
 #[tauri::command]
@@ -1243,6 +1254,7 @@ pub fn run() {
             refresh_repo,
             graph_load,
             graph_cancel,
+            worktree_status,
             graph_rows,
             graph_find,
             graph_gap,

@@ -2,7 +2,8 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject
 import { invoke } from "@tauri-apps/api/core";
 import FileTree, { STATUS_TEXT, treeOrder } from "../FileTree";
 import { detailDate, displayPath } from "../format";
-import type { BlameCommit, DiffLine, DiffOptions, DiffSpec, FileChange, FileDiff, GithubRepo, Hunk, Repo, SideBlame, Whitespace } from "../types";
+import type { BlameCommit, DiffLine, DiffOptions, DiffSpec, FileChange, FileDiff, GithubRepo, Hunk, Repo, SideBlame, Whitespace, WorktreeStatus } from "../types";
+import { ago } from "../RepoRail";
 import { MAX_SECTIONS, blameLabel, blameModel, blameShade, sectionFiles, type BlameHover, type BlameModel } from "./blame";
 import { changeCount, changeRuns, hunkWords } from "./blocks";
 import SideBySide, { Marked, type NumberHandler, type SplitHandle } from "./SideBySide";
@@ -50,10 +51,33 @@ type Props = {
   onLineHistory?: ((path: string, rev: string, from: number, to: number) => void) | null;
 };
 
-/** The revision a file's history is read up to from a diff: its newest commit, or the right side. */
-function newestRev(spec: DiffSpec): string {
+/** The revision a file's history is read up to from a diff: its newest commit, the right side, or a worktree's HEAD. */
+function newestRev(spec: DiffSpec, status: WorktreeStatus | null): string | null {
   if (spec.kind === "commits") return spec.oids[0];
+  if (spec.kind === "worktree") return status?.head ?? null;
   return spec.kind === "compare" ? spec.head : spec.to;
+}
+
+/** How often a worktree's Changes ask git how it stands, while they show. */
+const POLL_MS = 2000;
+
+/** Where a worktree stands: its branch, its distance from origin's trunk, its files and newest change. */
+function LiveLabel({ status, error }: { status: WorktreeStatus | null; error: string | null }) {
+  if (!status) return <div className="diff-label live-label">{error ?? "Reading the worktree…"}</div>;
+  const where = status.branch ?? (status.head ? `detached at ${status.head.slice(0, 8)}` : "no commits yet");
+  const distance =
+    status.trunk && status.ahead !== null && status.behind !== null
+      ? `${status.ahead} ahead, ${status.behind} behind origin/${status.trunk}`
+      : null;
+  const parts = [distance, status.newest ? `newest change ${ago(status.newest)}` : null].filter(Boolean);
+  const said = [where, ...parts].join(" · ");
+  return (
+    <div className="diff-label live-label" title={error ?? `${said}\nKept up to date: git is asked every 2 seconds while this tab shows`}>
+      <span className={error ? "live-dot stale" : "live-dot"} />
+      <span className="live-branch">{where}</span>
+      <span className="live-rest">{parts.join(" · ")}</span>
+    </div>
+  );
 }
 
 /** The card a blamed line shows on hover. */
@@ -260,12 +284,17 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
   const [whitespace, setWhitespaceState] = useState<Whitespace>(readWhitespace);
   const [blameOn, setBlameOnState] = useState(() => localStorage.getItem(BLAME_KEY) === "1");
   /** The blame read for a file, under the key of what was asked. */
-  const [blame, setBlame] = useState<{ key: string; sides: SideBlame[] } | null>(null);
+  const [blame, setBlame] = useState<{ key: string; base: string; sides: SideBlame[] } | null>(null);
   const [blameError, setBlameError] = useState<string | null>(null);
   const body = useRef<HTMLDivElement>(null);
   const split = useRef<SplitHandle>(null);
   const tip = useRef<((h: BlameHover | null) => void) | null>(null);
   const specJson = JSON.stringify(tab.spec);
+  const live = tab.spec.kind === "worktree";
+  /** A worktree's status, and how many times what it shows has changed since the tab opened. */
+  const [status, setStatus] = useState<WorktreeStatus | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const [rev, setRev] = useState(0);
   /** Lines picked on their numbers, and the menu of a right-click on one. */
   const [pick, setPick] = useState<LinePick | null>(null);
   const [lineMenu, setLineMenu] = useState<{ x: number; y: number; pick: LinePick } | null>(null);
@@ -309,14 +338,16 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
   /** A diff of pictures only: both viewers draw the pictures, and there is nothing to blame. */
   const pictures = !!diff && diff.sections.some((s) => s.patches.length > 0) && diff.sections.every((s) => s.patches.every(isPicturePatch));
   const textual = !!diff && diff.sections.some((s) => s.patches.some((p) => !p.binary));
-  const blameKey =
+  const blameBase =
     sections && textual && sections.some((s) => s.oldPath || s.newPath) && !tooMany ? JSON.stringify([specJson, sections, whitespace]) : null;
+  // A worktree's file is blamed again when it changes; the last blame shows meanwhile.
+  const blameKey = blameBase && live ? `${blameBase}#${rev}` : blameBase;
   useEffect(() => {
     if (!blameOn || !blameKey || !sections || blame?.key === blameKey) return;
     let cancelled = false;
     setBlameError(null);
     invoke<SideBlame[]>("diff_blame", { path: repo.path, spec: tab.spec, sections, whitespace })
-      .then((sides) => !cancelled && setBlame({ key: blameKey, sides }))
+      .then((sides) => !cancelled && setBlame({ key: blameKey, base: blameBase!, sides }))
       .catch((e) => !cancelled && setBlameError(String(e)));
     return () => {
       cancelled = true;
@@ -327,8 +358,8 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
   const own = useMemo(() => new Set(tab.spec.kind === "commits" ? tab.spec.oids : []), [specJson]); // eslint-disable-line react-hooks/exhaustive-deps
   // Only the blame of the file shown, never the last file's while the next one is read.
   const model = useMemo(
-    () => (blameOn && blame && blame.key === blameKey ? blameModel(blame.sides, own) : null),
-    [blameOn, blame, blameKey, own],
+    () => (blameOn && blame && blame.base === blameBase ? blameModel(blame.sides, own) : null),
+    [blameOn, blame, blameBase, own],
   );
   const onHover = useCallback((h: BlameHover | null) => tip.current?.(h), []);
   const onPick = useCallback(
@@ -368,7 +399,42 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
     return () => {
       cancelled = true;
     };
-    // The spec is compared by value.
+    // The spec is compared by value; a worktree's list is read again when it changes.
+  }, [repo.path, specJson, rev]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A worktree's Changes ask git how it stands every 2 s while they show (this tab is mounted
+  // only while it is the open one, and a minimized window is not visible), and read the list and
+  // the file again only when something changed.
+  useEffect(() => {
+    if (tab.spec.kind !== "worktree") return;
+    const worktree = tab.spec.path;
+    let stopped = false;
+    let timer = 0;
+    let last: string | null = null;
+    const poll = () => {
+      if (stopped) return;
+      if (document.visibilityState !== "visible") {
+        timer = window.setTimeout(poll, POLL_MS);
+        return;
+      }
+      invoke<WorktreeStatus>("worktree_status", { path: repo.path, worktree })
+        .then((s) => {
+          if (stopped) return;
+          setStatus(s);
+          setStatusError(null);
+          if (last !== null && last !== s.fingerprint) setRev((r) => r + 1);
+          last = s.fingerprint;
+        })
+        .catch((e) => !stopped && setStatusError(String(e)))
+        .finally(() => {
+          if (!stopped) timer = window.setTimeout(poll, POLL_MS);
+        });
+    };
+    poll();
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
   }, [repo.path, specJson]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const ordered = useMemo(() => (files ? treeOrder(files) : []), [files]);
@@ -379,7 +445,27 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
   }, [tab.file, tab.want, ordered, onFile]);
 
   const file = tab.file;
+  // A worktree file whose status changed (an untracked file added, say) is shown as listed now.
   useEffect(() => {
+    if (!live || !file || !files) return;
+    const now = files.find((f) => f.path === file.path);
+    if (now && (now.status !== file.status || now.oldPath !== file.oldPath)) onFile(now);
+  }, [files]); // eslint-disable-line react-hooks/exhaustive-deps
+  /** What the shown diff was read for; the same again (a worktree that changed) reads it quietly. */
+  const shownFor = useRef<string | null>(null);
+  useEffect(() => {
+    const what = JSON.stringify([repo.path, specJson, file?.path, file?.oldPath, options.whole, options.whitespace]);
+    const again = shownFor.current === what && !!diff;
+    shownFor.current = what;
+    if (again && file && !given) {
+      let cancelled = false;
+      invoke<FileDiff>("diff_file", { path: repo.path, spec: tab.spec, file: file.path, oldPath: file.oldPath, options })
+        .then((d) => !cancelled && setDiff(d))
+        .catch((e) => !cancelled && setError(String(e)));
+      return () => {
+        cancelled = true;
+      };
+    }
     setPick(null);
     setLineMenu(null);
     if (!file) {
@@ -407,7 +493,7 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
     return () => {
       cancelled = true;
     };
-  }, [repo.path, specJson, file?.path, file?.oldPath, options.whole, options.whitespace, given]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [repo.path, specJson, file?.path, file?.oldPath, options.whole, options.whitespace, given, rev]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const index = file ? ordered.findIndex((f) => f.path === file.path) : -1;
   const step = (by: number) => {
@@ -433,6 +519,9 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
   // Kept between renders, so the hunks drawn are not drawn again when nothing changed.
   const shown = useMemo(() => (diff && !showAll && total > FIRST_LINES ? limitHunks(diff, FIRST_LINES) : diff), [diff, showAll, total]);
   const titles = sideTitles(tab, file, diff);
+  // A worktree file that HEAD does not have yet has no history; a staged rename has it under its old path.
+  const historyRev = file && live && (file.status === "?" || file.status === "A") ? null : newestRev(tab.spec, status);
+  const historyPath = file ? (live ? (file.oldPath ?? file.path) : file.path) : null;
   const sides = compareSides(tab.spec);
   const moves = useMemo(() => (diff ? movedLines(diff, whitespace !== "keep") : []), [diff, whitespace]);
   const blamePending = blameOn && blameKey !== null && model === null && blameError === null;
@@ -455,7 +544,11 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
       {!hideFiles && (
         <div className="diff-files">
           <div className="diff-files-head">{files ? `${files.length} ${files.length === 1 ? "file" : "files"}` : "Reading…"}</div>
-          {files && <FileTree files={files} selected={file?.path} onSelect={onFile} />}
+          {files && live && files.length === 0 ? (
+            <p className="placeholder">No uncommitted changes: the worktree matches HEAD.</p>
+          ) : (
+            files && <FileTree files={files} selected={file?.path} onSelect={onFile} />
+          )}
         </div>
       )}
       <div className="diff-main">
@@ -468,11 +561,11 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
                   {STATUS_TEXT[file.status]}
                   {file.oldPath && ` from ${displayPath(file.oldPath)}`}
                 </span>
-                {onHistory && (
+                {onHistory && historyRev && (
                   <button
                     className="link diff-history"
-                    title={`The commits that changed this file up to ${shortRev(newestRev(tab.spec))}, following renames`}
-                    onClick={() => onHistory(file.path, newestRev(tab.spec))}
+                    title={`The commits that changed this file up to ${shortRev(historyRev)}, following renames`}
+                    onClick={() => onHistory(historyPath!, historyRev)}
                   >
                     History
                   </button>
@@ -544,6 +637,8 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
                 </button>
                 <span title={sides[1]}>{shortRev(sides[1])}</span>
               </div>
+            ) : live ? (
+              <LiveLabel status={status} error={statusError} />
             ) : (
               <div className="diff-label">
                 {tab.label}
@@ -713,6 +808,7 @@ function shortRev(name: string): string {
 export function specLabel(spec: DiffSpec): string {
   if (spec.kind === "compare") return `${shortRev(spec.base)}...${shortRev(spec.head)}`;
   if (spec.kind === "between") return `${shortRev(spec.from)}..${shortRev(spec.to)}`;
+  if (spec.kind === "worktree") return "Changes";
   return spec.oids.length === 1 ? spec.oids[0].slice(0, 8) : `${spec.oids.length} commits`;
 }
 
@@ -736,6 +832,9 @@ function sideTitles(tab: DiffTab, file: FileChange | null, diff: FileDiff | null
   } else if (spec.kind === "between") {
     before = shortRev(spec.from);
     after = shortRev(spec.to);
+  } else if (spec.kind === "worktree") {
+    before = "HEAD";
+    after = "On disk";
   } else if (!diff || diff.combined) {
     // Commits are newest first; a chain is diffed from the oldest one's parent.
     before = `${spec.oids[spec.oids.length - 1].slice(0, 8)}^`;

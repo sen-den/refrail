@@ -63,6 +63,9 @@ pub struct Worktree {
     pub head: Option<String>,
     /// Uncommitted changes, untracked files included. None when status could not run.
     pub dirty: Option<bool>,
+    /// How many entries `git status` lists (an untracked folder counts once). None with
+    /// `dirty`.
+    pub changes: Option<u32>,
     pub locked: bool,
     /// git would prune it: its folder is gone.
     pub prunable: bool,
@@ -267,6 +270,7 @@ fn load(seed: &Seed, roots: &[PathBuf]) -> Repo {
                     .map(|b| b.strip_prefix("refs/heads/").unwrap_or(b).to_string()),
                 head: e.head.clone(),
                 dirty: None,
+                changes: None,
                 locked: e.locked,
                 prunable: e.prunable,
                 external: !roots.iter().any(|r| path.starts_with(r)),
@@ -322,14 +326,20 @@ fn fill_dirty(repos: &mut [Repo]) {
                 .map(move |(w, wt)| (r, w, wt.path.clone()))
         })
         .collect();
-    for (r, w, dirty) in git::parallel_map(jobs, |(r, w, path)| (r, w, is_dirty(Path::new(&path))))
-    {
-        repos[r].worktrees[w].dirty = dirty;
+    for (r, w, count) in git::parallel_map(jobs, |(r, w, path)| (r, w, changes(Path::new(&path)))) {
+        repos[r].worktrees[w].dirty = count.map(|n| n > 0);
+        repos[r].worktrees[w].changes = count;
     }
 }
 
 /// Whether a worktree has uncommitted changes, untracked files included.
 pub fn is_dirty(work_tree: &Path) -> Option<bool> {
+    changes(work_tree).map(|n| n > 0)
+}
+
+/// How many entries `git status` lists for a worktree: changed files, and untracked files
+/// or folders.
+pub fn changes(work_tree: &Path) -> Option<u32> {
     git([
         "status",
         "--porcelain=v1",
@@ -340,7 +350,7 @@ pub fn is_dirty(work_tree: &Path) -> Option<bool> {
     .cwd(work_tree)
     .run()
     .ok()
-    .map(|out| !out.is_empty())
+    .map(|out| out.split(|b| *b == 0).filter(|e| !e.is_empty()).count() as u32)
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
