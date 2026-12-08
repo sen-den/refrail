@@ -4676,6 +4676,29 @@ textarea {
   color: var(--muted);
 }
 
+.fv-facts .fv-ignored {
+  color: var(--ignored);
+}
+
+/* Files git ignores, beside the checked-out revision (phase 45). */
+.ft-row.ignored:not(.selected) .ft-dir {
+  color: var(--ignored);
+}
+
+.files-ignored {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  cursor: pointer;
+  flex: none;
+}
+
+.files-ignored input {
+  margin: 0;
+}
+
 .fv-copied {
   color: var(--ok);
   font-size: 12px;

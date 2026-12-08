@@ -18,7 +18,9 @@ import { FilePicture, isPicture } from "../diff/PictureDiff";
 
 // A file of the Files tab, read only: its lines as the revision has them, the rows in view
 // drawn, with line numbers, blame behind a toggle, its own find (Ctrl+F), go to line (Ctrl+G),
-// and lines picked on their numbers to copy, link to or follow back.
+// and lines picked on their numbers to copy, link to or follow back. A file git ignores is read
+// from the checkout's disk instead, and what needs history (blame, History, the revisions,
+// Compare with, a GitHub link) is left out.
 
 const LINE = 19;
 const OVERSCAN = 20;
@@ -37,6 +39,8 @@ type Props = {
   onTargetDone: (seq: number) => void;
   /** The first line in view when the file was last left, to come back to. */
   topLine: number;
+  /** For a file git ignores: bumped when it is to be read from disk again. */
+  stamp?: number;
   onTopLine: (line: number) => void;
   /** The Files tab shows: its keys are on. */
   active: boolean;
@@ -94,13 +98,20 @@ export default function FileViewer(props: Props) {
   /** The first line to show once the text comes: a request's, else where the reader left it. */
   const pending = useRef<{ line: number; pick: boolean } | null>(target ? { line: target.line, pick: true } : { line: topLine, pick: false });
   const reading = entry.kind !== "module";
+  /** Git ignores it: read from disk, with no history. */
+  const ignored = !!entry.ignored;
+  const stamp = props.stamp ?? 0;
 
-  // The text: read again when the revision's commit moves, kept where it was scrolled.
+  // The text: read again when the revision's commit moves (an ignored file, when the tab reads
+  // the checkout again), kept where it was scrolled.
   useEffect(() => {
     if (!reading) return;
     let cancelled = false;
     setError(null);
-    invoke<FileText>("file_text", { path: repo.path, commit, file: entry.path, whole })
+    const read = ignored
+      ? invoke<FileText>("ignored_text", { path: repo.path, file: entry.path, whole })
+      : invoke<FileText>("file_text", { path: repo.path, commit, file: entry.path, whole });
+    read
       .then((t) => !cancelled && setText(t))
       .catch((e) => {
         if (cancelled) return;
@@ -110,10 +121,10 @@ export default function FileViewer(props: Props) {
     return () => {
       cancelled = true;
     };
-  }, [repo.path, commit, entry.path, whole, reading]);
+  }, [repo.path, commit, entry.path, whole, reading, ignored, stamp]);
 
   // Blame waits for the text, so a binary file is never blamed.
-  const blamable = text !== null && !text.binary;
+  const blamable = text !== null && !text.binary && !ignored;
   useEffect(() => {
     if (!blameOn || !blamable) {
       setBlame(null);
@@ -424,7 +435,8 @@ export default function FileViewer(props: Props) {
   if (entry.kind === "module") body = <p className="placeholder">A submodule: another repository's history, with nothing to read here.</p>;
   else if (error) body = <p className="placeholder">{error}</p>;
   else if (!text) body = <p className="placeholder">Reading {baseName(entry.path)}…</p>;
-  else if (isPicture(entry.path) && (text.binary || !svgText)) body = <FilePicture repoPath={repo.path} commit={commit} path={entry.path} />;
+  else if (isPicture(entry.path) && (text.binary || !svgText))
+    body = <FilePicture key={stamp} repoPath={repo.path} commit={ignored ? null : commit} path={entry.path} />;
   else if (text.binary) body = <p className="placeholder">Binary file, {size(text.size)}.</p>;
   else if (lines.length === 0) body = <p className="placeholder">Empty file.</p>;
   else
@@ -454,13 +466,16 @@ export default function FileViewer(props: Props) {
       <div className="fv-head">
         <div className="fv-title">
           {crumbs}
-          <span className="fv-facts" title={`At ${revLabel} (${commit.slice(0, 8)})`}>
-            <span className="hash">{revLabel}</span>
+          <span
+            className="fv-facts"
+            title={ignored ? "Git ignores this file: it is read from this checkout's disk, and has no history" : `At ${revLabel} (${commit.slice(0, 8)})`}
+          >
+            <span className={ignored ? "fv-ignored" : "hash"}>{ignored ? "ignored" : revLabel}</span>
             {facts.length > 0 && ` · ${facts.join(" · ")}`}
           </span>
           <span className="toolbar-gap" />
           {copied && <span className="fv-copied">{copied}</span>}
-          {reading && !text?.binary && (
+          {reading && !ignored && !text?.binary && (
             <button
               className={blameOn ? "diff-toggle on" : "diff-toggle"}
               aria-pressed={blameOn}
@@ -475,7 +490,7 @@ export default function FileViewer(props: Props) {
               {svgText ? "Picture" : "Text"}
             </button>
           )}
-          {props.onStep && (
+          {props.onStep && !ignored && (
             <span className="fv-steps">
               <button className="tool-icon" title="The previous revision: the commit before that changed this file (Alt+,)" onClick={() => props.onStep?.(1)}>
                 ‹
@@ -485,7 +500,7 @@ export default function FileViewer(props: Props) {
               </button>
             </span>
           )}
-          {props.compareChoices && (
+          {props.compareChoices && !ignored && (
             <select
               className="fv-compare"
               value=""
@@ -506,12 +521,16 @@ export default function FileViewer(props: Props) {
                 ))}
             </select>
           )}
-          <button className="diff-toggle" title={`The commits that changed ${displayPath(entry.path)} up to ${revLabel}, following renames`} onClick={() => props.onHistory(entry.path, commit)}>
-            History
-          </button>
-          <button className="diff-toggle" title="The Log filtered to this file" onClick={() => props.onShowPath(entry.path)}>
-            Show in Log
-          </button>
+          {!ignored && (
+            <>
+              <button className="diff-toggle" title={`The commits that changed ${displayPath(entry.path)} up to ${revLabel}, following renames`} onClick={() => props.onHistory(entry.path, commit)}>
+                History
+              </button>
+              <button className="diff-toggle" title="The Log filtered to this file" onClick={() => props.onShowPath(entry.path)}>
+                Show in Log
+              </button>
+            </>
+          )}
           <button className="diff-toggle" title={displayPath(entry.path)} onClick={() => copy(displayPath(entry.path), "Copied the path")}>
             Copy path
           </button>
@@ -579,21 +598,23 @@ export default function FileViewer(props: Props) {
       {model && <BlameTipHost model={model} bind={hover} />}
       {menu?.kind === "lines" && pick && (
         <div className="context-menu line-menu" style={{ left: menuLeft(menu.x), top: menu.y }} onMouseDown={(e) => e.stopPropagation()}>
-          {github && (
+          {github && !ignored && (
             <button className="menu-item" title="A link to these lines of this commit on GitHub (it opens once the commit is pushed)" onClick={() => copy(githubLineLink(github, commit, entry.path, pick.from, pick.to), "Copied the link")}>
               Copy GitHub link to {range}
             </button>
           )}
-          <button
-            className="menu-item"
-            title={`The commits that changed ${range} of ${displayPath(entry.path)} as they are at ${commit.slice(0, 8)} (git log -L)`}
-            onClick={() => {
-              setMenu(null);
-              props.onLineHistory(entry.path, commit, pick.from, pick.to);
-            }}
-          >
-            History of {pick.from === pick.to ? "this line" : "these lines"}
-          </button>
+          {!ignored && (
+            <button
+              className="menu-item"
+              title={`The commits that changed ${range} of ${displayPath(entry.path)} as they are at ${commit.slice(0, 8)} (git log -L)`}
+              onClick={() => {
+                setMenu(null);
+                props.onLineHistory(entry.path, commit, pick.from, pick.to);
+              }}
+            >
+              History of {pick.from === pick.to ? "this line" : "these lines"}
+            </button>
+          )}
           <button className="menu-item" title={pathLine(entry.path, pick.from, pick.to)} onClick={() => copy(pathLine(entry.path, pick.from, pick.to), "Copied path:line")}>
             Copy path:line
           </button>

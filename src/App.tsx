@@ -29,7 +29,7 @@ import { byMark, setMark, setSubject, sorted, toggleBookmark, useBookmarks } fro
 import { BookmarkList, MarkPrompt } from "./log/Bookmarks";
 import { presetById } from "./theme/presets";
 import GoTo from "./goto/GoTo";
-import FilesView, { type FilesRequest } from "./files/FilesView";
+import FilesView, { IGNORED_KEY, type FilesRequest } from "./files/FilesView";
 import type { GoItem } from "./goto/match";
 import { colorId, type BranchActions } from "./branches";
 import { fileName } from "./FileTree";
@@ -1129,6 +1129,8 @@ export default function App() {
     if (repoOpen) {
       add("files.grep", "Find in files", "Ctrl+Shift+F", later("Files", "files.grep"));
       add("files.filter", "Go to a file at the revision (filter the paths)", "Ctrl+P", later("Files", "files.filter"));
+      const ignoredShown = localStorage.getItem(IGNORED_KEY) !== "0";
+      add("files.ignored", ignoredShown ? "Files: hide the files git ignores" : "Files: show the files git ignores", undefined, later("Files", "files.ignored"));
       if (a.tab === "Files") {
         add("files.previous", "The file's previous revision", "Alt+,", () => sendCommand("files.previous"));
         add("files.next", "The file's next revision", "Alt+.", () => sendCommand("files.next"));

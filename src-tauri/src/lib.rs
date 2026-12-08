@@ -12,6 +12,7 @@ pub mod github;
 pub mod graph;
 pub mod grep;
 pub mod history;
+pub mod ignored;
 pub mod merge;
 pub mod ops;
 pub mod picture;
@@ -659,6 +660,37 @@ async fn file_picture(
 ) -> Result<tauri::ipc::Response, String> {
     blocking(move || {
         match picture::at_commit(Path::new(&path), &commit, &file).map_err(|e| e.to_string())? {
+            picture::Picture::Bytes(bytes) => Ok(tauri::ipc::Response::new(bytes)),
+            picture::Picture::Absent => Ok(tauri::ipc::Response::new(Vec::new())),
+            picture::Picture::TooBig(size) => Err(picture::too_big(size)),
+        }
+    })
+    .await
+}
+
+/// What git ignores in a checkout, shown in the Files tab beside the checked-out revision.
+#[tauri::command]
+async fn ignored_files(path: String) -> Result<ignored::Ignored, String> {
+    blocking(move || ignored::listing(Path::new(&path)).map_err(|e| e.to_string())).await
+}
+
+/// An ignored folder's entries, read from disk when the Files tab opens it.
+#[tauri::command]
+async fn ignored_folder(path: String, folder: String) -> Result<ignored::Ignored, String> {
+    blocking(move || ignored::folder(Path::new(&path), &folder).map_err(|e| e.to_string())).await
+}
+
+/// An ignored file's text as it is on disk.
+#[tauri::command]
+async fn ignored_text(path: String, file: String, whole: bool) -> Result<files::FileText, String> {
+    blocking(move || ignored::text(Path::new(&path), &file, whole).map_err(|e| e.to_string())).await
+}
+
+/// An ignored picture's bytes as they are on disk.
+#[tauri::command]
+async fn ignored_picture(path: String, file: String) -> Result<tauri::ipc::Response, String> {
+    blocking(move || {
+        match ignored::picture(Path::new(&path), &file).map_err(|e| e.to_string())? {
             picture::Picture::Bytes(bytes) => Ok(tauri::ipc::Response::new(bytes)),
             picture::Picture::Absent => Ok(tauri::ipc::Response::new(Vec::new())),
             picture::Picture::TooBig(size) => Err(picture::too_big(size)),
@@ -1519,6 +1551,10 @@ pub fn run() {
             repo_tree,
             file_text,
             file_picture,
+            ignored_files,
+            ignored_folder,
+            ignored_text,
+            ignored_picture,
             files_grep,
             file_blame,
             blame_previous,

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent a
 import { invoke } from "@tauri-apps/api/core";
 import FileIcon from "../FileIcon";
 import { displayPath } from "../format";
-import type { BlameCommit, BlamePrevious, FileHistory, GithubRepo, Refs, Repo, RepoTree, TreeEntry } from "../types";
+import type { BlameCommit, BlamePrevious, FileHistory, GithubRepo, IgnoredFiles, Refs, Repo, RepoTree, TreeEntry } from "../types";
 import FileViewer from "./FileViewer";
 import FindInFiles, { type GrepOpen } from "./FindInFiles";
 import { useCommands } from "../commands";
@@ -11,13 +11,21 @@ import { ancestors, baseName, buildTree, matching, rowsOf, size, type Row } from
 
 // The Files tab: a revision's folders and files, apart from any selection in the Log, and each
 // file read only, with its blame. The revision, the open folders, the file and where it was
-// scrolled are remembered per repo.
+// scrolled are remembered per repo. Beside the checked-out revision, the files git ignores in
+// the checkout show too, in their own color, read from disk: a folder ignored whole is read when
+// it is opened, and all are read again when the tab shows again or the refs move.
 
 const ROW = 21;
 const OVERSCAN = 10;
 /** Commits opened from elsewhere that the picker keeps offering. */
 const KEPT_COMMITS = 8;
 const BLAME_KEY = "diff.blame";
+/** "0" hides the files git ignores; shown otherwise. */
+export const IGNORED_KEY = "files.ignored";
+const NO_DIRS = new Set<string>();
+
+/** An ignored folder read from disk, with the listing it was read for. */
+type DirRead = IgnoredFiles & { stamp: number; error?: string };
 
 /** A file to show, from a way in: at a revision (null: the checked-out branch), at a line. */
 export type FilesRequest = { rev: string | null; path: string; line: number; seq: number };
@@ -85,6 +93,14 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
   const [cursor, setCursor] = useState<string | null>(saved.file);
   const [view, setView] = useState({ top: 0, height: 0 });
   const [blameOn, setBlameOnState] = useState(() => localStorage.getItem(BLAME_KEY) === "1");
+  const [showIgnored, setShowIgnoredState] = useState(() => localStorage.getItem(IGNORED_KEY) !== "0");
+  /** What git ignores in the checkout, and each ignored folder read since. */
+  const [ignored, setIgnored] = useState<IgnoredFiles | null>(null);
+  const [ignoredError, setIgnoredError] = useState<string | null>(null);
+  const [ignoredDirs, setIgnoredDirs] = useState<Map<string, DirRead>>(() => new Map());
+  /** Bumped each time the listing is read: open ignored folders and the open ignored file are read again. */
+  const [ignoredStamp, setIgnoredStamp] = useState(0);
+  const dirsReading = useRef(new Set<string>());
   const filterBox = useRef<HTMLInputElement>(null);
   /** Find in files: open while set, with what it started from; the last search is kept for the next. */
   const [grep, setGrep] = useState<(FindQuery & { paths: string }) | null>(null);
@@ -97,6 +113,10 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
   const setBlameOn = (on: boolean) => {
     localStorage.setItem(BLAME_KEY, on ? "1" : "0");
     setBlameOnState(on);
+  };
+  const setShowIgnored = (on: boolean) => {
+    localStorage.setItem(IGNORED_KEY, on ? "1" : "0");
+    setShowIgnoredState(on);
   };
 
   const head = refs?.refs.find((r) => r.current) ?? null;
@@ -135,9 +155,66 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
     };
   }, [repo.path, shown, version]);
 
-  const root = useMemo(() => (tree ? buildTree(tree.entries) : null), [tree]);
-  const byPath = useMemo(() => new Map((tree?.entries ?? []).map((e) => [e.path, e])), [tree]);
-  const found = useMemo(() => (tree && query.trim() ? matching(tree.entries, query) : null), [tree, query]);
+  // What git ignores lives in the checkout only, so it shows beside the checked-out revision.
+  const withIgnored = rev === null && showIgnored;
+  useEffect(() => {
+    if (!withIgnored || !active) return;
+    let cancelled = false;
+    invoke<IgnoredFiles>("ignored_files", { path: repo.path })
+      .then((l) => {
+        if (cancelled) return;
+        setIgnoredError(null);
+        setIgnored({ ...l, entries: l.entries.map((e) => ({ ...e, ignored: true })) });
+        setIgnoredStamp((s) => s + 1);
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        setIgnored(null);
+        setIgnoredError(String(e));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [repo.path, withIgnored, active, version]);
+
+  // The ignored entries shown: the listing, then each folder read whose own folder is shown (a
+  // folder gone from the listing takes what was read in it along).
+  const shownIgnored = useMemo(() => {
+    if (!withIgnored || !ignored || !tree) return null;
+    const seen = new Set(tree.entries.map((e) => e.path));
+    const entries: TreeEntry[] = [];
+    const dirs = new Set<string>();
+    const add = (list: TreeEntry[]) => {
+      for (const e of list) {
+        if (seen.has(e.path)) continue;
+        seen.add(e.path);
+        entries.push(e);
+        if (e.kind === "dir") dirs.add(e.path);
+      }
+    };
+    add(ignored.entries);
+    for (const [path, read] of [...ignoredDirs].sort((a, b) => a[0].length - b[0].length)) if (dirs.has(path)) add(read.entries);
+    return { entries, dirs };
+  }, [withIgnored, ignored, ignoredDirs, tree]);
+  const lazyDirs = shownIgnored?.dirs ?? NO_DIRS;
+
+  // An ignored folder is read when it is open, again once the listing was read again.
+  useEffect(() => {
+    for (const path of open) {
+      if (!lazyDirs.has(path) || ignoredDirs.get(path)?.stamp === ignoredStamp || dirsReading.current.has(path)) continue;
+      dirsReading.current.add(path);
+      const stamp = ignoredStamp;
+      invoke<IgnoredFiles>("ignored_folder", { path: repo.path, folder: path })
+        .then((l) => setIgnoredDirs((m) => new Map(m).set(path, { cut: l.cut, entries: l.entries.map((e) => ({ ...e, ignored: true })), stamp })))
+        .catch((e) => setIgnoredDirs((m) => new Map(m).set(path, { cut: false, entries: [], stamp, error: String(e) })))
+        .finally(() => dirsReading.current.delete(path));
+    }
+  }, [open, lazyDirs, ignoredDirs, ignoredStamp, repo.path]);
+
+  const entries = useMemo(() => (tree ? (shownIgnored ? [...tree.entries, ...shownIgnored.entries] : tree.entries) : []), [tree, shownIgnored]);
+  const root = useMemo(() => (tree ? buildTree(entries) : null), [tree, entries]);
+  const byPath = useMemo(() => new Map(entries.map((e) => [e.path, e])), [entries]);
+  const found = useMemo(() => (tree && query.trim() ? matching(entries, query) : null), [tree, entries, query]);
   const rows: Row[] = useMemo(() => {
     if (found) return rowsOf(buildTree(found), () => true);
     return root ? rowsOf(root, (p) => open.has(p)) : [];
@@ -195,6 +272,7 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
   // The palette's Files commands, while the tab is shown.
   useCommands((id) => {
     if (id === "files.grep") openGrep();
+    else if (id === "files.ignored") setShowIgnored(!showIgnored);
     else if (id === "files.previous" || id === "files.next") stepRef.current(id === "files.previous" ? 1 : -1);
     else if (id === "files.filter") {
       setGrep(null);
@@ -240,6 +318,10 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
   const [stepNote, setStepNote] = useState<string | null>(null);
   const stepTo = (by: 1 | -1) => {
     if (!tree || !file) return;
+    if (byPath.get(file)?.ignored) {
+      setStepNote("Git ignores this file, so it has no revisions.");
+      return;
+    }
     const now = { oid: tree.commit, path: file };
     const go = (s: { list: { oid: string; path: string }[]; at: number; more: boolean }) => {
       const next = s.at + by;
@@ -364,19 +446,25 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
     const path = rowPath(r);
     const cls = ["ft-row", "fl-row"];
     if (r.kind === "file") cls.push("ft-file");
+    if (r.kind === "file" ? r.entry.ignored : r.folder.ignored) cls.push("ignored");
     if (r.kind === "file" && path === file) cls.push("selected");
     if (path === cursor) cls.push("cursor");
     const style = { top: i * ROW, paddingLeft: 6 + r.depth * 16 + (r.kind === "file" ? 14 : 0) };
-    if (r.kind === "folder")
+    if (r.kind === "folder") {
+      const read = lazyDirs.has(path) ? ignoredDirs.get(path) : undefined;
+      const reading = lazyDirs.has(path) && r.open && read?.stamp !== ignoredStamp;
+      const note = r.folder.ignored
+        ? `\nGit ignores it: in this checkout only, read from disk${read?.error ? `\n${read.error}` : read?.cut ? "\nOnly its first 20,000 entries are listed" : ""}`
+        : "";
       drawn.push(
-        <div key={`d${path}`} className={cls.join(" ")} style={style} title={displayPath(path)} onClick={() => pickRow(r)}>
+        <div key={`d${path}`} className={cls.join(" ")} style={style} title={`${displayPath(path)}${note}`} onClick={() => pickRow(r)}>
           <span className="bt-chevron">{r.open ? "⌄" : "›"}</span>
           <span className="ft-folder-icon" />
           <span className="ft-dir">{r.name}</span>
-          <span className="ft-count">{r.folder.count.toLocaleString("en-US")}</span>
+          <span className="ft-count">{r.folder.ignored ? (reading ? "…" : "") : r.folder.count.toLocaleString("en-US")}</span>
         </div>,
       );
-    else {
+    } else {
       const e: TreeEntry = r.entry;
       const kind = e.kind === "link" ? "A symbolic link" : e.kind === "module" ? "A submodule" : e.kind === "exec" ? "An executable" : null;
       drawn.push(
@@ -384,7 +472,7 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
           key={`f${path}`}
           className={cls.join(" ")}
           style={style}
-          title={`${displayPath(path)}${e.size !== null ? `\n${size(e.size)}` : ""}${kind ? `\n${kind}` : ""}`}
+          title={`${displayPath(path)}${e.size !== null ? `\n${size(e.size)}` : ""}${kind ? `\n${kind}` : ""}${e.ignored ? "\nGit ignores it: in this checkout only, read from disk" : ""}`}
           onClick={() => pickRow(r)}
         >
           <FileIcon name={r.name} />
@@ -401,12 +489,22 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
   const tags = refs?.refs.filter((r) => r.kind === "tag") ?? [];
   const entry = file ? (byPath.get(file) ?? null) : null;
   const total = tree?.entries.length ?? 0;
+  // An ignored file opened before its listing or its folders were read waits for them.
+  const waiting =
+    withIgnored && file !== null && !ignoredError && (!ignored || ancestors(file).some((p) => lazyDirs.has(p) && ignoredDirs.get(p)?.stamp !== ignoredStamp));
 
   let viewer: ReactNode;
   if (treeError) viewer = <p className="placeholder">{treeError}</p>;
   else if (!tree) viewer = <p className="placeholder">Reading {revLabel}…</p>;
   else if (!file) viewer = <p className="placeholder">Pick a file on the left, or press Ctrl+P and type part of its path.</p>;
-  else if (!entry) viewer = <p className="placeholder">{displayPath(file)} is not in {revLabel}.</p>;
+  else if (!entry && waiting) viewer = <p className="placeholder">Reading {baseName(file)}…</p>;
+  else if (!entry)
+    viewer = (
+      <p className="placeholder">
+        {displayPath(file)} is not in {revLabel}
+        {rev === null && !showIgnored ? ", or it is one of the files git ignores, which are hidden" : ""}.
+      </p>
+    );
   else
     viewer = (
       <FileViewer
@@ -418,6 +516,7 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
         target={target}
         onTargetDone={(seq) => setTarget((t) => (t?.seq === seq ? null : t))}
         topLine={topLine.current}
+        stamp={entry.ignored ? ignoredStamp : 0}
         onTopLine={(line) => {
           topLine.current = line;
           saveSoon();
@@ -545,6 +644,18 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
               : found
                 ? `${found.length.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} match`
                 : `${total.toLocaleString("en-US")} ${total === 1 ? "file" : "files"} at ${revLabel}${tree.cut ? " (the first 200,000)" : ""}`}
+          {rev === null && tree && !found && (
+            <label
+              className="files-ignored"
+              title={
+                ignoredError ??
+                "The files and folders git ignores in this checkout, in their own color, read from disk (git ls-files --others --ignored --exclude-standard)"
+              }
+            >
+              <input type="checkbox" checked={showIgnored} onChange={(e) => setShowIgnored(e.target.checked)} />
+              ignored{withIgnored && ignored ? ` ${ignored.entries.length.toLocaleString("en-US")}${ignored.cut ? "+" : ""}` : ""}
+            </label>
+          )}
           {treeError && rev !== null && (
             <button className="link" onClick={() => setRev(null)}>
               Show the checked-out branch

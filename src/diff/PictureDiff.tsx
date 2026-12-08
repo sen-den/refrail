@@ -75,10 +75,15 @@ function PictureSide({ repoPath, spec, sections, section, left, path }: SideProp
 }
 
 /** A file's picture at a commit, for the Files tab, in place of "Binary file". */
-export function FilePicture({ repoPath, commit, path }: { repoPath: string; commit: string; path: string }) {
+export function FilePicture({ repoPath, commit, path }: { repoPath: string; commit: string | null; path: string }) {
+  // No commit: a picture git ignores, read from the checkout's disk.
+  const read = () =>
+    commit === null
+      ? invoke<ArrayBuffer | number[]>("ignored_picture", { path: repoPath, file: path })
+      : invoke<ArrayBuffer | number[]>("file_picture", { path: repoPath, commit, file: path });
   return (
     <div className="pic-side file-pic">
-      <Picture id={`${repoPath}:${commit}:${path}`} path={path} read={() => invoke<ArrayBuffer | number[]>("file_picture", { path: repoPath, commit, file: path })} />
+      <Picture id={`${repoPath}:${commit ?? "disk"}:${path}`} path={path} read={read} />
     </div>
   );
 }

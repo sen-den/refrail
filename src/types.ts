@@ -326,8 +326,15 @@ export type BlameCommit = {
 /** A file's lines by commit (blame::FileBlame): runs of [first line, lines, commit index]. */
 export type FileBlame = { commits: BlameCommit[]; runs: [number, number, number][] };
 
-/** An entry of a revision's tree (files::TreeEntry): a file, an executable, a symlink or a submodule. */
-export type TreeEntry = { path: string; kind: "file" | "exec" | "link" | "module"; size: number | null };
+/**
+ * An entry of a revision's tree (files::TreeEntry): a file, an executable, a symlink or a submodule;
+ * or, beside the checked-out revision, one git ignores (`ignored`, set here): a file, or a folder
+ * ignored whole ("dir") whose entries are read when it is opened.
+ */
+export type TreeEntry = { path: string; kind: "file" | "exec" | "link" | "module" | "dir"; size: number | null; ignored?: boolean };
+
+/** What git ignores in a checkout, or in one ignored folder (ignored::Ignored). */
+export type IgnoredFiles = { entries: TreeEntry[]; cut: boolean };
 
 /** A revision's files, for the Files tab (files::RepoTree). */
 export type RepoTree = { commit: string; tree: string; entries: TreeEntry[]; cut: boolean };

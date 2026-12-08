@@ -36,6 +36,8 @@ pub enum EntryKind {
     Link,
     /// A submodule: a commit of another repo, with nothing to read here.
     Module,
+    /// A folder git ignores whole, read from disk when it is opened (never in a revision).
+    Dir,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -225,7 +227,7 @@ pub fn file_text(repo: &Path, commit: &str, path: &str, whole: bool) -> Result<F
 }
 
 /// The lines of a blob's first `limit` bytes, out of `size`.
-fn text_of(mut bytes: Vec<u8>, size: u64, limit: usize, cut_lines: bool) -> FileText {
+pub(crate) fn text_of(mut bytes: Vec<u8>, size: u64, limit: usize, cut_lines: bool) -> FileText {
     let binary = bytes[..bytes.len().min(PROBE)].contains(&0);
     let cut = bytes.len() > limit;
     if cut {

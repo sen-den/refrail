@@ -5,7 +5,7 @@ A lightweight git viewer for Windows, macOS and Linux, in the spirit of the JetB
 - Point it at one or more folders; it finds every repository and worktree in them, and watches them live.
 - A badge per repository counts the commits that landed on origin since you last opened it; the new ones are marked in the log.
 - A JetBrains-style commit graph with filters, colored branches, highlight, collapse and hide, plus diffs of a commit, a selection or a branch, unified or side by side.
-- Reads code the way an editor does, without ever editing it: syntax colors, find in diffs and in the files of any revision, a file's previous and next revision, pictures, bookmarks on commits, a command palette (Ctrl+Shift+P), and the keys on one sheet (F1).
+- Reads code the way an editor does, without ever editing it: syntax colors, find in diffs and in the files of any revision, a file's previous and next revision, the files git ignores beside the checked-out ones, pictures, bookmarks on commits, a command palette (Ctrl+Shift+P), and the keys on one sheet (F1).
 - Team operations that only ever move refs and never touch your working trees: review finalize (fast-forwarding dev to a reviewed branch), rebase onto dev without a checkout, syncing local branches, branch cleanup. Each shows its exact git commands before it runs.
 - A stats tab, for a repository or a project of several: a branch board, author activity, `time:` totals, hotspots, patterns in the history (churn, coupling, quick fixes, tests, commit types, rhythm), who wrote the code that exists, and a code map you can open, drag and replay.
 - With GitHub: open pull requests, the CI column, a CI gate on finalize. With Claude Code: a digest of what you missed and a review before you finalize.

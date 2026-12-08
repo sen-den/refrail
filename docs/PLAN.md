@@ -1049,6 +1049,12 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
   - **A history's two revisions**: Ctrl+click a second row of a History tab (marked apart from the selected one) and "Compare these two" opens the file's diff between them, older on the left.
   - Checked in the sandbox build on `sigma`, screenshots in `output/phase43/`: logo.png 64 × 40 px, icon.svg 32 × 32 px and its line of text, colored; on the branch that renamed marks.py to grades.py, Alt+, four times went grades.py at the tip, grades.py at the rename, marks.py at `2930b0a9` and `9343dde6`, then "No older revision of marks.py.", and Alt+. back to the tip and "No newer revision"; Compare with `v0.1` opened `v0.1..2f808f7a` at marks.py with 4 changes; in grades.py's history Ctrl+click on the third row and "Compare these two" opened `2930b0a9..b9cd0dc1` at grades.py, "renamed from app\marks.py", 1 change.
 
+- [x] Phase 45: ignored files in the Files tab (see From use after 0.1.5).
+  - **Core** (`src-tauri/src/ignored.rs`): `ignored_files` runs `git ls-files -z --others --ignored --exclude-standard --directory` at the checkout's top (nothing for a bare repo; at most 20,000 entries). A folder ignored whole is one `dir` entry; git also lists a folder holding only ignored files as `logs/` beside each of its files, and that folder entry is dropped. `ignored_folder` reads an ignored folder's entries from disk when it is opened; `ignored_text` and `ignored_picture` read a file, cut as a revision's are. Each read first checks the path (relative, no `..`, no `.git`, no drive or stream, and still inside the checkout once links are followed), then asks `git check-ignore -q`, so a tracked file is refused whatever the patterns say.
+  - **The tree** takes the ignored entries beside the checked-out revision only: the listing when the tab shows and when the refs move, and each open ignored folder again after that. A folder ignored whole, or holding only ignored entries, is ignored too. Their names are in the new `ignored` color, JetBrains' olive (#848504 on Default Dark, an olive from each preset's yellow and green elsewhere, held to 3.5:1 like muted text). The counts stay the revision's; "ignored 6" with its checkbox beside them hides and shows them, remembered, and so does the palette's "Files: hide (show) the files git ignores". The path filter finds them; Go to anything and find in files keep to the revision.
+  - **The viewer** says "ignored" where the revision goes and keeps Copy path, find, go to line and copying lines; Blame, History, Show in Log, Compare with, ‹ › and the GitHub link are left out, and Alt+, says "Git ignores this file, so it has no revisions."
+  - Checked in the sandbox build on `sigma` with `node_modules/`, `*.log`, `.env` and `dist/` in `.git/info/exclude`, screenshots in `output/phase45/`: the tree marked `.env`, `app/debug.log`, `dist`, `logs` and `node_modules` in rgb(132, 133, 4) and left the counts at 19; `node_modules` opened as `node_modules/pkg`, then its `index.js` and `logo.png`; index.js read "export const retake = 10;" with only Copy path in the bar, logo.png showed 64 × 40 px, `.env` its two lines; `logs` opened with a.log and b.log; the checkbox hid the nine ignored rows and showed them again; at `v0.1` none and no checkbox; "debug" in the path filter opened app/debug.log; the palette's command hid and showed them. On real checkouts the listing took 146 ms (refrail, 7 entries) and 159 ms (344 entries).
+
 ## From daily use after M2 (2026-12-01)
 
 What the author noted after a day on refrail, and what came of each point. The author chose the three open questions (the recommended answer each time); phase 10 built the rest.
@@ -1602,6 +1608,18 @@ What fits is what helps read history, diffs and code faster, keyboard first, wit
 
 - **What.** A "Show whitespace" toggle in the diff toolbar and the Files viewer, remembered: spaces as faint dots and tabs as faint arrows, at their own width, so a whitespace-only change can be seen.
 - **Check.** A sandbox change of indentation from tabs to spaces: both viewers show it.
+
+## From use after 0.1.5 (2026-12-08)
+
+The author asked for the files git ignores in the Files tab, highlighted, as PyCharm's Project view shows them.
+
+### 45. Ignored files in the Files tab (1.5–2 hours; done, see Progress)
+
+- **What.** Beside the checked-out revision, the tree also shows what git ignores in that checkout (`.env`, logs, build output, `node_modules`) in the JetBrains olive. They live in the working tree only, so any other revision shows none.
+- **Listed by git**: `git ls-files --others --ignored --exclude-standard --directory`, a folder ignored whole coming as one entry that is read from disk when it is opened; read again when the tab shows again or the refs move.
+- **Read from disk, read only**: an ignored file opens once `git check-ignore` says git ignores it (a tracked file never is, whatever the patterns say), and nothing outside the checkout or inside `.git` is read. It has no history, so the viewer leaves out Blame, History, Show in Log, Compare with, the previous and next revision and the GitHub link.
+- **Counts** stay the revision's ("19 files at main"). A checkbox beside them hides the ignored files, remembered, and the palette has the same.
+- **Check.** `sigma` with ignore patterns in `.git/info/exclude`: the tree marks the ignored files and folders, an ignored folder opens, an ignored text file and picture open without the history buttons, the checkbox hides and shows them, a tag shows none, and the path filter finds them.
 
 ## Targets
 

@@ -1,12 +1,14 @@
 /**
  * The Files tab's tree: a revision's entries as folders (folders first, then files, by name),
  * each folder with its file count, folders holding only one folder drawn as one row, and the
- * rows in view of what is open or of what a filter matches.
+ * rows in view of what is open or of what a filter matches. Beside the checked-out revision the
+ * entries git ignores come in too: they are not counted, and a folder all of whose entries are
+ * ignored, or one ignored whole, is marked ignored.
  */
 
 import type { TreeEntry } from "../types";
 
-export type Folder = { name: string; path: string; folders: Folder[]; files: TreeEntry[]; count: number };
+export type Folder = { name: string; path: string; folders: Folder[]; files: TreeEntry[]; count: number; ignored: boolean };
 
 export type Row =
   | { kind: "folder"; folder: Folder; name: string; depth: number; open: boolean }
@@ -38,21 +40,27 @@ function byName(a: string, b: string): number {
 }
 
 export function buildTree(entries: TreeEntry[]): Folder {
-  const root: Folder = { name: "", path: "", folders: [], files: [], count: 0 };
+  const root: Folder = { name: "", path: "", folders: [], files: [], count: 0, ignored: false };
   const folders = new Map<string, Folder>([["", root]]);
   const folder = (path: string): Folder => {
     const known = folders.get(path);
     if (known) return known;
-    const made: Folder = { name: baseName(path), path, folders: [], files: [], count: 0 };
+    const made: Folder = { name: baseName(path), path, folders: [], files: [], count: 0, ignored: false };
     folder(folderOf(path)).folders.push(made);
     folders.set(path, made);
     return made;
   };
-  for (const e of entries) folder(folderOf(e.path)).files.push(e);
+  for (const e of entries) {
+    // A folder git ignores whole is a folder, its entries read when it is opened.
+    if (e.kind === "dir") folder(e.path).ignored = true;
+    else folder(folderOf(e.path)).files.push(e);
+  }
   const finish = (f: Folder): number => {
     f.folders.sort((a, b) => byName(a.name, b.name));
     f.files.sort((a, b) => byName(baseName(a.path), baseName(b.path)));
-    f.count = f.files.length + f.folders.reduce((n, c) => n + finish(c), 0);
+    f.count = f.files.filter((e) => !e.ignored).length + f.folders.reduce((n, c) => n + finish(c), 0);
+    if (f !== root && !f.ignored && f.files.length + f.folders.length > 0)
+      f.ignored = f.files.every((e) => e.ignored) && f.folders.every((c) => c.ignored);
     return f.count;
   };
   finish(root);
@@ -119,5 +127,13 @@ export function filesCases(): string[] {
   if (ancestors("a/b/c.txt").join() !== "a,a/b") failures.push(`ancestors: ${ancestors("a/b/c.txt")}`);
   if (ancestors("c.txt").length !== 0) failures.push("ancestors of a top file");
   if (size(812) !== "812 B" || size(24 * 1024) !== "24 KB" || size(7.8 * 1024 * 1024) !== "7.8 MB") failures.push("size");
+  // Ignored entries: not counted; a folder ignored whole, or holding only ignored entries, is ignored.
+  const ig = (path: string, kind: TreeEntry["kind"] = "file"): TreeEntry => ({ path, kind, size: kind === "dir" ? null : 1, ignored: true });
+  const mixed = buildTree([e("app/main.py"), ig("app/x.log"), ig(".env"), ig("node_modules", "dir"), e("a.txt"), ig("logs/a.log")]);
+  const marked = rowsOf(mixed, () => true)
+    .map((r) => `${r.name}${r.kind === "folder" ? (r.folder.ignored ? "/ ignored" : `/ ${r.folder.count}`) : r.entry.ignored ? " ignored" : ""}`)
+    .join("|");
+  if (marked !== "app/ 1|main.py|x.log ignored|logs/ ignored|a.log ignored|node_modules/ ignored|.env ignored|a.txt") failures.push(`ignored: ${marked}`);
+  if (mixed.count !== 2) failures.push(`ignored count ${mixed.count}`);
   return failures;
 }

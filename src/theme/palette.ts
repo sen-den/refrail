@@ -160,6 +160,8 @@ const RULES: Record<string, Rule> = {
   "ci-pending": ["b", (c) => ink(c, amber(c), 3)],
   stale: ["b", (c) => ink(c, c.tones.orange, 3)],
   notice: ["b", (c) => ink(c, c.tones.yellow, 4.5)],
+  // Files git ignores, in the JetBrains olive: a yellow toward green, dimmed, receding like muted text.
+  ignored: ["b", (c) => ink(c, mix(c.bg, mix(c.tones.yellow, c.tones.green, 0.3), dl(c, 0.62, 0.9)), 3.5)],
   notes: ["b", (c) => ink(c, c.tones.yellow, 4.5)],
   "blocked-bg": ["b", (c) => tone(c, "orange", 0.1)],
   "blocked-edge": ["b", (c) => tone(c, "orange", 0.4)],
@@ -272,6 +274,7 @@ const DEFAULT_DARK_PINS: Record<string, string> = {
   "fold-bg": "#1d2433",
   "fold-text": "#7d8fb3",
   star: "#d4b84a",
+  ignored: "#848504",
   remote: "#a882e0",
   "other-ref": "#5b8ad6",
   green: "#6aab73",
