@@ -19,6 +19,7 @@ import Grid, { type GridCell, type GridColumn } from "./Grid";
 import { guessSep, numericColumns, parseCsv, sepName } from "./csv";
 import { ENCODINGS, encodingLabel, opensRendered, RENDERED_LABEL, rememberRendered, renderedKind } from "./views";
 import Markdown from "./Markdown";
+import NotebookView from "./Notebook";
 
 // A file of the Files tab, read only: its lines as the revision has them, the rows in view
 // drawn, with line numbers, blame behind a toggle, its own find (Ctrl+F), go to line (Ctrl+G),
@@ -84,7 +85,8 @@ const NO_QUERY: FindQuery = { query: "", matchCase: false, regex: false };
 
 export default function FileViewer(props: Props) {
   const { repo, commit, revLabel, entry, target, topLine, onTopLine, active, blameOn, onBlame, github } = props;
-  const [whole, setWhole] = useState(false);
+  // A notebook is read whole: its pictures are inside it, and a part is no JSON.
+  const [whole, setWhole] = useState(() => renderedKind(entry.path) === "notebook");
   /** An svg is shown as its picture until its text is asked for. */
   const [svgText, setSvgText] = useState(false);
   /** A table or Markdown is drawn until Text is asked for, remembered per kind. */
@@ -513,6 +515,8 @@ export default function FileViewer(props: Props) {
   else if (lines.length === 0) body = <p className="placeholder">Empty file.</p>;
   else if (showRendered && kind === "markdown")
     body = <Markdown lines={lines} path={entry.path} repoPath={repo.path} commit={commit} fromDisk={ignored} onOpenPath={props.onOpenPath} />;
+  else if (showRendered && kind === "notebook")
+    body = <NotebookView lines={lines} path={entry.path} repoPath={repo.path} commit={commit} fromDisk={ignored} onOpenPath={props.onOpenPath} />;
   else if (table)
     body = (
       <Grid

@@ -7,6 +7,7 @@ import { gotoCases } from "./goto/match";
 import { filesCases } from "./files/tree";
 import { csvCases } from "./files/csv";
 import { markdownCases } from "./files/mdparse";
+import { notebookCases } from "./files/Notebook";
 import { themeCases } from "./theme/checks";
 import { startTheme } from "./theme/store";
 
@@ -19,6 +20,7 @@ import { startTheme } from "./theme/store";
   files: filesCases,
   csv: csvCases,
   markdown: markdownCases,
+  notebook: notebookCases,
   theme: themeCases,
 };
 

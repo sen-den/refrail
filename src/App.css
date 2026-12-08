@@ -5737,3 +5737,97 @@ textarea {
 .md-front {
   opacity: 0.75;
 }
+
+/* A Jupyter notebook in the Files viewer */
+
+.nb {
+  max-width: 1000px;
+  margin: 0 auto;
+  padding: 14px 24px 48px 8px;
+}
+
+.nb-cell {
+  margin-bottom: 12px;
+}
+
+.nb-md .md {
+  max-width: none;
+  margin: 0;
+  padding: 0 0 0 96px;
+}
+
+.nb-raw {
+  padding-left: 96px;
+}
+
+.nb-in,
+.nb-out {
+  display: flex;
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.nb-prompt {
+  flex: none;
+  width: 88px;
+  padding: 10px 8px 0 0;
+  text-align: right;
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  user-select: none;
+}
+
+.nb-out .nb-prompt {
+  padding-top: 4px;
+  color: var(--warn);
+}
+
+.nb-src,
+.nb-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.nb-src .md-code-wrap {
+  margin: 0;
+}
+
+.nb-out .nb-body .md {
+  max-width: none;
+  margin: 0;
+  padding: 4px 0;
+}
+
+.nb-text {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 4px 0;
+  overflow: auto;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.45;
+  white-space: pre;
+  max-height: 480px;
+}
+
+.nb-stderr {
+  background: var(--panel);
+}
+
+.nb-error {
+  color: var(--error);
+}
+
+.nb-img {
+  max-width: 100%;
+  margin: 4px 0;
+  background: #fff;
+}
+
+.nb-note {
+  margin: 4px 0;
+  color: var(--faint);
+  font-size: 12px;
+}
