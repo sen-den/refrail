@@ -50,6 +50,17 @@ const PAIRS: [string, string, number, number][] = [
   ["ci-ok", "bg", 3, 4.5],
   ["ci-fail", "bg", 3, 4.5],
   ["ci-pending", "bg", 3, 4.5],
+  ["syn-kw", "bg", 4.5, 6.5],
+  ["syn-str", "bg", 4.5, 6.5],
+  ["syn-com", "bg", 3.5, 4.5],
+  ["syn-num", "bg", 4.5, 6.5],
+  ["syn-fn", "bg", 4.5, 6.5],
+  ["syn-type", "bg", 4.5, 6.5],
+  ["syn-const", "bg", 4.5, 6.5],
+  ["syn-attr", "bg", 4.5, 6.5],
+  ["syn-tag", "bg", 4.5, 6.5],
+  ["syn-meta", "bg", 4.5, 6.5],
+  ["syn-var", "bg", 4.5, 6.5],
 ];
 
 /** Each failure as a line; none when every preset passes. */

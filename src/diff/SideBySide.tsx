@@ -7,7 +7,8 @@ import { isChange, rowsOf, sideBlocks, type Block, type SideLine } from "./block
 import { picks, type LinePick } from "./links";
 import { moveLabel, type MoveEnd, type Moves } from "./moved";
 import { ReviewMark, type ReviewMarks } from "./review";
-import { hitPaint, paint, Painted, type Layers } from "../paint";
+import { hitPaint, paint, Painted, type Layers, type Paint } from "../paint";
+import { START, tokenizeLine, wsPaint, type Lang } from "../syntax";
 import Stripe, { type StripeMark } from "../Stripe";
 import type { Range } from "./words";
 
@@ -163,6 +164,9 @@ type Props = {
   review?: ReviewMarks | null;
   /** The matches of the find bar, when it is open. */
   find?: SplitFind | null;
+  /** The file's language when syntax colors are on, and whether spaces and tabs show. */
+  lang?: Lang | null;
+  ws?: boolean;
   ref?: Ref<SplitHandle>;
 };
 
@@ -180,7 +184,7 @@ function fit(ctx: CanvasRenderingContext2D, text: string, width: number): string
 }
 
 /** A line of one side: marked when picked, violet with a tag at its first line when moved. */
-function SideRow({ kind, line, side, style, pick, moves, onMove, flash, review, hits, current }: {
+function SideRow({ kind, line, side, style, pick, moves, onMove, flash, review, hits, current, syntax, ws }: {
   kind: string;
   line: SideLine;
   side: Side;
@@ -194,6 +198,8 @@ function SideRow({ kind, line, side, style, pick, moves, onMove, flash, review, 
   hits: Range[] | undefined;
   /** Where the current match starts, when it is on this line; else -1. */
   current: number;
+  syntax: Paint[] | undefined;
+  ws: boolean;
 }) {
   const end = kind !== "same" && line.n !== null ? moves[line.s]?.get(`${side}:${line.n}`) : undefined;
   const at = review && line.s === 0 && line.n !== null ? `${side}:${line.n}` : null;
@@ -202,7 +208,7 @@ function SideRow({ kind, line, side, style, pick, moves, onMove, flash, review, 
   const cls = `sr ${kind}${end ? " moved" : ""}${picks(pick, line.s, side, line.n) ? " picked" : ""}${flash ? " flash" : ""}${ranged ? " rv-range" : ""}`;
   return (
     <div className={cls} style={style} title={end ? moveLabel(end) : undefined}>
-      <Marked text={line.text} words={end ? null : line.words} extra={[hitPaint(hits, current)]} />
+      <Marked text={line.text} words={end ? null : line.words} extra={[syntax, ws ? wsPaint(line.text) : null, hitPaint(hits, current)]} />
       {end?.first && (
         <button className="mv-tag" title="Go to the other end" onClick={() => onMove(line.s, end)}>
           {moveLabel(end)} ↗
@@ -213,8 +219,26 @@ function SideRow({ kind, line, side, style, pick, moves, onMove, flash, review, 
   );
 }
 
-export default function SideBySide({ diff, titles, onExpand, blame, onBlameHover, onBlamePick, pick, onNumber, moves, onMove, review = null, find = null, ref }: Props) {
+export default function SideBySide({ diff, titles, onExpand, blame, onBlameHover, onBlamePick, pick, onNumber, moves, onMove, review = null, find = null, lang = null, ws = false, ref }: Props) {
   const lay = useMemo(() => layoutOf(sideBlocks(diff)), [diff]);
+  /** Each side's rows colored in order; a fold or a heading starts afresh. */
+  const colors = useMemo(() => {
+    if (!lang) return null;
+    const out: Record<Side, Paint[][]> = { left: [], right: [] };
+    for (const side of ["left", "right"] as const) {
+      let state = START;
+      lay.rows[side].forEach((row, r) => {
+        if (!row.line) {
+          if (lay.blocks[row.block].kind !== "pad") state = START;
+          return;
+        }
+        const [p, next] = tokenizeLine(row.line.text, lang, state);
+        state = next;
+        out[side][r] = p;
+      });
+    }
+    return out;
+  }, [lay, lang]);
   /** Each numbered line's row, by `side:section:line`. */
   const rowIndex = useMemo(() => {
     const at = new Map<string, number>();
@@ -532,6 +556,8 @@ export default function SideBySide({ diff, titles, onExpand, blame, onBlameHover
             review={review}
             hits={find?.hits.get(key)}
             current={find?.current?.key === key ? find.current.from : -1}
+            syntax={colors?.[side][r]}
+            ws={ws}
           />,
         );
       }

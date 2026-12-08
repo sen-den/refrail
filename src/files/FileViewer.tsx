@@ -12,6 +12,8 @@ import { countText, matcher, MAX_HITS, type FindQuery, type Range } from "../fin
 import FindBar from "../FindBar";
 import { hitPaint, Painted } from "../paint";
 import Stripe, { type StripeMark } from "../Stripe";
+import { langOf, MAX_SYNTAX_LINES, tokenize, wsPaint } from "../syntax";
+import { useCodePrefs } from "../codePrefs";
 
 // A file of the Files tab, read only: its lines as the revision has them, the rows in view
 // drawn, with line numbers, blame behind a toggle, its own find (Ctrl+F), go to line (Ctrl+G),
@@ -49,6 +51,8 @@ type Props = {
   onShowPath: (path: string) => void;
   /** "Blame before this change": the file where the line's last change started from. */
   onPrevious: (to: BlamePrevious) => void;
+  /** A line opened from find in files: the find opens with its text, at the match on that line. */
+  findSeed?: { q: FindQuery; line: number; seq: number } | null;
 };
 
 type Pick = { from: number; to: number };
@@ -124,6 +128,9 @@ export default function FileViewer(props: Props) {
   }, [seq]);
 
   const lines = useMemo(() => text?.lines ?? [], [text]);
+  const code = useCodePrefs();
+  const lang = useMemo(() => (code.syntax ? langOf(entry.path) : null), [code.syntax, entry.path]);
+  const colors = useMemo(() => (lang && lines.length <= MAX_SYNTAX_LINES ? tokenize(lines, lang) : null), [lines, lang]);
   const model: BlameModel | null = useMemo(() => (blame ? blameModel([{ left: null, right: blame }], new Set()) : null), [blame]);
   const owner = useCallback((n: number) => (model ? model.at(0, "right", n) : -1), [model]);
 
@@ -177,7 +184,7 @@ export default function FileViewer(props: Props) {
 
   // Find.
   const q = find.open ? find.q : NO_QUERY;
-  const match = useMemo(() => matcher(q), [q.query, q.matchCase, q.regex]); // eslint-disable-line react-hooks/exhaustive-deps
+  const match = useMemo(() => matcher(q), [q.query, q.matchCase, q.regex, q.wholeWord]); // eslint-disable-line react-hooks/exhaustive-deps
   const { hits, hitsByLine } = useMemo(() => {
     const hits: Hit[] = [];
     const hitsByLine = new Map<number, Range[]>();
@@ -218,8 +225,26 @@ export default function FileViewer(props: Props) {
     setFind((f) => ({ ...f, at }));
     showHit(hits[at]);
   };
+  // From find in files: the find opens with its text, its current match the first on the line.
+  const seededAt = useRef<number | null>(null);
+  const seedSeq = props.findSeed?.seq;
+  useEffect(() => {
+    const s = props.findSeed;
+    if (!s) return;
+    seededAt.current = s.line;
+    setFind({ open: true, q: s.q, at: 0 });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [seedSeq]);
+  useEffect(() => {
+    if (seededAt.current === null || hits.length === 0) return;
+    const line = seededAt.current;
+    seededAt.current = null;
+    setFind((f) => ({ ...f, at: Math.max(0, hits.findIndex((h) => h.line >= line)) }));
+  }, [hits]);
+
   // Typing goes to the first match at or below the top of the view.
   useEffect(() => {
+    if (seededAt.current !== null) return;
     if (!find.open || hits.length === 0) return;
     const top = Math.floor((scroller.current?.scrollTop ?? 0) / LINE) + 1;
     const at = Math.max(0, hits.findIndex((h) => h.line >= top));
@@ -374,7 +399,10 @@ export default function FileViewer(props: Props) {
           </span>
         </span>
         <span className="fv-code">
-          <Painted text={lines[i]} layers={[hitPaint(hitsByLine.get(n), current && current.line === n ? current.at : -1)]} />
+          <Painted
+            text={lines[i]}
+            layers={[colors?.[i], code.whitespace ? wsPaint(lines[i]) : null, hitPaint(hitsByLine.get(n), current && current.line === n ? current.at : -1)]}
+          />
         </span>
       </div>,
     );

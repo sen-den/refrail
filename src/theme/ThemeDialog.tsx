@@ -4,6 +4,9 @@ import FileIcon from "../FileIcon";
 import RefLabels from "../log/RefLabels";
 import { ROW_H, graphWidth, paintGraph } from "../log/paint";
 import type { GraphRow, Line, RefLabel } from "../types";
+import { setCodePrefs, useCodePrefs, type CodePrefs } from "../codePrefs";
+import { paint, Painted } from "../paint";
+import { langOf, tokenize, wsPaint } from "../syntax";
 import { palette, type Palette } from "./palette";
 import { PRESETS, presetById, type Mode } from "./presets";
 import {
@@ -61,6 +64,8 @@ function installed(family: string): boolean {
 export default function ThemeDialog({ onClose }: { onClose: () => void }) {
   const settings = useThemeSettings();
   const initial = useRef(getSettings());
+  const code = useCodePrefs();
+  const initialCode = useRef<CodePrefs>(code);
   const [slot, setSlot] = useState<Mode>(activeMode());
   // Color pickers send a value per mouse move; the window takes at most one per frame.
   const pending = useRef<ThemeSettings | null>(null);
@@ -172,11 +177,31 @@ export default function ThemeDialog({ onClose }: { onClose: () => void }) {
               <span>Code font</span>
               <FontPick value={settings.codeFont} options={CODE_FONTS} fallback="JetBrains Mono, Consolas" mono onChange={(v) => change({ codeFont: v })} />
             </label>
+            <div className="theme-row">
+              <span>Code</span>
+              <span className="theme-checks">
+                <label title="Keywords, strings, comments and the rest in the preset's hues, in the diffs and the Files tab">
+                  <input type="checkbox" checked={code.syntax} onChange={(e) => setCodePrefs({ syntax: e.target.checked })} />
+                  Syntax colors
+                </label>
+                <label title="A dot for each space and an arrow for each tab, in the diffs and the Files tab">
+                  <input type="checkbox" checked={code.whitespace} onChange={(e) => setCodePrefs({ whitespace: e.target.checked })} />
+                  Show spaces and tabs
+                </label>
+              </span>
+            </div>
           </div>
           <Preview pal={edited} />
         </div>
         <footer className="op-buttons">
-          <button className="apply secondary" title="Dark mode, Default Dark and Default Light, Default contrast, the default fonts at 13 px" onClick={() => update(DEFAULT_SETTINGS)}>
+          <button
+            className="apply secondary"
+            title="Dark mode, Default Dark and Default Light, Default contrast, the default fonts at 13 px, syntax colors on, spaces and tabs not shown"
+            onClick={() => {
+              update(DEFAULT_SETTINGS);
+              setCodePrefs({ syntax: true, whitespace: false });
+            }}
+          >
             Reset all
           </button>
           <span className="toolbar-gap" />
@@ -184,6 +209,7 @@ export default function ThemeDialog({ onClose }: { onClose: () => void }) {
             className="apply secondary"
             onClick={() => {
               setSettings(initial.current);
+              setCodePrefs(initialCode.current);
               onClose();
             }}
           >
@@ -382,23 +408,20 @@ function Preview({ pal }: { pal: Palette }) {
   );
 }
 
-/** A diff line in the unified viewer's markup; a three-part `code` marks its middle word. */
+const PYTHON = langOf("marks.py")!;
+
+/** A diff line in the unified viewer's markup, colored as the viewers do; a three-part `code` marks its middle word. */
 function DiffLine({ kind, old, now, code }: { kind: " " | "+" | "-"; old?: number; now?: number; code: string | [string, string, string] }) {
+  const prefs = useCodePrefs();
+  const text = typeof code === "string" ? code : code.join("");
+  const word: [number, number][] | null = typeof code === "string" ? null : [[code[0].length, code[0].length + code[1].length]];
   return (
     <div className={kind === "+" ? "dl add" : kind === "-" ? "dl del" : "dl"}>
       <span className="ln">{old ?? ""}</span>
       <span className="ln">{now ?? ""}</span>
       <span className="sign">{kind}</span>
       <span className="code">
-        {typeof code === "string" ? (
-          code
-        ) : (
-          <>
-            {code[0]}
-            <span className="w">{code[1]}</span>
-            {code[2]}
-          </>
-        )}
+        <Painted text={text} layers={[paint(word, "w"), prefs.syntax ? tokenize([text], PYTHON)[0] : null, prefs.whitespace ? wsPaint(text) : null]} />
       </span>
     </div>
   );

@@ -1,7 +1,9 @@
-// Finding text in a viewer: the file viewer, the diffs and the CI log share one matcher, with
-// the two switches every editor has, Match case (Alt+C) and Regular expression (Alt+R).
+// Finding text in a viewer: the file viewer, the diffs and find in files share one matcher, with
+// the switches every editor has, Match case (Alt+C), Whole word (Alt+W) and Regular expression (Alt+R).
 
-export type FindQuery = { query: string; matchCase: boolean; regex: boolean };
+export type FindQuery = { query: string; matchCase: boolean; regex: boolean; wholeWord?: boolean };
+
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** A match: the start and end of its characters in a line. */
 export type Range = [number, number];
@@ -21,10 +23,11 @@ const NOTHING: Matcher = { find: () => [], error: null };
 
 export function matcher(q: FindQuery): Matcher {
   if (!q.query) return NOTHING;
-  if (q.regex) {
+  if (q.regex || q.wholeWord) {
     let re: RegExp;
+    const source = q.regex ? q.query : escape(q.query);
     try {
-      re = new RegExp(q.query, q.matchCase ? "g" : "gi");
+      re = new RegExp(q.wholeWord ? `\\b(?:${source})\\b` : source, q.matchCase ? "g" : "gi");
     } catch (e) {
       return { find: () => [], error: e instanceof Error ? e.message.replace(/^Invalid regular expression: \/.*\/[a-z]*: /, "") : String(e) };
     }

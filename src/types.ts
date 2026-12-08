@@ -794,3 +794,7 @@ export type ReviewState = {
   review: Answered<{ summary: string; risks: Risk[] }> | null;
   handoff: string | null;
 };
+
+/** A line `git grep` found at a revision (the Files tab's find in files). */
+export type GrepLine = { path: string; line: number; text: string; skipped: number };
+export type GrepAnswer = { lines: GrepLine[]; files: number; more: boolean; flavour: "perl" | "extended" };

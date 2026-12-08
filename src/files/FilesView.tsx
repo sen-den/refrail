@@ -4,6 +4,8 @@ import FileIcon from "../FileIcon";
 import { displayPath } from "../format";
 import type { BlameCommit, BlamePrevious, GithubRepo, Refs, Repo, RepoTree, TreeEntry } from "../types";
 import FileViewer from "./FileViewer";
+import FindInFiles, { type GrepOpen } from "./FindInFiles";
+import type { FindQuery } from "../find";
 import { ancestors, buildTree, matching, rowsOf, size, type Row } from "./tree";
 
 // The Files tab: a revision's folders and files, apart from any selection in the Log, and each
@@ -81,6 +83,12 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
   const [view, setView] = useState({ top: 0, height: 0 });
   const [blameOn, setBlameOnState] = useState(() => localStorage.getItem(BLAME_KEY) === "1");
   const filterBox = useRef<HTMLInputElement>(null);
+  /** Find in files: open while set, with what it started from; the last search is kept for the next. */
+  const [grep, setGrep] = useState<(FindQuery & { paths: string }) | null>(null);
+  const lastGrep = useRef<FindQuery & { paths: string }>({ query: "", matchCase: false, regex: false, wholeWord: false, paths: "" });
+  const grepBox = useRef<HTMLInputElement>(null);
+  /** The viewer's find, set by a line opened from find in files. */
+  const [findSeed, setFindSeed] = useState<{ q: FindQuery; line: number; seq: number } | null>(null);
   const list = useRef<HTMLDivElement>(null);
 
   const setBlameOn = (on: boolean) => {
@@ -175,6 +183,23 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
     onRequestDone(request.seq);
   }, [request, openFile, onRequestDone]);
 
+  const openGrep = () => {
+    const picked = window.getSelection()?.toString() ?? "";
+    const seed = picked && !picked.includes("\n") && picked.length <= 200 ? { ...lastGrep.current, query: picked } : lastGrep.current;
+    setGrep((g) => g ?? seed);
+    requestAnimationFrame(() => grepBox.current?.select());
+  };
+  const grepSeq = useRef(0);
+  const onGrepOpen = useCallback(
+    (to: GrepOpen) => {
+      const seq = Date.now() + ++grepSeq.current;
+      openFile(to.path);
+      setTarget({ line: to.line, seq });
+      setFindSeed({ q: to.q, line: to.line, seq });
+    },
+    [openFile],
+  );
+
   // The file opened from a way in shows in the tree once its folders are open.
   const scrolledTo = useRef<string | null>(null);
   useEffect(() => {
@@ -214,14 +239,21 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
       return next;
     });
 
-  // Ctrl+P: the filter, as the IDE's "Go to file" box (and never the print dialog).
+  // Ctrl+P: the filter, as the IDE's "Go to file" box (and never the print dialog). Ctrl+Shift+F:
+  // find in files, starting from the selected text on one line, else the last search.
   useEffect(() => {
     if (!active) return;
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.code === "KeyP" || e.key.toLowerCase() === "p")) {
         e.preventDefault();
-        filterBox.current?.focus();
-        filterBox.current?.select();
+        setGrep(null);
+        requestAnimationFrame(() => {
+          filterBox.current?.focus();
+          filterBox.current?.select();
+        });
+      } else if ((e.ctrlKey || e.metaKey) && !e.altKey && e.shiftKey && (e.code === "KeyF" || e.key.toLowerCase() === "f")) {
+        e.preventDefault();
+        openGrep();
       }
     };
     window.addEventListener("keydown", onKey, true);
@@ -347,6 +379,7 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
         onLineHistory={onLineHistory}
         onShowPath={onShowPath}
         onPrevious={onPrevious}
+        findSeed={findSeed}
       />
     );
 
@@ -425,6 +458,22 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
             />
           </div>
         </div>
+        {grep && tree ? (
+          <FindInFiles
+            repoPath={repo.path}
+            commit={tree.commit}
+            revLabel={revLabel}
+            seed={grep}
+            input={grepBox}
+            onOpen={onGrepOpen}
+            onClose={(kept) => {
+              lastGrep.current = kept;
+              setGrep(null);
+              requestAnimationFrame(() => list.current?.focus());
+            }}
+          />
+        ) : (
+        <>
         <div className="files-count">
           {treeError
             ? "Not read"
@@ -445,6 +494,8 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
           </div>
           {found && found.length === 0 && <p className="placeholder">No path holds “{query.trim()}”.</p>}
         </div>
+        </>
+        )}
       </div>
       <div className="files-main">{viewer}</div>
     </div>

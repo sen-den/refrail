@@ -10,6 +10,7 @@ pub mod files;
 pub mod git;
 pub mod github;
 pub mod graph;
+pub mod grep;
 pub mod history;
 pub mod merge;
 pub mod ops;
@@ -623,6 +624,16 @@ async fn repo_files(path: String) -> Result<files::RepoFiles, String> {
 #[tauri::command]
 async fn repo_tree(path: String, rev: String) -> Result<files::RepoTree, String> {
     blocking(move || files::repo_tree(Path::new(&path), &rev).map_err(|e| e.to_string())).await
+}
+
+/// Find in files at a commit (`git grep`); a new search stops the one before it.
+#[tauri::command]
+async fn files_grep(
+    path: String,
+    commit: String,
+    query: grep::GrepQuery,
+) -> Result<grep::GrepAnswer, String> {
+    blocking(move || grep::grep(Path::new(&path), &commit, &query).map_err(|e| e.to_string())).await
 }
 
 /// A file's text at a commit: its first 2 MB with long lines cut, or with `whole` all of it.
@@ -1490,6 +1501,7 @@ pub fn run() {
             repo_files,
             repo_tree,
             file_text,
+            files_grep,
             file_blame,
             blame_previous,
             graph_gap,

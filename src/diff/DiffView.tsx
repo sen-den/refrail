@@ -12,7 +12,9 @@ import { changeCount, changeRuns, hunkWords, sideBlocks } from "./blocks";
 import SideBySide, { Marked, type NumberHandler, type SplitFind, type SplitHandle } from "./SideBySide";
 import { countText, matcher, MAX_HITS, type FindQuery } from "../find";
 import FindBar from "../FindBar";
-import { hitPaint } from "../paint";
+import { hitPaint, type Paint } from "../paint";
+import { hunkSyntax, langOf, wsPaint, type Lang } from "../syntax";
+import { useCodePrefs } from "../codePrefs";
 import Stripe, { MAX_MARKS, type StripeMark } from "../Stripe";
 import LineMenu from "./LineMenu";
 import PictureDiff, { isPicturePatch } from "./PictureDiff";
@@ -153,10 +155,17 @@ function readWhitespace(): Whitespace {
   return WHITESPACE.some((w) => w.value === kept) ? (kept as Whitespace) : "keep";
 }
 
-function Code({ line, words, hits, current }: { line: DiffLine; words: Range[] | null; hits: Range[] | undefined; current: number }) {
+function Code({ line, words, hits, current, syntax, ws }: {
+  line: DiffLine;
+  words: Range[] | null;
+  hits: Range[] | undefined;
+  current: number;
+  syntax: Paint[] | null | undefined;
+  ws: boolean;
+}) {
   return (
     <span className="code">
-      <Marked text={line.text} words={words} extra={[hitPaint(hits, current)]} />
+      <Marked text={line.text} words={words} extra={[syntax, ws ? wsPaint(line.text) : null, hitPaint(hits, current)]} />
     </span>
   );
 }
@@ -230,6 +239,9 @@ type HunkProps = {
   /** The matches of the find bar in this hunk, by line, and the current one. */
   hits: Map<number, Range[]> | null;
   current: { line: number; from: number } | null;
+  /** The file's language when syntax colors are on, and whether spaces and tabs show. */
+  lang: Lang | null;
+  ws: boolean;
 };
 
 /** The places a unified row stands for: its old line, its new one, or both for context. */
@@ -240,8 +252,9 @@ function rowKeys(line: DiffLine): string[] {
   return [];
 }
 
-const HunkView = memo(function HunkView({ hunk, blame, section, pick, onNumber, moves, onMove, review, hits, current, id }: HunkProps & { id: string }) {
+const HunkView = memo(function HunkView({ hunk, blame, section, pick, onNumber, moves, onMove, review, hits, current, lang, ws, id }: HunkProps & { id: string }) {
   const words = useMemo(() => hunkWords(hunk), [hunk]);
+  const colors = useMemo(() => (lang ? hunkSyntax(hunk.lines, lang) : null), [hunk, lang]);
   // The first line of each change, for F7.
   const firsts = useMemo(() => new Set(changeRuns(hunk).map(([start]) => start)), [hunk]);
   const owners = useMemo(() => (blame ? hunkOwners(hunk, blame) : null), [hunk, blame]);
@@ -271,7 +284,14 @@ const HunkView = memo(function HunkView({ hunk, blame, section, pick, onNumber, 
           {line.kind === "\\" ? (
             <span className="code">{line.text.trim()}</span>
           ) : (
-            <Code line={line} words={end ? null : words[i]} hits={hits?.get(i)} current={current && current.line === i ? current.from : -1} />
+            <Code
+              line={line}
+              words={end ? null : words[i]}
+              hits={hits?.get(i)}
+              current={current && current.line === i ? current.from : -1}
+              syntax={colors?.[i]}
+              ws={ws}
+            />
           )}
           {end?.first && (
             <button className="mv-tag" title="Go to the other end" onClick={() => onMove(section, end)}>
@@ -608,6 +628,8 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
   const historyPath = file ? (live ? (file.oldPath ?? file.path) : file.path) : null;
   const sides = compareSides(tab.spec);
   const moves = useMemo(() => (diff ? movedLines(diff, whitespace !== "keep") : []), [diff, whitespace]);
+  const code = useCodePrefs();
+  const lang = useMemo(() => (code.syntax ? langOf(file?.path) : null), [code.syntax, file?.path]);
   const blamePending = blameOn && blameKey !== null && model === null && blameError === null;
   const blameWarn = blameOn && blameError && <p className="placeholder warn">Blame failed: {blameError}</p>;
 
@@ -648,7 +670,7 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
   const [find, setFind] = useState<{ open: boolean; q: FindQuery; at: number; go: number }>({ open: false, q: NO_QUERY, at: 0, go: 0 });
   const findBox = useRef<HTMLInputElement>(null);
   const fq = find.open ? find.q : NO_QUERY;
-  const match = useMemo(() => matcher(fq), [fq.query, fq.matchCase, fq.regex]); // eslint-disable-line react-hooks/exhaustive-deps
+  const match = useMemo(() => matcher(fq), [fq.query, fq.matchCase, fq.regex, fq.wholeWord]); // eslint-disable-line react-hooks/exhaustive-deps
   const found = useMemo(() => {
     const list: DiffHit[] = [];
     const unified = new Map<string, Map<number, Range[]>>();
@@ -1052,6 +1074,8 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
                 onMove={onMove}
                 review={marks}
                 find={splitFind}
+                lang={lang}
+                ws={code.whitespace}
               />
             )}
             {diff?.truncated && <p className="placeholder warn">The diff is longer than 50,000 lines; the rest is not shown.</p>}
@@ -1097,6 +1121,8 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
                         review={marks}
                         hits={found.unified.get(id) ?? null}
                         current={cur && cur.key === id ? { line: cur.line, from: cur.from } : null}
+                        lang={lang}
+                        ws={code.whitespace}
                       />
                     );
                   })}

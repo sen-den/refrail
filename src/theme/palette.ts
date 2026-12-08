@@ -211,6 +211,19 @@ const RULES: Record<string, Rule> = {
   "sbs-head": ["bf", (c) => c.get("head")],
   "sbs-picked": ["bfa", (c) => c.get("picked")],
 
+  // Syntax colors (src/syntax): the preset's hues, made readable on the background
+  "syn-kw": ["b", (c) => ink(c, c.tones.orange, 4.5)],
+  "syn-str": ["b", (c) => ink(c, c.tones.green, 4.5)],
+  "syn-com": ["bf", (c) => c.get("muted")],
+  "syn-num": ["b", (c) => ink(c, c.tones.cyan, 4.5)],
+  "syn-fn": ["b", (c) => ink(c, c.tones.blue, 4.5)],
+  "syn-type": ["bf", (c) => ink(c, mix(c.tones.cyan, c.fg, 0.45), 4.5)],
+  "syn-const": ["b", (c) => ink(c, c.tones.purple, 4.5)],
+  "syn-attr": ["bf", (c) => ink(c, mix(c.tones.purple, c.fg, 0.3), 4.5)],
+  "syn-tag": ["b", (c) => ink(c, c.tones.yellow, 4.5)],
+  "syn-meta": ["b", (c) => ink(c, mix(c.tones.yellow, c.tones.green, 0.5), 4.5)],
+  "syn-var": ["b", (c) => ink(c, mix(c.tones.purple, c.tones.red, 0.45), 4.5)],
+
   // Charts and the code map (the series themselves are fixed per mode, below)
   "viz-empty": ["bf", (c) => m(c, 0.06)],
   "viz-baseline": ["bf", (c) => m(c, dl(c, 0.13, 0.22))],

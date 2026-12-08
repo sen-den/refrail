@@ -4503,6 +4503,94 @@ textarea {
   outline: none;
 }
 
+.files-count.warn {
+  color: var(--warn);
+  white-space: normal;
+}
+
+/* Find in files (src/files/FindInFiles.tsx), in place of the tree. */
+.fif {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.fif-box {
+  margin: 0 8px 6px;
+}
+
+.fif-box.bad {
+  border-color: var(--warn);
+}
+
+.fif-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  font-size: 12px;
+  padding-bottom: 12px;
+}
+
+.fif-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 2px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.fif-name {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.fif-dir {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--faint);
+}
+
+.fif-line {
+  display: flex;
+  gap: 8px;
+  padding: 1px 10px 1px 22px;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: pre;
+  cursor: pointer;
+}
+
+.fif-line:hover {
+  background: var(--hover);
+}
+
+.fif-line.selected {
+  background: var(--selected);
+  color: var(--on-selected);
+}
+
+.fif-no {
+  flex: none;
+  min-width: 28px;
+  text-align: right;
+  color: var(--faint);
+}
+
+.fif-line.selected .fif-no {
+  color: var(--on-selected-muted);
+}
+
+.fif-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .files-rows {
   position: relative;
 }
@@ -4725,6 +4813,72 @@ textarea {
   color: var(--on-hit) !important;
 }
 
+/* Syntax colors (src/syntax), on unless turned off in Appearance. */
+.t-kw {
+  color: var(--syn-kw);
+}
+
+.t-str {
+  color: var(--syn-str);
+}
+
+.t-com {
+  color: var(--syn-com);
+  font-style: italic;
+}
+
+.t-num {
+  color: var(--syn-num);
+}
+
+.t-fn {
+  color: var(--syn-fn);
+}
+
+.t-type {
+  color: var(--syn-type);
+}
+
+.t-const {
+  color: var(--syn-const);
+}
+
+.t-attr {
+  color: var(--syn-attr);
+}
+
+.t-tag {
+  color: var(--syn-tag);
+}
+
+.t-meta {
+  color: var(--syn-meta);
+}
+
+.t-var {
+  color: var(--syn-var);
+}
+
+/* "Show spaces and tabs": a dot per space, an arrow at a tab, over whatever marks the run. */
+.ws-sp {
+  background-image: radial-gradient(circle, var(--faint) 0.9px, transparent 1.4px) !important;
+  background-size: 1ch 100% !important;
+  background-repeat: repeat-x !important;
+  background-position: 0 50% !important;
+}
+
+.ws-tab {
+  position: relative;
+}
+
+.ws-tab::before {
+  content: "→";
+  position: absolute;
+  left: 1px;
+  color: var(--faint);
+  font-style: normal;
+}
+
 /* Match case and Regular expression, inside the find box. */
 .find-opt {
   flex: none;
@@ -4827,6 +4981,19 @@ textarea {
 
 .theme-row .segmented {
   justify-self: start;
+}
+
+.theme-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  color: var(--text);
+}
+
+.theme-checks label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
 }
 
 .theme-note {
