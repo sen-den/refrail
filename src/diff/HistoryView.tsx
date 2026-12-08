@@ -61,15 +61,19 @@ type Props = {
   github: GithubRepo | null;
   /** Lines picked in the diff shown, opened as their own history. */
   onLineHistory: (path: string, rev: string, from: number, to: number) => void;
+  /** Two revisions compared: every difference from the older to the newer, opened at the file. */
+  onCompare?: (from: string, to: string, path: string) => void;
 };
 
 /** A history as the list reads it: each entry, and for a lines' history its diff of the lines. */
 type Read = { entries: (HistoryEntry & { diff?: FileDiff })[]; more: boolean };
 
-export default function HistoryView({ repo, tab, onJump, onOpenCommit, github, onLineHistory }: Props) {
+export default function HistoryView({ repo, tab, onJump, onOpenCommit, github, onLineHistory, onCompare }: Props) {
   const [history, setHistory] = useState<Read | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [at, setAt] = useState(0);
+  /** A second revision, Ctrl+clicked, to compare with the selected one. */
+  const [second, setSecond] = useState<number | null>(null);
   const list = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ top: 0, height: 600 });
   /** When g was pressed alone, for Vim's g g. */
@@ -142,11 +146,17 @@ export default function HistoryView({ repo, tab, onJump, onOpenCommit, github, o
     rows.push(
       <div
         key={e.oid}
-        className={i === at ? "hist-row selected" : "hist-row"}
+        className={i === at ? "hist-row selected" : i === second ? "hist-row second" : "hist-row"}
         style={{ top: i * ROW }}
-        title={`${e.oid}\n${e.subject}\n${e.author} <${e.email}>`}
+        title={`${e.oid}\n${e.subject}\n${e.author} <${e.email}>\nCtrl+click a second revision to compare the two`}
         onMouseDown={(ev) => {
           if (ev.button !== 0) return;
+          if ((ev.ctrlKey || ev.metaKey) && onCompare) {
+            ev.preventDefault();
+            setSecond(i === at || i === second ? null : i);
+            return;
+          }
+          setSecond(null);
           select(i);
         }}
         onDoubleClick={() => onJump(e.oid, e.oid.slice(0, 8))}
@@ -174,6 +184,18 @@ export default function HistoryView({ repo, tab, onJump, onOpenCommit, github, o
             {displayPath(tab.path)}
             {tab.lines && `, ${tab.lines[0] === tab.lines[1] ? "line" : "lines"} ${linesText(tab.lines)} at ${shortRev(tab.rev)}`}
           </span>
+          {second !== null && entries[second] && entries[at] && onCompare && (
+            <button
+              className="diff-toggle on"
+              title="Every difference from the older of the two to the newer, opened at this file"
+              onClick={() => {
+                const [older, newer] = second > at ? [entries[second], entries[at]] : [entries[at], entries[second]];
+                onCompare(older.oid, newer.oid, newer.path);
+              }}
+            >
+              Compare these two
+            </button>
+          )}
           <span className="history-count">
             {history ? `${entries.length.toLocaleString()}${history.more ? "+" : ""} ${entries.length === 1 ? "commit" : "commits"}` : error ? "" : "Reading…"}
           </span>

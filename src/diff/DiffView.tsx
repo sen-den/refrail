@@ -21,6 +21,7 @@ import PictureDiff, { isPicturePatch } from "./PictureDiff";
 import { extendPick, picks, type LinePick } from "./links";
 import { moveLabel, movedLines, type MoveEnd } from "./moved";
 import { patchText } from "./patchText";
+import { useCommands } from "../commands";
 import type { Range } from "./words";
 
 // A Diff tab: the files of the comparison as a tree on the left, the chosen file's diff on the
@@ -754,6 +755,17 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
     if (y < box.scrollTop || y > box.scrollTop + box.clientHeight - 40) box.scrollTop = y - box.clientHeight / 3;
     row.querySelector(".find-hit.current")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [find.go]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The palette's diff commands, for the diff shown.
+  useCommands((id) => {
+    if (id === "diff.find") {
+      setFind((f) => ({ ...f, open: true }));
+      requestAnimationFrame(() => findBox.current?.select());
+    } else if (id === "diff.next" || id === "diff.previous") stepChange(id === "diff.next" ? 1 : -1);
+    else if (id === "diff.split" || id === "diff.unified") setViewer(id === "diff.split" ? "split" : "unified");
+    else if (id === "diff.collapse") setCollapse(!collapse[viewer]);
+    else if (id === "diff.blame") setBlameOn(!blameOn);
+    else if (id.startsWith("diff.ws.") && WHITESPACE.some((w) => w.value === id.slice(8))) setWhitespace(id.slice(8) as Whitespace);
+  });
   // Ctrl+F opens the find bar (with the selected text, when there is some on one line) and F3 steps.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

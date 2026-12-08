@@ -720,7 +720,7 @@ pub fn load(
 ) -> Result<(Graph, GraphSummary), GitError> {
     let started = Instant::now();
     let mut stream = log_command(filter).cwd(path).stream()?;
-    let commits = match parse_log(&mut stream) {
+    let commits = match parse_log(&mut stream, filter.first_parent) {
         Ok(commits) => commits,
         Err(message) => {
             let err = stream.output_error(message);
@@ -792,6 +792,13 @@ pub fn narrow_watched(
         if let Some(prefix) = filter.hash_prefix() {
             for row in commits.find_prefix(prefix) {
                 keep[row as usize] = true;
+            }
+        }
+    }
+    if filter.no_merges {
+        for (row, kept) in keep.iter_mut().enumerate() {
+            if commits.parents(row).len() > 1 {
+                *kept = false;
             }
         }
     }

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useMemo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import Toolbar from "./Toolbar";
@@ -9,6 +9,8 @@ import { BranchMenu, loadFavorites, pickTargets, type BranchActions } from "../b
 import { logDate } from "../format";
 import { CiMark } from "../github";
 import { useTheme } from "../theme/store";
+import { useCommands } from "../commands";
+import { useBookmarks } from "../bookmarks";
 import {
   NO_FILTER,
   type Ci,
@@ -287,6 +289,13 @@ export default function LogView({
     [resetCache],
   );
   const refresh = useCallback(() => setManual((m) => m + 1), []);
+  const bookmarkList = useBookmarks(repo.id);
+  const bookmarked = useMemo(() => new Map(bookmarkList.map((b) => [b.oid, b.mark])), [bookmarkList]);
+  // The palette's view commands: "log.view.hash" turns the hash column on or off.
+  useCommands((id) => {
+    const k = id.startsWith("log.view.") ? (id.slice(9) as keyof ViewOptions) : null;
+    if (k && k in view) changeView({ ...view, [k]: !view[k] });
+  });
 
   // The repo was opened again: the same view, its rows with fresh "new" marks.
   const markedFor = useRef(marks);
@@ -753,6 +762,7 @@ export default function LogView({
                   selected={sel.rows.has(i)}
                   mine={row ? isMine(row) : false}
                   ci={row ? ci.current.get(row.oid) : undefined}
+                  bookmark={row ? bookmarked.get(row.oid) : undefined}
                   github={github}
                   view={view}
                   columns={columns}
@@ -894,6 +904,8 @@ type RowProps = {
   selected: boolean;
   mine: boolean;
   ci: Ci | null | undefined;
+  /** The row's bookmark: its letter or digit, null for one without, undefined for none. */
+  bookmark: string | null | undefined;
   github: GithubRepo | null;
   view: ViewOptions;
   columns: string;
@@ -903,8 +915,9 @@ type RowProps = {
   onMenu: (e: React.MouseEvent<HTMLDivElement>, index: number) => void;
 };
 
-const LogRow = memo(function LogRow({ index, row, selected, mine, ci, github, view, columns, onRefMenu, onDown, onMove, onMenu }: RowProps) {
-  const cls = selected ? "lrow selected" : row?.inHead && view.tintCurrent ? "lrow current" : "lrow";
+const LogRow = memo(function LogRow({ index, row, selected, mine, ci, bookmark, github, view, columns, onRefMenu, onDown, onMove, onMenu }: RowProps) {
+  const base = selected ? "lrow selected" : row?.inHead && view.tintCurrent ? "lrow current" : "lrow";
+  const cls = view.dimMerges && row && row.parents > 1 ? `${base} merge-dim` : base;
   return (
     <div
       className={cls}
@@ -918,6 +931,11 @@ const LogRow = memo(function LogRow({ index, row, selected, mine, ci, github, vi
         {row?.unseen && (
           <span className="unseen-tag" title="New on origin since you last opened this repo">
             new
+          </span>
+        )}
+        {bookmark !== undefined && (
+          <span className="bm" title={bookmark ? `Bookmark ${bookmark}: Ctrl+${bookmark} or ' then ${bookmark} comes back here` : "Bookmarked (F11)"}>
+            {bookmark ?? "★"}
           </span>
         )}
         <span className="subject-text">{row?.subject}</span>

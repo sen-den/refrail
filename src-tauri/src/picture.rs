@@ -75,6 +75,25 @@ pub fn at_side(
     let Some(commit) = (if left { l } else { r }) else {
         return Ok(Picture::Absent);
     };
+    read(repo, commit, path)
+}
+
+/// The picture at `path` in a commit, for the Files tab.
+pub fn at_commit(repo: &Path, commit: &str, path: &str) -> Result<Picture, GitError> {
+    if !is_picture(path) {
+        return Err(refused(format!("not a picture: {path}")));
+    }
+    if path.is_empty() || path.contains(['\0', '\n']) {
+        return Err(refused(format!("not a path: {path:?}")));
+    }
+    if commit.is_empty() || commit.starts_with('-') || commit.contains(['\0', '\n', ':']) {
+        return Err(refused(format!("not a revision: {commit:?}")));
+    }
+    read(repo, commit, path)
+}
+
+/// The blob at `commit:path`, unless it is over the cap.
+fn read(repo: &Path, commit: &str, path: &str) -> Result<Picture, GitError> {
     let object = format!("{commit}:{path}");
     let size: u64 = git(["cat-file", "-s", &object])
         .cwd(repo)
@@ -102,6 +121,24 @@ mod tests {
             old_path: old.map(String::from),
             new_path: new.map(String::from),
         }]
+    }
+
+    #[test]
+    fn reads_a_picture_at_a_commit_and_refuses_options_and_text() {
+        let sb = Sandbox::new();
+        let repo = sb.repo("r");
+        let bytes: Vec<u8> = (0..=255u8).cycle().take(1000).collect();
+        std::fs::create_dir_all(repo.join("assets")).unwrap();
+        std::fs::write(repo.join("assets/logo.png"), &bytes).unwrap();
+        git_ok(&repo, &["add", "-A"]);
+        sb.git_timed(&repo, &["commit", "-q", "-m", "logo"]);
+        match at_commit(&repo, "HEAD", "assets/logo.png").unwrap() {
+            Picture::Bytes(b) => assert_eq!(b, bytes),
+            _ => panic!("expected the bytes"),
+        }
+        assert!(at_commit(&repo, "HEAD~1", "assets/logo.png").is_err());
+        assert!(at_commit(&repo, "--output=x", "assets/logo.png").is_err());
+        assert!(at_commit(&repo, "HEAD", "README.md").is_err());
     }
 
     #[test]

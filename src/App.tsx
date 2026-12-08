@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -21,18 +21,24 @@ import CatchUp from "./claude/CatchUp";
 import ClaudeDialog from "./claude/ClaudeDialog";
 import RootsDialog from "./RootsDialog";
 import ThemeDialog from "./theme/ThemeDialog";
-import { useTheme, useThemeSettings } from "./theme/store";
+import { getSettings, setSettings, SIZE_DEFAULT, SIZE_MAX, SIZE_MIN, useTheme, useThemeSettings, type ThemeMode } from "./theme/store";
+import Shortcuts from "./Shortcuts";
+import { sendCommand, typing } from "./commands";
+import { setCodePrefs, useCodePrefs } from "./codePrefs";
+import { byMark, setMark, setSubject, sorted, toggleBookmark, useBookmarks } from "./bookmarks";
+import { BookmarkList, MarkPrompt } from "./log/Bookmarks";
 import { presetById } from "./theme/presets";
 import GoTo from "./goto/GoTo";
 import FilesView, { type FilesRequest } from "./files/FilesView";
 import type { GoItem } from "./goto/match";
 import { colorId, type BranchActions } from "./branches";
 import { fileName } from "./FileTree";
-import { savedDateOrder } from "./log/ViewMenu";
+import { loadView, saveGraph, savedGraph, type ViewOptions } from "./log/ViewMenu";
 import {
   NO_FILTER,
   type BlameCommit,
   type BranchRef,
+  type CommitDetails,
   type DiffSpec,
   type Discovery,
   type FileChange,
@@ -70,6 +76,31 @@ function loadHidden(repoId: string): string[] {
 }
 /** "Log", "Files", "Stats", "Console", a Diff tab as `diff:<id>`, a History tab as `history:<id>` or a CI log as `log:<id>`. */
 type Tab = (typeof TABS)[number] | `diff:${number}` | `history:${number}` | `log:${number}`;
+
+/** Whether a tab closes: the diff, history and CI log tabs do. */
+const closable = (t: string) => !(TABS as readonly string[]).includes(t);
+
+/** The interface size of Appearance, kept within its range. */
+function zoom(size: number) {
+  const s = getSettings();
+  const to = Math.min(SIZE_MAX, Math.max(SIZE_MIN, size));
+  if (to !== s.uiSize) setSettings({ ...s, uiSize: to });
+}
+
+/** The Log's view menu as commands: the option, what turning it on says, and what turning it off says. */
+const VIEW_COMMANDS: [keyof ViewOptions, string, string][] = [
+  ["author", "show the author column", "hide the author column"],
+  ["date", "show the date column", "hide the date column"],
+  ["hash", "show the hash column", "hide the hash column"],
+  ["ci", "show the CI column", "hide the CI column"],
+  ["tagNames", "show tag names", "tags as icons only"],
+  ["longEdges", "draw long edges whole", "cut long edges into arrows"],
+  ["compactRefs", "compact references", "every label with its name"],
+  ["refsLeft", "labels before the subject", "labels at the right end"],
+  ["boldMine", "my commits in bold", "my commits plain"],
+  ["tintCurrent", "tint the current branch", "no tint for the current branch"],
+  ["dimMerges", "dim merge commits", "merge commits in full color"],
+];
 /** Diff tabs kept open at most; opening another closes the oldest. */
 const MAX_DIFF_TABS = 10;
 /** Places Back and Forward keep at most. */
@@ -267,7 +298,7 @@ export default function App() {
   const [version, setVersion] = useState(0);
   const [filter, setFilter] = useState<LogFilter>(() => {
     const last = localStorage.getItem(LAST_REPO);
-    return { ...NO_FILTER, hidden: last ? loadHidden(last) : [], dateOrder: savedDateOrder() };
+    return { ...NO_FILTER, hidden: last ? loadHidden(last) : [], ...savedGraph() };
   });
   const [refs, setRefs] = useState<Refs | null>(null);
   const [refsError, setRefsError] = useState<string | null>(null);
@@ -303,27 +334,55 @@ export default function App() {
   const [themeDialog, setThemeDialog] = useState(false);
   const closeOp = useCallback(() => setOp(null), []);
 
-  // "Go to anything": Ctrl+K anywhere, the K key whatever the keyboard layout. Dismissed, it
-  // gives the focus back to where it was.
+  // "Go to anything": Ctrl+K anywhere, the K key whatever the keyboard layout; Ctrl+Shift+P opens
+  // it as the command palette, with ">" typed. Dismissed, it gives the focus back to where it was.
   const [goTo, setGoTo] = useState(false);
+  const [goToStart, setGoToStart] = useState({ text: "", seq: 0 });
   const goBack = useRef<HTMLElement | null>(null);
   const goToOpen = useRef(false);
   goToOpen.current = goTo;
+  const openGoTo = useCallback((text: string) => {
+    if (!goToOpen.current) goBack.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setGoToStart((s) => ({ text, seq: s.seq + 1 }));
+    setGoTo(true);
+  }, []);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
-      if (e.code !== "KeyK" && e.key.toLowerCase() !== "k") return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const palette = e.shiftKey && (e.code === "KeyP" || e.key.toLowerCase() === "p");
+      const anything = !e.shiftKey && (e.code === "KeyK" || e.key.toLowerCase() === "k");
+      if (!palette && !anything) return;
       e.preventDefault();
-      if (goToOpen.current) {
-        document.querySelector<HTMLInputElement>(".goto-search input")?.select();
+      const box = document.querySelector<HTMLInputElement>(".goto-search input");
+      if (goToOpen.current && box && box.value.startsWith(">") === palette) {
+        box.select();
         return;
       }
-      goBack.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      setGoTo(true);
+      openGoTo(palette ? ">" : "");
     };
     window.addEventListener("keydown", key, true);
     return () => window.removeEventListener("keydown", key, true);
-  }, []);
+  }, [openGoTo]);
+  /** The shortcut sheet (F1), the panes hidden for the tabs (Ctrl+Shift+F12), a tab's right-click menu. */
+  const [sheet, setSheet] = useState(false);
+  const closeSheet = useCallback(() => setSheet(false), []);
+  const [maximized, setMaximized] = useState(false);
+  const [tabMenu, setTabMenu] = useState<{ x: number; y: number; tab: Tab } | null>(null);
+  const [markPrompt, setMarkPrompt] = useState<{ mode: "set" | "go"; oid?: string } | null>(null);
+  const [bookmarkList, setBookmarkList] = useState(false);
+  useEffect(() => {
+    if (!tabMenu) return;
+    const close = () => setTabMenu(null);
+    const escape = (e: KeyboardEvent) => e.key === "Escape" && close();
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", escape);
+    window.addEventListener("blur", close);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", escape);
+      window.removeEventListener("blur", close);
+    };
+  }, [tabMenu]);
   const closeGoTo = useCallback((picked: boolean) => {
     setGoTo(false);
     const back = goBack.current;
@@ -420,6 +479,7 @@ export default function App() {
   }, [refresh]);
 
   const selected = repos?.find((r) => r.id === selectedId) ?? null;
+  const repoBookmarks = useBookmarks(selected && !selected.error ? selected.id : null);
   const selectedPath = selected && !selected.error ? selected.path : null;
 
   // Claude Code: installed and signed in? Once; its dialog looks again.
@@ -548,7 +608,7 @@ export default function App() {
     localStorage.setItem(LAST_REPO, repo.id);
     setSelectedId(repo.id);
     setOp(null);
-    setFilter({ ...NO_FILTER, hidden: loadHidden(repo.id), dateOrder: savedDateOrder() });
+    setFilter({ ...NO_FILTER, hidden: loadHidden(repo.id), ...savedGraph() });
     setHighlight(null);
     setRefs(null);
     setSelection([]);
@@ -680,6 +740,15 @@ export default function App() {
     setDiffTabs((tabs) => tabs.map((t) => (t.id === id ? { ...t, spec, label: specLabel(spec), file: null, want: t.file?.path ?? t.want ?? null } : t)));
   }, []);
 
+  /** A file compared at two revisions (the Files tab's "Compare with…", a history's two rows): every difference, opened at the file. */
+  const onCompareFile = useCallback(
+    (from: string, to: string, path: string) => {
+      const spec: DiffSpec = { kind: "between", from, to };
+      openDiff(spec, null, specLabel(spec), path);
+    },
+    [openDiff],
+  );
+
   /** Two revisions compared: all differences from the left to the right. */
   const onBetween = useCallback((from: string, to: string) => {
     const spec: DiffSpec = { kind: "between", from, to };
@@ -696,6 +765,95 @@ export default function App() {
   // A Diff tab, the Files tab and the Stats tab take the details column too: the details
   // describe the log's selection. A project has no log of its own.
   const wide = diffActive || tab === "Files" || tab === "Stats" || projectScope !== null;
+
+  // The tabs in the bar's order. The diff, history and CI log tabs close; Log, Files, Stats and
+  // Console stay.
+  const tabOrder: Tab[] = projectScope
+    ? [...TABS]
+    : [...TABS, ...diffTabs.map((t): Tab => `diff:${t.id}`), ...historyTabs.map((t): Tab => `history:${t.id}`), ...logTabs.map((t): Tab => `log:${t.id}`)];
+  const closeTab = (t: Tab) => {
+    const [kind, id] = t.split(":");
+    if (kind === "diff") closeDiff(Number(id));
+    else if (kind === "history") closeHistory(Number(id));
+    else if (kind === "log") closeLog(Number(id));
+  };
+  /** Closes every closable tab but `keep`, which is then shown; with none, the Log is shown if the open tab closed. */
+  const closeTabs = (keep: Tab | null) => {
+    setDiffTabs((ts) => ts.filter((t) => `diff:${t.id}` === keep));
+    setHistoryTabs((ts) => ts.filter((t) => `history:${t.id}` === keep));
+    setLogTabs((ts) => ts.filter((t) => `log:${t.id}` === keep));
+    setTab(keep ?? (closable(tab) ? "Log" : tab));
+  };
+  const cycleTab = (by: 1 | -1) => {
+    const i = tabOrder.indexOf(tab);
+    setTab(tabOrder[(Math.max(i, 0) + by + tabOrder.length) % tabOrder.length]);
+  };
+  const openTabMenu = (e: ReactMouseEvent, t: Tab) => {
+    e.preventDefault();
+    setTabMenu({ x: e.clientX, y: e.clientY, tab: t });
+  };
+  /** A middle click closes a tab; its mouse-down would start the webview's scrolling. */
+  const middle = (t: Tab) => ({
+    onMouseDown: (e: ReactMouseEvent) => e.button === 1 && e.preventDefault(),
+    onAuxClick: (e: ReactMouseEvent) => e.button === 1 && closeTab(t),
+    onContextMenu: (e: ReactMouseEvent) => openTabMenu(e, t),
+  });
+  const keyActs = useRef({ closeTab, cycleTab, tab });
+  keyActs.current = { closeTab, cycleTab, tab };
+  /** The bookmark keys' actions, set once the render has them all. */
+  const bmKeys = useRef<{ toggle: () => void; prompt: (mode: "set" | "go") => void; list: () => void; go: (mark: string) => void } | null>(null);
+  // F1 or ? the sheet; Ctrl+= Ctrl+- Ctrl+0 the interface size; Ctrl+W, Ctrl+Tab and
+  // Ctrl+Shift+Tab the tabs; Ctrl+Shift+F12 maximize, as JetBrains' "Hide all tool windows".
+  // Bookmarks: F11, Ctrl+F11 or m, Shift+F11, Ctrl+1 to 9 and '.
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      const ctrl = (e.ctrlKey || e.metaKey) && !e.altKey;
+      const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
+      const a = keyActs.current;
+      const bm = bmKeys.current;
+      if ((e.key === "F1" && !ctrl && !e.altKey) || (e.key === "?" && !ctrl && !e.altKey && !typing(e.target))) {
+        e.preventDefault();
+        setSheet(true);
+      } else if (e.key === "F11" && bm && !e.altKey) {
+        e.preventDefault();
+        if (e.shiftKey) bm.list();
+        else if (ctrl) bm.prompt("set");
+        else bm.toggle();
+      } else if (plain && !e.shiftKey && (e.key === "m" || e.code === "KeyM") && bm && !typing(e.target)) {
+        bm.prompt("set");
+      } else if (plain && (e.key === "'" || e.code === "Quote") && !e.shiftKey && bm && !typing(e.target)) {
+        e.preventDefault();
+        bm.prompt("go");
+      } else if (!ctrl) {
+        return;
+      } else if (!e.shiftKey && /^Digit[1-9]$/.test(e.code) && bm) {
+        e.preventDefault();
+        bm.go(e.code.slice(5));
+      } else if (e.key === "F12" && e.shiftKey) {
+        e.preventDefault();
+        setMaximized((m) => !m);
+      } else if (e.key === "Tab") {
+        e.preventDefault();
+        a.cycleTab(e.shiftKey ? -1 : 1);
+      } else if (e.code === "Equal" || e.code === "NumpadAdd" || e.key === "=" || e.key === "+") {
+        e.preventDefault();
+        zoom(getSettings().uiSize + 1);
+      } else if (e.shiftKey) {
+        return;
+      } else if (e.code === "Minus" || e.code === "NumpadSubtract" || e.key === "-") {
+        e.preventDefault();
+        zoom(getSettings().uiSize - 1);
+      } else if (e.code === "Digit0" || e.code === "Numpad0") {
+        e.preventDefault();
+        zoom(SIZE_DEFAULT);
+      } else if (e.code === "KeyW" || e.key.toLowerCase() === "w") {
+        e.preventDefault();
+        if (closable(a.tab)) a.closeTab(a.tab);
+      }
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, []);
   const compareBase = COMPARE_BASES.map((b) => refs?.refs.find((r) => r.full === b)).find((r) => r !== undefined) ?? null;
   const onCompare = useCallback(
     (head: BranchRef) => {
@@ -906,19 +1064,158 @@ export default function App() {
         });
       }
     }
+    if (selected && !selected.error) {
+      for (const b of sorted(repoBookmarks)) {
+        const name = b.mark ? `bookmark ${b.mark}` : b.oid.slice(0, 8);
+        items.push({
+          key: `bookmark:${selected.id}:${b.oid}`,
+          kind: "bookmark",
+          label: `${b.mark ? `${b.mark} ` : ""}${b.subject || b.oid.slice(0, 8)}`,
+          detail: b.oid.slice(0, 8),
+          run: () => goActions.current.jumpIn(selected, b.oid, name),
+        });
+      }
+    }
     return items;
-  }, [goTo, repos, hidden, projects, selected, refs, discovery]);
+  }, [goTo, repos, hidden, projects, selected, refs, discovery, repoBookmarks]);
+
+  // Bookmarks on the open repo's commits: F11 on the selected one, a letter or digit with
+  // Ctrl+F11 or m, ' or Ctrl+digit to go to one, Shift+F11 to list them.
+  const bmRepo = selected && !selected.error && !projectScope ? selected : null;
+  const fillSubject = (repo: Repo, oid: string) =>
+    invoke<CommitDetails[]>("commit_details", { path: repo.path, oids: [oid] })
+      .then(([d]) => d && setSubject(repo.id, oid, d.message.split("\n")[0]))
+      .catch(() => {});
+  const goBookmark = (mark: string) => {
+    const b = bmRepo && byMark(bmRepo.id, mark);
+    if (b) onJump(b.oid, `bookmark ${mark}`);
+  };
+  bmKeys.current = bmRepo
+    ? {
+        toggle: () => {
+          const oid = selection[0];
+          if (tab !== "Log" || !oid) return;
+          toggleBookmark(bmRepo.id, oid, "");
+          fillSubject(bmRepo, oid);
+        },
+        prompt: (mode) => {
+          if (mode === "set" && (tab !== "Log" || !selection[0])) return;
+          setMarkPrompt({ mode, oid: mode === "set" ? selection[0] : undefined });
+        },
+        list: () => setBookmarkList(true),
+        go: goBookmark,
+      }
+    : null;
+
+  // The command palette's entries, built when the box opens; each runs after the box closed.
+  const code = useCodePrefs();
+  const cmdActs = useRef({ closeTab, closeTabs, cycleTab, goPlace, fetchRepos, scan, foldTree, tab, treeFolded, maximized, uiSize: 13 });
+  cmdActs.current = { closeTab, closeTabs, cycleTab, goPlace, fetchRepos, scan, foldTree, tab, treeFolded, maximized, uiSize: getSettings().uiSize };
+  const commands: GoItem[] = useMemo(() => {
+    if (!goTo) return [];
+    const a = cmdActs.current;
+    const repoOpen = !!selected && !selected.error && !projectScope;
+    const list: [id: string, label: string, keys: string | undefined, run: () => void][] = [];
+    const add = (id: string, label: string, keys: string | undefined, run: () => void) => list.push([id, label, keys, run]);
+    /** A command of a view that is drawn only once shown: shown first, then asked. */
+    const later = (show: Tab, id: string) => () => {
+      setTab(show);
+      window.setTimeout(() => sendCommand(id), 150);
+    };
+
+    add("anything", "Go to anything", "Ctrl+K", () => openGoTo(""));
+    add("sheet", "Keyboard shortcuts", "F1", () => setSheet(true));
+    for (const t of TABS) add(`tab.${t}`, t === "Stats" ? "Show Stats" : `Show the ${t === "Files" ? "Files tab" : t}`, undefined, () => setTab(t));
+    if (repoOpen) {
+      add("files.grep", "Find in files", "Ctrl+Shift+F", later("Files", "files.grep"));
+      add("files.filter", "Go to a file at the revision (filter the paths)", "Ctrl+P", later("Files", "files.filter"));
+      if (a.tab === "Files") {
+        add("files.previous", "The file's previous revision", "Alt+,", () => sendCommand("files.previous"));
+        add("files.next", "The file's next revision", "Alt+.", () => sendCommand("files.next"));
+      }
+    }
+    add("back", "Back", "Alt+←", () => a.goPlace(-1));
+    add("forward", "Forward", "Alt+→", () => a.goPlace(1));
+    add("tab.next", "Next tab", "Ctrl+Tab", () => a.cycleTab(1));
+    add("tab.previous", "Previous tab", "Ctrl+Shift+Tab", () => a.cycleTab(-1));
+    if (closable(a.tab)) add("tab.close", "Close the tab", "Ctrl+W", () => a.closeTab(a.tab));
+    if (tabOrder.some((t) => closable(t) && t !== a.tab)) add("tab.others", "Close the other tabs", undefined, () => a.closeTabs(closable(a.tab) ? a.tab : null));
+    if (tabOrder.some(closable)) add("tab.all", "Close all tabs", undefined, () => a.closeTabs(null));
+    add("maximize", a.maximized ? "Show the panes again" : "Maximize the tabs (hide the repos, branches and details)", "Ctrl+Shift+F12", () => setMaximized((m) => !m));
+    add("branches", a.treeFolded ? "Show the branches" : "Hide the branches", undefined, () => a.foldTree(!a.treeFolded));
+
+    add("zoom.in", `Zoom in: a larger interface (${a.uiSize} px now)`, "Ctrl+=", () => zoom(getSettings().uiSize + 1));
+    add("zoom.out", `Zoom out: a smaller interface (${a.uiSize} px now)`, "Ctrl+−", () => zoom(getSettings().uiSize - 1));
+    add("zoom.reset", `Zoom back to the default size (${SIZE_DEFAULT} px)`, "Ctrl+0", () => zoom(SIZE_DEFAULT));
+    const mode = (m: ThemeMode, label: string) => add(`theme.${m}`, label, undefined, () => setSettings({ ...getSettings(), mode: m }));
+    mode("dark", "Theme: dark");
+    mode("light", "Theme: light");
+    mode("system", "Theme: as the system");
+    add("appearance", "Appearance: theme, fonts, size", undefined, () => setThemeDialog(true));
+    add("syntax", code.syntax ? "Syntax colors off" : "Syntax colors on", undefined, () => setCodePrefs({ syntax: !code.syntax }));
+    add("whitespace", code.whitespace ? "Hide spaces and tabs" : "Show spaces and tabs", undefined, () => setCodePrefs({ whitespace: !code.whitespace }));
+
+    if (repoOpen) {
+      const bm = bmKeys.current;
+      if (a.tab === "Log" && selection[0]) {
+        add("bookmark", "Bookmark the selected commit, or no longer", "F11", () => bm?.toggle());
+        add("bookmark.mark", "Bookmark the selected commit with a letter or digit", "Ctrl+F11", () => bm?.prompt("set"));
+      }
+      add("bookmark.go", "Go to a bookmark by its letter or digit", "'", () => bm?.prompt("go"));
+      add("bookmark.list", "Bookmarks", "Shift+F11", () => bm?.list());
+    }
+    add("fetch", "Fetch all repos", undefined, () => a.fetchRepos(null));
+    add("rescan", "Rescan the root folders", undefined, () => a.scan());
+    add("roots", "Root folders", undefined, () => setRootsDialog(true));
+    add("github", "GitHub connection", undefined, () => setGhDialog(true));
+    add("claude", "Claude Code connection", undefined, () => setClaudeDialog(true));
+
+    if (repoOpen) {
+      const view = loadView();
+      const graph = (k: "firstParent" | "noMerges", turnOn: string, turnOff: string) =>
+        add(`log.${k}`, `Log: ${filter[k] ? turnOff : turnOn}`, undefined, () => {
+          setTab("Log");
+          saveGraph({ [k]: !filter[k] });
+          setFilter((f) => ({ ...f, [k]: !f[k] }));
+        });
+      graph("firstParent", "show first parent only", "show every parent");
+      graph("noMerges", "leave merge commits out", "show merge commits");
+      for (const [k, turnOn, turnOff] of VIEW_COMMANDS) {
+        add(`log.view.${k}`, `Log: ${view[k] ? turnOff : turnOn}`, undefined, () => {
+          setTab("Log");
+          sendCommand(`log.view.${k}`);
+        });
+      }
+    }
+    if (repoOpen && (a.tab.startsWith("diff:") || a.tab.startsWith("history:"))) {
+      add("diff.find", "Diff: find", "Ctrl+F", () => sendCommand("diff.find"));
+      add("diff.next", "Diff: next change", "F7", () => sendCommand("diff.next"));
+      add("diff.previous", "Diff: previous change", "Shift+F7", () => sendCommand("diff.previous"));
+      add("diff.split", "Diff: side by side", undefined, () => sendCommand("diff.split"));
+      add("diff.unified", "Diff: unified", undefined, () => sendCommand("diff.unified"));
+      add("diff.collapse", "Diff: fold or unfold the unchanged lines", undefined, () => sendCommand("diff.collapse"));
+      add("diff.blame", "Diff: blame on or off", undefined, () => sendCommand("diff.blame"));
+      add("diff.ws.keep", "Diff: do not ignore whitespace", undefined, () => sendCommand("diff.ws.keep"));
+      add("diff.ws.ignore", "Diff: ignore whitespace", undefined, () => sendCommand("diff.ws.ignore"));
+      add("diff.ws.ignoreLines", "Diff: ignore whitespace and blank lines", undefined, () => sendCommand("diff.ws.ignoreLines"));
+    }
+    return list.map(([id, label, keys, run]) => ({ key: `command:${id}`, kind: "command", label, detail: keys, run }));
+  }, [goTo]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <CiLogContext.Provider value={ciActions}>
     <div
-      className="app"
+      className={maximized ? "app maximized" : "app"}
       style={{
-        gridTemplateColumns: wide
-          ? `${railWidth}px 4px ${treeColumn}px 4px 1fr`
-          : `${railWidth}px 4px ${treeColumn}px 4px 1fr 4px ${detailsWidth}px`,
+        gridTemplateColumns: maximized
+          ? "minmax(0, 1fr)"
+          : wide
+            ? `${railWidth}px 4px ${treeColumn}px 4px 1fr`
+            : `${railWidth}px 4px ${treeColumn}px 4px 1fr 4px ${detailsWidth}px`,
       }}
     >
+      {/* Maximized, the panes are hidden, not dropped, so they come back as they were. */}
+      <div className="pane-group" hidden={maximized}>
       <RepoRail
         repos={repos}
         hidden={hidden}
@@ -960,18 +1257,25 @@ export default function App() {
         <section className="pane branches" />
       )}
       {treeFolded ? <div className="splitter" /> : <Splitter width={treeWidth} onWidth={setTreeWidth} />}
+      </div>
 
       <main className="pane center">
         <nav className="tabs">
           {TABS.map((t) => (
-            <button key={t} className={t === tab ? "tab active" : "tab"} onClick={() => setTab(t)}>
+            <button
+              key={t}
+              className={t === tab ? "tab active" : "tab"}
+              onClick={() => setTab(t)}
+              onDoubleClick={() => setMaximized((m) => !m)}
+              onContextMenu={(e) => openTabMenu(e, t)}
+            >
               {t}
             </button>
           ))}
           {projectScope && <span className="tab-scope">Project {projectScope.name}</span>}
           {!projectScope && diffTabs.map((t) => (
-            <span key={t.id} className={tab === `diff:${t.id}` ? "tab diff active" : "tab diff"} title={t.label}>
-              <button className="tab-name" onClick={() => setTab(`diff:${t.id}`)}>
+            <span key={t.id} className={tab === `diff:${t.id}` ? "tab diff active" : "tab diff"} title={t.label} {...middle(`diff:${t.id}`)}>
+              <button className="tab-name" onClick={() => setTab(`diff:${t.id}`)} onDoubleClick={() => setMaximized((m) => !m)}>
                 {diffTabTitle(t)}
               </button>
               <button className="tab-close" title="Close" onClick={() => closeDiff(t.id)}>
@@ -980,8 +1284,13 @@ export default function App() {
             </span>
           ))}
           {!projectScope && historyTabs.map((t) => (
-            <span key={t.id} className={tab === `history:${t.id}` ? "tab diff active" : "tab diff"} title={`${t.path}${t.lines ? `, lines ${t.lines[0]}–${t.lines[1]}` : ""} up to ${t.rev}`}>
-              <button className="tab-name" onClick={() => setTab(`history:${t.id}`)}>
+            <span
+              key={t.id}
+              className={tab === `history:${t.id}` ? "tab diff active" : "tab diff"}
+              title={`${t.path}${t.lines ? `, lines ${t.lines[0]}–${t.lines[1]}` : ""} up to ${t.rev}`}
+              {...middle(`history:${t.id}`)}
+            >
+              <button className="tab-name" onClick={() => setTab(`history:${t.id}`)} onDoubleClick={() => setMaximized((m) => !m)}>
                 {historyTabTitle(t, historyTabs)}
               </button>
               <button className="tab-close" title="Close" onClick={() => closeHistory(t.id)}>
@@ -990,8 +1299,8 @@ export default function App() {
             </span>
           ))}
           {!projectScope && logTabs.map((t) => (
-            <span key={t.id} className={tab === `log:${t.id}` ? "tab diff active" : "tab diff"} title={`${t.log.check.name} on ${t.log.oid.slice(0, 8)}`}>
-              <button className="tab-name" onClick={() => setTab(`log:${t.id}`)}>
+            <span key={t.id} className={tab === `log:${t.id}` ? "tab diff active" : "tab diff"} title={`${t.log.check.name} on ${t.log.oid.slice(0, 8)}`} {...middle(`log:${t.id}`)}>
+              <button className="tab-name" onClick={() => setTab(`log:${t.id}`)} onDoubleClick={() => setMaximized((m) => !m)}>
                 {ciLogTabTitle(t, logTabs)}
               </button>
               <button className="tab-close" title="Close" onClick={() => closeLog(t.id)}>
@@ -1054,6 +1363,7 @@ export default function App() {
               onHistory={openHistory}
               onLineHistory={openLineHistory}
               onShowPath={showPath}
+              onCompare={onCompareFile}
             />
           </div>
         )}
@@ -1123,7 +1433,7 @@ export default function App() {
             .filter((t) => tab === `history:${t.id}`)
             .map((t) => (
               <div key={t.id} className="tab-body">
-                <HistoryView repo={selected} tab={t} onJump={onJump} onOpenCommit={openBlamed} github={ghRepo} onLineHistory={openLineHistory} />
+                <HistoryView repo={selected} tab={t} onJump={onJump} onOpenCommit={openBlamed} github={ghRepo} onLineHistory={openLineHistory} onCompare={onCompareFile} />
               </div>
             ))}
         {selected &&
@@ -1137,6 +1447,7 @@ export default function App() {
               </div>
             ))}
       </main>
+      <div className="pane-group" hidden={maximized}>
       {!wide && <Splitter width={detailsWidth} onWidth={setDetailsWidth} invert />}
 
       {wide ? null : selected && !selected.error ? (
@@ -1153,6 +1464,53 @@ export default function App() {
         />
       ) : (
         <aside className="pane details" />
+      )}
+      </div>
+
+      {tabMenu && (
+        <div className="context-menu" style={{ left: tabMenu.x, top: tabMenu.y }} onMouseDown={(e) => e.stopPropagation()}>
+          <button
+            className="menu-item"
+            disabled={!closable(tabMenu.tab)}
+            onClick={() => {
+              closeTab(tabMenu.tab);
+              setTabMenu(null);
+            }}
+          >
+            Close<span className="menu-key">Ctrl+W</span>
+          </button>
+          <button
+            className="menu-item"
+            disabled={!tabOrder.some((t) => closable(t) && t !== tabMenu.tab)}
+            onClick={() => {
+              closeTabs(tabMenu.tab);
+              setTabMenu(null);
+            }}
+          >
+            Close others
+          </button>
+          <button
+            className="menu-item"
+            disabled={!tabOrder.some(closable)}
+            onClick={() => {
+              closeTabs(null);
+              setTabMenu(null);
+            }}
+          >
+            Close all
+          </button>
+          <div className="menu-separator" />
+          <button
+            className="menu-item"
+            onClick={() => {
+              setMaximized((m) => !m);
+              setTabMenu(null);
+            }}
+          >
+            {maximized ? "Show the panes" : "Maximize the tabs"}
+            <span className="menu-key">Ctrl+Shift+F12</span>
+          </button>
+        </div>
       )}
 
       {op && selected && !selected.error && (
@@ -1177,6 +1535,9 @@ export default function App() {
       {tokenFor && <WoodpeckerDialog server={tokenFor.server} onSaved={() => tokenFor.then?.()} onClose={() => setTokenFor(null)} />}
       {goTo && (
         <GoTo
+          key={goToStart.seq}
+          start={goToStart.text}
+          commands={commands}
           items={goItems}
           repo={selected && !selected.error ? selected : null}
           onFile={(path, head) => selected && goActions.current.showHistoryIn(selected, path, head)}
@@ -1187,6 +1548,24 @@ export default function App() {
       {claudeDialog && <ClaudeDialog status={claudeStatus} onStatus={setClaudeStatus} onClose={() => setClaudeDialog(false)} />}
       {rootsDialog && <RootsDialog onClose={() => setRootsDialog(false)} onSaved={scan} />}
       {themeDialog && <ThemeDialog onClose={() => setThemeDialog(false)} />}
+      {sheet && <Shortcuts onClose={closeSheet} />}
+      {markPrompt && bmRepo && (
+        <MarkPrompt
+          mode={markPrompt.mode}
+          oid={markPrompt.oid}
+          list={repoBookmarks}
+          onClose={() => setMarkPrompt(null)}
+          onPick={(mark) => {
+            setMarkPrompt(null);
+            if (markPrompt.mode === "go") goBookmark(mark);
+            else if (markPrompt.oid) {
+              setMark(bmRepo.id, markPrompt.oid, mark, "");
+              fillSubject(bmRepo, markPrompt.oid);
+            }
+          }}
+        />
+      )}
+      {bookmarkList && bmRepo && <BookmarkList repo={bmRepo} list={repoBookmarks} onJump={onJump} onClose={() => setBookmarkList(false)} />}
 
       <footer className="statusbar">
         <GitStatus />
@@ -1200,6 +1579,11 @@ export default function App() {
               <span className="warn"> · {discovery.watchErrors.length} not watched</span>
             )}
           </span>
+        )}
+        {maximized && (
+          <button className="status-item status-button" title="The repos, branches and details are hidden; click or press Ctrl+Shift+F12 to show them" onClick={() => setMaximized(false)}>
+            Panes hidden
+          </button>
         )}
         <ThemeItem onOpen={() => setThemeDialog(true)} />
         {appVersion && (

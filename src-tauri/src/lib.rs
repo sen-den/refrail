@@ -650,6 +650,23 @@ async fn file_text(
     .await
 }
 
+/// A picture's bytes at a commit, for the Files tab: empty when the commit has no such file.
+#[tauri::command]
+async fn file_picture(
+    path: String,
+    commit: String,
+    file: String,
+) -> Result<tauri::ipc::Response, String> {
+    blocking(move || {
+        match picture::at_commit(Path::new(&path), &commit, &file).map_err(|e| e.to_string())? {
+            picture::Picture::Bytes(bytes) => Ok(tauri::ipc::Response::new(bytes)),
+            picture::Picture::Absent => Ok(tauri::ipc::Response::new(Vec::new())),
+            picture::Picture::TooBig(size) => Err(picture::too_big(size)),
+        }
+    })
+    .await
+}
+
 /// Who wrote each line of a file at a commit, for the Files tab's blame column.
 #[tauri::command]
 async fn file_blame(
@@ -1501,6 +1518,7 @@ pub fn run() {
             repo_files,
             repo_tree,
             file_text,
+            file_picture,
             files_grep,
             file_blame,
             blame_previous,

@@ -1022,6 +1022,31 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
   - **The panel** (`src/files/FindInFiles.tsx`) takes the tree's place in the Files tab: Ctrl+Shift+F opens it with the selected text on one line, else the last search; the find bar's toggles (Aa, W, .*; Alt+C, W, R), and a box for the paths. Results by file with the folder and a count, each line with its number and the matches marked; its indent is dropped and, when the first match is far along, its start cut so the match shows. ↑ ↓, Page Up and Down, Enter or a click open the file at that line with the viewer's own find set to the text and on the first match from that line; Esc or Close goes back to the tree, Ctrl+P too. A search waits for typing to rest a quarter second. git's complaint about a bad expression shows in place of the count.
   - Whole word (W) joined the find bar too, in every viewer (`\b(?:…)\b`).
   - Checked in the sandbox build on `sigma`, screenshots in `output/phase39/`: "retake" 11 lines in 5 files at `main`, nothing at `v0.1`; whole word 8 lines in 4 (no `retake_count`, no "Retakes"); Aa with "RETAKE" 3 lines; the expression `retakes?\b.*\d` 3 lines; `*.py` 3 files, `!app` the other 2; "(unclosed" as an expression said git's complaint; ↓ ↓ Enter opened marks.py at line 18 with its find on that line's match ("4 of 5"); Esc gave the tree back. A match at a line's far end was out of sight in the narrow list and git's complaint began "-e option, '(unclosed':"; both were changed after and checked in phase 40's build.
+- [x] Phase 40: commands and keys (see From the editors).
+  - **The command palette** is Go to anything with `>` typed (VS Code's prefix), or opened by Ctrl+Shift+P; Ctrl+K and Ctrl+Shift+P switch between the two while it is open. About fifty commands, found the same way and with their keys beside them: the tabs, find in files and the path filter, Back and Forward, the tab keys, maximize, the branches pane, zoom, the theme's mode, Appearance, syntax colors and spaces and tabs, fetch and rescan, the root folders, the GitHub and Claude Code dialogs, each of the Log's view options (worded for what they will do: "Log: show the hash column"), and in a diff or a history its choices (viewer, folding, blame, whitespace, find, next and previous change). The app runs its own; a view's own choices go to the view shown through one event (`src/commands.ts`), so only the Log, the open diff or the Files tab acts on them.
+  - **The shortcut sheet** (`src/Shortcuts.tsx`): F1, or `?` outside a text box, lists every key by place (anywhere, the Log, diffs, the Files tab, histories), the keys of phases 41 and 43 included.
+  - **Zoom**: Ctrl+= (and Ctrl++, the keypad's +) and Ctrl+− step Appearance's interface size by a pixel within 12 to 16; Ctrl+0 goes back to 13.
+  - **Tabs**: Ctrl+W closes the open diff, history or CI log tab (Log, Files, Stats and Console stay); Ctrl+Tab and Ctrl+Shift+Tab go round the tabs in the bar's order; a middle click closes a tab; a tab's right-click menu has Close, Close others, Close all and Maximize.
+  - **Maximize**: Ctrl+Shift+F12 or a double click on a tab hides the repos, the branches and the details (kept, not dropped, so they come back as they were); the status bar says "Panes hidden" and a click there brings them back.
+  - Checked in the sandbox build on `sigma`, screenshots in `output/phase40/`: the palette opened with `>` and 38 commands; "larger" ran Zoom in (13 to 14 px), Ctrl+= twice reached 16 and a third stayed there, Ctrl+− 15, Ctrl+0 13; F1 and `?` opened the sheet with its five places and Esc closed it; with two diff tabs Ctrl+Tab from the last went round to the Log and Ctrl+Shift+Tab back twice to the first diff; Ctrl+W closed the open diff and did nothing on Stats; the Log tab's menu offered Close off, Close all closed both diffs, Close others on the first left it alone, a middle click closed the last; Ctrl+Shift+F12 hid the rail and a double click on the Log tab brought it back; "hash column" turned the hash column on and off; "find in files" opened the Files tab's search. Phase 39's two fixes held: a match at the end of a line shows after "…" ("…lf.retake else 0)") and a bad expression says "Not a valid pattern: missing closing parenthesis"; phase 44's commit that turned tabs into spaces showed five arrows on the left and none on the right side by side. The commands first said "Larger interface", which "zoom" did not find, and "Show the Stats"; both were reworded ("Zoom in: a larger interface", "Show Stats") and checked in phase 41's build.
+- [x] Phase 41: bookmarks (see From the editors), committed with phases 40, 42 and 43 as they share the palette and the keys.
+  - **Keys**: F11 bookmarks the selected commit, or no longer; Ctrl+F11, or `m` outside a text box, asks for a mark, a digit or a letter shown in a grid of the keys, the taken ones marked (a mark given to a second commit moves there, the first keeping a ★). Ctrl+1 to 9, or `'` then the mark, selects that commit; Shift+F11 lists the repo's bookmarks. The mark keys are read by their place on the keyboard, so `m`, `'` and the letters work on a Cyrillic layout too.
+  - **The row** shows the mark before the subject, ★ for a bookmark without one.
+  - **The list** (`src/log/Bookmarks.tsx`): marks first, then the newest; ↑ ↓ and Enter to jump, Delete to remove, Esc to close. It asks git which commits still exist (`commit_resolve`, fifty at a time) and lists a gone one as such, removable; a bookmark set where the subject was not known reads it then.
+  - Kept per repo by commit id in the webview's storage (`src/bookmarks.ts`), like the pins. Go to anything finds bookmarks by mark and subject; the palette has their four commands.
+  - Checked in the sandbox build on `sigma`, screenshots in `output/phase41/`: F11 put ★ on one row, `m` then `a` put A on a second, Ctrl+F11 then `3` put 3 on a third; Ctrl+3 and `'` then `a` each selected theirs from another row, the `'` prompt offering only the two marks in use; Shift+F11 listed the three, ↓ ↓ Delete removed the ★ and Esc closed the list; Go to anything found "A style: tabs.py…" for "a style"; after a reload the two marks were there. The keys by place were checked in the next build on a Ukrainian layout: `ь` then `ф` (KeyM, KeyA) moved A to another commit, `є` then `ф` (Quote) selected it.
+- [x] Phase 42: first parent only, no merges, merges dimmed (see From the editors), with phase 41.
+  - **First parent only** adds `--first-parent` to the walk and is part of the view's key; the parser keeps a commit's first parent only, so the lanes draw the trunk alone. A branch merged into the trunk still shows when its own ref is in the view, as `--all` walks it: with the Branch filter on the trunk it leaves.
+  - **No merge commits** drops the merges after the walk, as the other matching filters do, and their neighbors join by dotted edges.
+  - **Merge commits dimmed** is a Highlight in the view menu: their rows in the muted color.
+  - The two filters are kept beside the sort (`refrail.firstParent`, `refrail.noMerges`) and the toolbar says so ("first parent only, no merges ×", a click clears both). All three are in the palette.
+  - Checked in the sandbox build on `sigma`, screenshots in `output/phase42/`: with the Branch filter on `main`, first parent left 10 of 12 commits, the two of `feature/retakes` gone and the merge kept; no merges left 15 of 16 with dotted edges where the merge was; the dimmed merge row read rgb(134, 138, 145) against rgb(209, 211, 216); the toolbar's note cleared each.
+- [x] Phase 43: the Files tab's pictures, compare, revisions, and a history's two revisions (see From the editors), with phase 41.
+  - **Pictures**: a png, jpg, gif, webp, bmp, ico or svg in the Files viewer is drawn as phase 23 draws one side, on the checkerboard with its size (`file_picture`, the blob at the commit, refused for any other path or an option-like revision). An svg has Text and Picture in its bar, starting with the picture.
+  - **Compare with…** in the viewer's bar lists the branches, the remote branches, the tags and the file's latest revisions; a choice opens "All differences" from it to the viewer's commit, at the file.
+  - **Previous and next revision**: Alt+, and Alt+. (and ‹ › in the bar) move the viewer to the previous or next commit that changed the file, following renames and keeping the top line. The steps are read once from where stepping began; past the last the bar says "No older revision of marks.py." or "No newer revision: stepping began at b9cd0dc1."
+  - **A history's two revisions**: Ctrl+click a second row of a History tab (marked apart from the selected one) and "Compare these two" opens the file's diff between them, older on the left.
+  - Checked in the sandbox build on `sigma`, screenshots in `output/phase43/`: logo.png 64 × 40 px, icon.svg 32 × 32 px and its line of text, colored; on the branch that renamed marks.py to grades.py, Alt+, four times went grades.py at the tip, grades.py at the rename, marks.py at `2930b0a9` and `9343dde6`, then "No older revision of marks.py.", and Alt+. back to the tip and "No newer revision"; Compare with `v0.1` opened `v0.1..2f808f7a` at marks.py with 4 changes; in grades.py's history Ctrl+click on the third row and "Compare these two" opened `2930b0a9..b9cd0dc1` at grades.py, "renamed from app\marks.py", 1 change.
 
 ## From daily use after M2 (2026-12-01)
 
@@ -1484,7 +1509,7 @@ What fits is what helps read history, diffs and code faster, keyboard first, wit
 - A minimap: the stripe of phase 37 gives its use, where the changes and matches are, for a few pixels.
 - Markdown preview, inline blame at the cursor, CodeLens, "Not cherry-picked" highlighting, "Push all up to here", the working tree in the Files picker: each was weighed and left for use to ask for. The working tree is still in phase 20's "Left for later".
 
-### 35. Moving around the Log (2–2.5 hours)
+### 35. Moving around the Log (2–2.5 hours; done, see Progress)
 
 - **Parent and child**, as the JetBrains log's ← and →: ← selects the selected commit's first parent, → its child (of several, the one laid out nearest, as JetBrains does). A parent or child the view leaves out (a filter, a collapsed run) is reached through the dotted edge's other end; none says so in the log's notice.
 - **Back and Forward**, as PyCharm's Ctrl+Alt+← →, VS Code's Alt+← → and Vim's Ctrl+O and Ctrl+I, and the mouse's back and forward buttons:
@@ -1494,7 +1519,7 @@ What fits is what helps read history, diffs and code faster, keyboard first, wit
 - **Vim keys** in the log and in a history's list: j and k step, g g goes to the first row and G to the last, Ctrl+D and Ctrl+U half a page. `/` and Ctrl+L (JetBrains) put the cursor in the search box.
 - **Check.** On the sandbox's `theta`: ← walks a branch down to the root and → back up; a merge's → picks its child; Back after Go to anything returns to the commit before; Back after a diff tab returns to the Log; j, k, G, g g, `/`.
 
-### 36. Links in commit messages, co-authors, copy as patch (1.5–2 hours)
+### 36. Links in commit messages, co-authors, copy as patch (1.5–2 hours; done, see Progress)
 
 - **In the details pane's messages:**
   - An address (`https://…`) opens in the browser.
@@ -1509,13 +1534,13 @@ What fits is what helps read history, diffs and code faster, keyboard first, wit
   - Cut at 5 MB, saying so.
 - **Check.** A sandbox commit whose message has a URL, `#12`, the id of an earlier commit and a `Co-authored-by:` line: each link does its thing; the patch of two commits applies with `git am` in a throwaway clone.
 
-### 37. Find in diffs, and the change stripe (2–2.5 hours)
+### 37. Find in diffs, and the change stripe (2–2.5 hours; done, see Progress)
 
 - **Find** (Ctrl+F) in both diff viewers, in History tabs too, as the Files viewer has it: every match marked, the count, Enter or F3 to the next and Shift+Enter or Shift+F3 to the previous, Esc closes. Match case and regex toggles. Side-by-side looks in both sides; unified in every line it holds. Folded unchanged lines are not searched, and the bar says the count is of the lines shown.
 - **The stripe:** a narrow column beside the scrollbar of the side-by-side and unified viewers and of the Files viewer, as VS Code's overview ruler: each change in its color (added, removed, changed, moved), each find match in the accent, the view's place as a band. A click scrolls there.
 - **Check.** A long sandbox file with changes far apart: the stripe shows them, a click reaches each; a word found on both sides, stepping through all matches in both viewers.
 
-### 38. Syntax colors (3–4 hours)
+### 38. Syntax colors (3–4 hours; done, see Progress)
 
 - **What.** Code is colored in the Files viewer and both diff viewers: keywords, strings, comments, numbers, functions, types, constants, attributes and decorators, tags and property names.
 - **How.** A tokenizer written for refrail (`src/syntax/`), with no dependency: a small set of rules per language family, enough for the team's code and common files:
@@ -1527,7 +1552,7 @@ What fits is what helps read history, diffs and code faster, keyboard first, wit
 - Word marks (changed words) and moved-line colors stay as they are: syntax colors the text, the marks color the background.
 - **Check.** A sandbox file in each language family in the Files viewer, a Python and a TypeScript diff in both viewers, Default Dark and Default Light, Strong contrast; the theme cases pass.
 
-### 39. Find in files at a revision (2–2.5 hours)
+### 39. Find in files at a revision (2–2.5 hours; done, see Progress)
 
 - **What.** Ctrl+Shift+F in the Files tab (and from the palette) searches the files of the tab's revision, as Find in Files does: `git grep` at that commit, nothing read from disk.
   - Match case, whole word and regex toggles, and a path filter (a folder or a glob such as `*.py`).
@@ -1537,7 +1562,7 @@ What fits is what helps read history, diffs and code faster, keyboard first, wit
 - **Core.** `git grep -n -z --column -I --no-color [-i] [-w] [-F|-E] -e <text> <commit> -- <paths>`, through `git.rs` with `SLOW` and cancelled by a new search. Binary files are left out (`-I`).
 - **Check.** The sandbox: a word in three files at one revision and not at another; whole word and case; a regex; a path filter; Enter opens the line.
 
-### 40. Commands and keys (2–3 hours)
+### 40. Commands and keys (2–3 hours; done, see Progress)
 
 - **Command palette**: Ctrl+Shift+P, or `>` typed in Go to anything (VS Code's prefix), lists refrail's actions with their shortcuts, matched as Go to anything matches: the tabs, fetching and rescanning, the theme's mode and Appearance, zoom, the log's view options and filters of phase 42, the diff viewers' choices (viewer, blame, collapse unchanged, whitespace), the Files tab's find, the bookmarks, maximize, the shortcut sheet.
 - **Shortcut sheet**: F1, or `?` outside a text box, lists every key by place: anywhere, the Log, diffs, the Files tab, histories.
@@ -1546,7 +1571,7 @@ What fits is what helps read history, diffs and code faster, keyboard first, wit
 - **Maximize**: Ctrl+Shift+F12 (JetBrains' "Hide all tool windows") or a double-click on a tab hides the rail, the branch strip and the details, and again shows them.
 - **Check.** Each command from the palette does what it names; the sheet lists the keys that exist; zoom; tab keys and menu; maximize and back.
 
-### 41. Bookmarks (1.5 hours)
+### 41. Bookmarks (1.5 hours; done, see Progress)
 
 - **What.** A commit can be bookmarked, as in JetBrains' Bookmarks and Vim's marks:
   - F11 toggles a bookmark on the selected commit; Ctrl+F11, or `m` then a letter or digit, gives it that mnemonic.
@@ -1555,7 +1580,7 @@ What fits is what helps read history, diffs and code faster, keyboard first, wit
   - Kept per repo by commit id in the webview's storage. A bookmark whose commit is gone (a branch rewritten) is listed as such and can be removed.
 - **Check.** Mark two commits, jump between them by key, list them, restart and find them kept.
 
-### 42. First parent only, no merges, merges dimmed (1–1.5 hours)
+### 42. First parent only, no merges, merges dimmed (1–1.5 hours; done, see Progress)
 
 - **What.** The log's view menu gains the JetBrains graph options:
   - "Show first parent only" (`--first-parent`): a merge's other parents leave the log.
@@ -1564,7 +1589,7 @@ What fits is what helps read history, diffs and code faster, keyboard first, wit
   - Both filters are part of the view's key, kept with the sort, and say so in the toolbar.
 - **Check.** `theta` with a merged branch: first parent shows the trunk alone; no merges drops the merge; dimmed merges.
 
-### 43. The Files tab: pictures, compare, revisions; two revisions from a history (2–2.5 hours)
+### 43. The Files tab: pictures, compare, revisions; two revisions from a history (2–2.5 hours; done, see Progress)
 
 - **Pictures** in place of "Binary file": a png, jpg, gif, webp, bmp, ico or svg is shown as phase 23 shows one side, on a checkerboard with its dimensions and size, through `<img>` from a blob URL.
 - **Compare with…** in the Files viewer: the picker of phase 21 chooses a branch, tag or commit; the tab compares the file at that revision with the file at the tab's revision ("All differences"), opened at the file.
@@ -1572,7 +1597,7 @@ What fits is what helps read history, diffs and code faster, keyboard first, wit
 - **A history's two revisions:** Ctrl+click a second row in a History tab and "Compare these two" opens the file's diff between them, older on the left.
 - **Check.** A sandbox png and svg; the file compared with `main`; stepping back and forward through `marks.py`'s revisions under both names; two rows of its history compared.
 
-### 44. Show whitespace (1 hour)
+### 44. Show whitespace (1 hour; done, see Progress)
 
 - **What.** A "Show whitespace" toggle in the diff toolbar and the Files viewer, remembered: spaces as faint dots and tabs as faint arrows, at their own width, so a whitespace-only change can be seen.
 - **Check.** A sandbox change of indentation from tabs to spaces: both viewers show it.

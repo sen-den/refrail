@@ -14,6 +14,7 @@ import { hitPaint, Painted } from "../paint";
 import Stripe, { type StripeMark } from "../Stripe";
 import { langOf, MAX_SYNTAX_LINES, tokenize, wsPaint } from "../syntax";
 import { useCodePrefs } from "../codePrefs";
+import { FilePicture, isPicture } from "../diff/PictureDiff";
 
 // A file of the Files tab, read only: its lines as the revision has them, the rows in view
 // drawn, with line numbers, blame behind a toggle, its own find (Ctrl+F), go to line (Ctrl+G),
@@ -53,6 +54,12 @@ type Props = {
   onPrevious: (to: BlamePrevious) => void;
   /** A line opened from find in files: the find opens with its text, at the match on that line. */
   findSeed?: { q: FindQuery; line: number; seq: number } | null;
+  /** The file's previous (1) or next (-1) revision, and what stepping last said. */
+  onStep?: (by: 1 | -1) => void;
+  stepNote?: string | null;
+  /** "Compare with…": the revisions offered, by group, and the one picked. */
+  compareChoices?: { group: string; items: { value: string; label: string }[] }[];
+  onCompare?: (other: string) => void;
 };
 
 type Pick = { from: number; to: number };
@@ -68,6 +75,8 @@ const NO_QUERY: FindQuery = { query: "", matchCase: false, regex: false };
 export default function FileViewer(props: Props) {
   const { repo, commit, revLabel, entry, target, topLine, onTopLine, active, blameOn, onBlame, github } = props;
   const [whole, setWhole] = useState(false);
+  /** An svg is shown as its picture until its text is asked for. */
+  const [svgText, setSvgText] = useState(false);
   const [text, setText] = useState<FileText | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [blame, setBlame] = useState<FileBlame | null>(null);
@@ -415,6 +424,7 @@ export default function FileViewer(props: Props) {
   if (entry.kind === "module") body = <p className="placeholder">A submodule: another repository's history, with nothing to read here.</p>;
   else if (error) body = <p className="placeholder">{error}</p>;
   else if (!text) body = <p className="placeholder">Reading {baseName(entry.path)}…</p>;
+  else if (isPicture(entry.path) && (text.binary || !svgText)) body = <FilePicture repoPath={repo.path} commit={commit} path={entry.path} />;
   else if (text.binary) body = <p className="placeholder">Binary file, {size(text.size)}.</p>;
   else if (lines.length === 0) body = <p className="placeholder">Empty file.</p>;
   else
@@ -460,6 +470,42 @@ export default function FileViewer(props: Props) {
               Blame{blameOn && !blame && !blameError ? "…" : ""}
             </button>
           )}
+          {text && !text.binary && isPicture(entry.path) && (
+            <button className="diff-toggle" title={svgText ? "Show the picture" : "Show the svg's text"} onClick={() => setSvgText((t) => !t)}>
+              {svgText ? "Picture" : "Text"}
+            </button>
+          )}
+          {props.onStep && (
+            <span className="fv-steps">
+              <button className="tool-icon" title="The previous revision: the commit before that changed this file (Alt+,)" onClick={() => props.onStep?.(1)}>
+                ‹
+              </button>
+              <button className="tool-icon" title="The next revision: the commit after that changed this file (Alt+.)" onClick={() => props.onStep?.(-1)}>
+                ›
+              </button>
+            </span>
+          )}
+          {props.compareChoices && (
+            <select
+              className="fv-compare"
+              value=""
+              title={`Every difference between another revision and ${revLabel}, opened at this file`}
+              onChange={(e) => e.target.value && props.onCompare?.(e.target.value)}
+            >
+              <option value="">Compare with…</option>
+              {props.compareChoices
+                .filter((g) => g.items.length > 0)
+                .map((g) => (
+                  <optgroup key={g.group} label={g.group}>
+                    {g.items.map((c) => (
+                      <option key={c.value} value={c.value}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+            </select>
+          )}
           <button className="diff-toggle" title={`The commits that changed ${displayPath(entry.path)} up to ${revLabel}, following renames`} onClick={() => props.onHistory(entry.path, commit)}>
             History
           </button>
@@ -470,6 +516,7 @@ export default function FileViewer(props: Props) {
             Copy path
           </button>
         </div>
+        {props.stepNote && <div className="fv-note warn">{props.stepNote}</div>}
         {entry.kind === "link" && text && <div className="fv-note">A symbolic link: its content is the path it points to.</div>}
         {text && (text.leftOut > 0 || text.longLines > 0) && (
           <div className="fv-note warn">

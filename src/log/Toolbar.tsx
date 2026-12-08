@@ -4,7 +4,7 @@ import Dropdown from "./Dropdown";
 import { isoDate } from "../format";
 import type { Author, GraphSummary, Identity, LogFilter, OpRequest, Refs, Repo, SearchIn } from "../types";
 import { laneCss } from "../branches";
-import ViewMenu, { saveDateOrder, type ViewOptions } from "./ViewMenu";
+import ViewMenu, { saveGraph, type ViewOptions } from "./ViewMenu";
 
 // The JetBrains log toolbar: a text-or-hash search with regex (.*) and case (Cc) toggles, then
 // Branch, User, Date and Paths filters, and the view toggles on the right.
@@ -189,13 +189,25 @@ export default memo(function Toolbar(props: Props) {
       >
         {filter.collapseLinear ? "⇳" : "⇕"}
       </button>
+      {(filter.firstParent || filter.noMerges) && (
+        <button
+          className="graph-note"
+          title="The view menu leaves part of the graph out; click to show it all again"
+          onClick={() => {
+            saveGraph({ firstParent: false, noMerges: false });
+            onFilter({ ...filter, firstParent: false, noMerges: false });
+          }}
+        >
+          {[filter.firstParent && "first parent only", filter.noMerges && "no merges"].filter(Boolean).join(", ")} ×
+        </button>
+      )}
       <ViewMenu
         view={props.view}
         onView={props.onView}
-        dateOrder={filter.dateOrder}
-        onDateOrder={(on) => {
-          saveDateOrder(on);
-          if (on !== filter.dateOrder) onFilter({ ...filter, dateOrder: on });
+        graph={{ dateOrder: filter.dateOrder, firstParent: filter.firstParent, noMerges: filter.noMerges }}
+        onGraph={(change) => {
+          saveGraph(change);
+          if (Object.entries(change).some(([k, on]) => filter[k as "dateOrder"] !== on)) onFilter({ ...filter, ...change });
         }}
       />
     </div>

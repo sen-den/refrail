@@ -62,6 +62,11 @@ pub struct LogFilter {
     /// Commits in date order (`git log --date-order`) instead of the topological order that
     /// keeps each branch's commits together, the JetBrains log's IntelliSort.
     pub date_order: bool,
+    /// Only each commit's first parent is walked (`git log --first-parent`), so a merge's other
+    /// parents leave the log, as the JetBrains log's "Show first parent only".
+    pub first_parent: bool,
+    /// Merge commits left out of the view, their neighbours joined by dotted edges.
+    pub no_merges: bool,
 }
 
 impl LogFilter {
@@ -72,6 +77,7 @@ impl LogFilter {
             paths: self.paths.clone(),
             hidden: self.hidden.clone(),
             date_order: self.date_order,
+            first_parent: self.first_parent,
             ..Default::default()
         }
     }
@@ -169,6 +175,9 @@ impl LogFilter {
         }
         if !self.paths.is_empty() {
             args.push("--parents".into());
+        }
+        if self.first_parent {
+            args.push("--first-parent".into());
         }
         args.push("--end-of-options".into());
         args.extend(self.branches.iter().cloned());
@@ -443,6 +452,65 @@ mod tests {
 
     fn subjects(g: &Graph) -> Vec<&str> {
         (0..g.len()).map(|r| g.commits.subject(r)).collect()
+    }
+
+    /// main: one - two - merge of side (s1) - three.
+    fn merged_repo(sb: &Sandbox) -> std::path::PathBuf {
+        let repo = sb.repo("merged");
+        let commit = |m: &str| sb.git_timed(&repo, &["commit", "-q", "--allow-empty", "-m", m]);
+        commit("one");
+        git_ok(&repo, &["checkout", "-q", "-b", "side"]);
+        commit("s1");
+        git_ok(&repo, &["checkout", "-q", "main"]);
+        commit("two");
+        sb.git_timed(
+            &repo,
+            &["merge", "-q", "--no-ff", "side", "-m", "merge side"],
+        );
+        commit("three");
+        git_ok(&repo, &["branch", "-q", "-D", "side"]);
+        repo
+    }
+
+    #[test]
+    fn first_parent_drops_a_merges_other_parents_and_no_merges_drops_merges() {
+        let sb = Sandbox::new();
+        let repo = merged_repo(&sb);
+        assert_eq!(
+            subjects(&view(&repo, &LogFilter::default())),
+            ["three", "merge side", "s1", "two", "one", "initial"]
+        );
+        let first = view(
+            &repo,
+            &LogFilter {
+                first_parent: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            subjects(&first),
+            ["three", "merge side", "two", "one", "initial"]
+        );
+        // git still prints both parents of the merge; only the first is kept.
+        assert_eq!(first.commits.parents(1).len(), 1);
+        assert_eq!(first.commits.parents(1)[0].down, 2);
+        let no_merges = view(
+            &repo,
+            &LogFilter {
+                no_merges: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            subjects(&no_merges),
+            ["three", "s1", "two", "one", "initial"]
+        );
+        // three's parent was the merge: a dotted edge now.
+        assert!(
+            no_merges
+                .commits
+                .is_dotted(no_merges.commits.edge_ids(0).start)
+        );
     }
 
     #[test]

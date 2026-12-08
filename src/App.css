@@ -5119,3 +5119,213 @@ textarea {
   padding-bottom: 6px;
   border-top: 1px solid var(--border);
 }
+
+/* Phase 40: the panes hidden for the tabs, the tab menu's keys, the palette's keys, the shortcut sheet */
+
+.pane-group {
+  display: contents;
+}
+
+.pane-group[hidden] {
+  display: none;
+}
+
+.menu-key {
+  float: right;
+  margin-left: 24px;
+  color: var(--muted);
+}
+
+.goto-keys {
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.shortcuts {
+  width: min(820px, 94vw);
+}
+
+.shortcuts-body {
+  columns: 2 360px;
+  column-gap: 28px;
+}
+
+.shortcuts-body section {
+  break-inside: avoid;
+  margin-bottom: 12px;
+}
+
+.shortcuts-body h3 {
+  margin: 4px 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.shortcuts-body dl {
+  margin: 0;
+}
+
+.shortcut {
+  display: grid;
+  grid-template-columns: minmax(0, 46%) minmax(0, 1fr);
+  gap: 12px;
+  padding: 3px 0;
+  border-bottom: 1px solid var(--popup-line);
+}
+
+.shortcut dt {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text);
+}
+
+.shortcut dd {
+  margin: 0;
+  color: var(--muted);
+}
+
+/* Phase 42: merges dimmed, and the toolbar's note of a graph left partly out */
+
+.lrow.merge-dim:not(.selected) .subject-text,
+.lrow.merge-dim:not(.selected) .c-author,
+.lrow.merge-dim:not(.selected) .c-date {
+  color: var(--muted);
+}
+
+.graph-note {
+  flex: none;
+  padding: 1px 8px;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  background: none;
+  color: var(--link);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+/* Phase 41: bookmarks */
+
+.bm {
+  flex: none;
+  display: inline-block;
+  min-width: 14px;
+  height: 14px;
+  margin-right: 6px;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 14px;
+  text-align: center;
+  vertical-align: 1px;
+}
+
+.mark-prompt {
+  width: min(520px, 92vw);
+}
+
+.mark-grid {
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  gap: 4px;
+  margin: 4px 0 10px;
+}
+
+.mark-key {
+  height: 28px;
+  border: 1px solid var(--popup-border);
+  border-radius: 4px;
+  background: none;
+  font-family: var(--mono);
+  cursor: pointer;
+}
+
+.mark-key:hover:not(:disabled) {
+  background: var(--menu-hover);
+}
+
+.mark-key.used {
+  border-color: var(--accent);
+  color: var(--link);
+}
+
+.mark-key.this {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.mark-key:disabled {
+  color: var(--faint);
+  cursor: default;
+}
+
+.bookmark-list {
+  width: min(680px, 92vw);
+}
+
+.bm-rows {
+  outline: none;
+  min-height: 80px;
+}
+
+.bm-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.bm-row.selected {
+  background: var(--menu-hover);
+}
+
+.bm-row .bm {
+  margin-right: 0;
+}
+
+.bm-subject {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.bm-gone {
+  color: var(--warn, var(--muted));
+  font-size: 11px;
+}
+
+/* Phase 43: the Files tab's picture, revision steps and compare; a history's second revision */
+
+.pic-side.file-pic {
+  margin: 16px;
+  align-self: flex-start;
+}
+
+.fv-steps {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.fv-compare {
+  max-width: 150px;
+  padding: 2px 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.hist-row.second {
+  background: var(--menu-hover);
+  box-shadow: inset 3px 0 0 var(--accent);
+}

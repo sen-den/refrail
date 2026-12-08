@@ -24,7 +24,7 @@ fn main() {
             .stream()
             .map_err(|e| e.to_string())
             .and_then(|mut stream| {
-                let commits = graph::parse_log(&mut stream)?;
+                let commits = graph::parse_log(&mut stream, false)?;
                 stream.finish().map_err(|e| e.to_string())?;
                 Ok(commits)
             });

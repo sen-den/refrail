@@ -48,8 +48,9 @@ pub fn log_command(filter: &LogFilter) -> Git {
     git::git(args).timeout(git::SLOW)
 }
 
-/// Parses the log output record by record as it arrives.
-pub fn parse_log(reader: &mut impl BufRead) -> Result<Commits, String> {
+/// Parses the log output record by record as it arrives. With `first_parent`, a merge keeps its
+/// first parent only: `--first-parent` walks one parent, but `%P` still names them all.
+pub fn parse_log(reader: &mut impl BufRead, first_parent: bool) -> Result<Commits, String> {
     let mut builder = CommitsBuilder::new();
     let mut fields: [Vec<u8>; FIELDS] = Default::default();
     let mut filled = 0;
@@ -70,9 +71,15 @@ pub fn parse_log(reader: &mut impl BufRead) -> Result<Commits, String> {
             filled = 0;
             let text = |i: usize| String::from_utf8_lossy(&fields[i]);
             let time = text(4).trim().parse::<i64>().unwrap_or(0);
+            let all_parents = text(1);
+            let parents = if first_parent {
+                all_parents.split(' ').next().unwrap_or("")
+            } else {
+                &all_parents
+            };
             builder.push(Record {
                 oid: &text(0),
-                parents: &text(1),
+                parents,
                 author: &text(2),
                 email: &text(3),
                 time,
@@ -175,7 +182,7 @@ mod tests {
         let text = format!(
             "{a}\0{b}\0Ann\0ann@x\01700000000\0HEAD -> refs/heads/main\0second\0{b}\0\0Ann\0ann@x\01699999999\0\0first\0"
         );
-        let commits = parse_log(&mut text.as_bytes()).unwrap();
+        let commits = parse_log(&mut text.as_bytes(), false).unwrap();
         assert_eq!(commits.len(), 2);
         assert_eq!(commits.subject(0), "second");
         assert_eq!(commits.time(1), 1_699_999_999);
@@ -183,9 +190,14 @@ mod tests {
         assert_eq!(commits.refs(0)[0].1.name, "main");
 
         let with_newline = format!("{text}\n");
-        assert_eq!(parse_log(&mut with_newline.as_bytes()).unwrap().len(), 2);
-        assert!(parse_log(&mut &text.as_bytes()[..text.len() - 8]).is_err());
-        assert_eq!(parse_log(&mut "".as_bytes()).unwrap().len(), 0);
+        assert_eq!(
+            parse_log(&mut with_newline.as_bytes(), false)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(parse_log(&mut &text.as_bytes()[..text.len() - 8], false).is_err());
+        assert_eq!(parse_log(&mut "".as_bytes(), false).unwrap().len(), 0);
     }
 
     /// main:    A - B - C - M      (M merges feature)

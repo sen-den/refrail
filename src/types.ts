@@ -76,6 +76,10 @@ export type LogFilter = {
   expanded: [string, string][];
   /** Date order (git log --date-order) instead of IntelliSort (--topo-order). */
   dateOrder: boolean;
+  /** Each merge's first parent only (git log --first-parent). */
+  firstParent: boolean;
+  /** Merge commits left out, their neighbors joined by dotted edges. */
+  noMerges: boolean;
 };
 
 /** Messages (--grep), text added or removed (-S), or changed lines matching (-G). */
@@ -99,6 +103,8 @@ export const NO_FILTER: LogFilter = {
   collapseRuns: [],
   expanded: [],
   dateOrder: false,
+  firstParent: false,
+  noMerges: false,
 };
 
 export type GraphSummary = {

@@ -57,15 +57,41 @@ type SideProps = {
 };
 
 function PictureSide({ repoPath, spec, sections, section, left, path }: SideProps) {
-  const [shown, setShown] = useState<Shown>({ state: "loading" });
   const key = JSON.stringify([repoPath, spec, sections, section, left, path]);
+  const label = left ? "Before" : "After";
+  if (!path)
+    return (
+      <div className={`pic-side ${left ? "left" : "right"} none`}>
+        <div className="pic-label">{label}</div>
+        <p className="pic-note">{left ? "Added here" : "Deleted here"}</p>
+      </div>
+    );
+  return (
+    <div className={`pic-side ${left ? "left" : "right"}`}>
+      <div className="pic-label">{label}</div>
+      <Picture id={key} path={path} read={() => invoke<ArrayBuffer | number[]>("diff_picture", { path: repoPath, spec, sections, section, left, file: path })} />
+    </div>
+  );
+}
+
+/** A file's picture at a commit, for the Files tab, in place of "Binary file". */
+export function FilePicture({ repoPath, commit, path }: { repoPath: string; commit: string; path: string }) {
+  return (
+    <div className="pic-side file-pic">
+      <Picture id={`${repoPath}:${commit}:${path}`} path={path} read={() => invoke<ArrayBuffer | number[]>("file_picture", { path: repoPath, commit, file: path })} />
+    </div>
+  );
+}
+
+/** A picture read by `read` (again when `id` changes), on the checkerboard with its size. */
+function Picture({ id, path, read }: { id: string; path: string; read: () => Promise<ArrayBuffer | number[]> }) {
+  const [shown, setShown] = useState<Shown>({ state: "loading" });
 
   useEffect(() => {
-    if (!path) return;
     let cancelled = false;
     let url: string | null = null;
     setShown({ state: "loading" });
-    invoke<ArrayBuffer | number[]>("diff_picture", { path: repoPath, spec, sections, section, left, file: path })
+    read()
       .then((body) => {
         if (cancelled) return;
         const bytes = body instanceof ArrayBuffer ? body : new Uint8Array(body).buffer;
@@ -78,20 +104,11 @@ function PictureSide({ repoPath, spec, sections, section, left, path }: SideProp
       cancelled = true;
       if (url) URL.revokeObjectURL(url);
     };
-    // The key holds everything read.
-  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+    // The id holds everything read.
+  }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const label = left ? "Before" : "After";
-  if (!path)
-    return (
-      <div className={`pic-side ${left ? "left" : "right"} none`}>
-        <div className="pic-label">{label}</div>
-        <p className="pic-note">{left ? "Added here" : "Deleted here"}</p>
-      </div>
-    );
   return (
-    <div className={`pic-side ${left ? "left" : "right"}`}>
-      <div className="pic-label">{label}</div>
+    <>
       {shown.state === "loading" && <p className="pic-note">Reading the picture…</p>}
       {shown.state === "empty" && <p className="pic-note">An empty file.</p>}
       {shown.state === "error" && <p className="pic-note warn">{shown.message}</p>}
@@ -118,7 +135,7 @@ function PictureSide({ repoPath, spec, sections, section, left, path }: SideProp
           </div>
         </>
       )}
-    </div>
+    </>
   );
 }
 

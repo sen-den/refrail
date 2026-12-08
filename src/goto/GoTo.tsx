@@ -4,7 +4,8 @@ import { rank, SHOWN, type GoItem, type Ranked } from "./match";
 import type { CommitDetails } from "../types";
 
 // "Go to anything" (Ctrl+K): repos and projects, the open repo's branches, tags and HEAD's
-// files, and a commit by the start of its id, found as you type.
+// files, and a commit by the start of its id, found as you type. Typed after ">" (or opened by
+// Ctrl+Shift+P), the box is the command palette: refrail's commands, found the same way.
 
 const RECENT_KEY = "goto.recent";
 const RECENT_KEPT = 20;
@@ -35,11 +36,17 @@ const KIND: Record<GoItem["kind"], string> = {
   tag: "tag",
   file: "file",
   commit: "commit",
+  command: "command",
+  bookmark: "bookmark",
 };
 
 type Props = {
   /** Repos, projects, and the open repo's branches and tags. */
   items: GoItem[];
+  /** The palette's commands, found after ">". */
+  commands: GoItem[];
+  /** What the box opens with: ">" for the palette. */
+  start?: string;
   /** The open repo, whose files and commits the box finds too. */
   repo: { id: string; name: string; path: string } | null;
   onFile: (path: string, head: string) => void;
@@ -48,8 +55,8 @@ type Props = {
   onClose: (picked: boolean) => void;
 };
 
-export default function GoTo({ items, repo, onFile, onCommit, onClose }: Props) {
-  const [query, setQuery] = useState("");
+export default function GoTo({ items, commands, start, repo, onFile, onCommit, onClose }: Props) {
+  const [query, setQuery] = useState(start ?? "");
   const [active, setActive] = useState(0);
   const [recent] = useState(loadRecent);
   const [files, setFiles] = useState<RepoFiles | null>(null);
@@ -87,12 +94,13 @@ export default function GoTo({ items, repo, onFile, onCommit, onClose }: Props) 
     }));
   }, [files, repoId]);
 
-  const all = useMemo(() => [...items, ...fileItems], [items, fileItems]);
-  const { shown, total } = useMemo(() => rank(all, query, recent), [all, query, recent]);
+  const palette = query.startsWith(">");
+  const all = useMemo(() => (palette ? commands : [...items, ...fileItems]), [palette, commands, items, fileItems]);
+  const { shown, total } = useMemo(() => rank(all, palette ? query.slice(1) : query, recent), [all, palette, query, recent]);
 
   // A commit id: at least 4 of its characters, asked of the repo once typing rests.
   const q = query.trim().toLowerCase();
-  const hex = repoPath && /^[0-9a-f]{4,64}$/.test(q) ? q : null;
+  const hex = repoPath && !palette && /^[0-9a-f]{4,64}$/.test(q) ? q : null;
   useEffect(() => {
     if (!hex || !repoPath) return;
     let cancelled = false;
@@ -159,13 +167,13 @@ export default function GoTo({ items, repo, onFile, onCommit, onClose }: Props) 
 
   return (
     <div className="modal-backdrop goto-backdrop" onMouseDown={() => onClose(false)}>
-      <div className="modal goto" role="dialog" aria-label="Go to anything" onMouseDown={(e) => e.stopPropagation()}>
+      <div className="modal goto" role="dialog" aria-label={palette ? "Commands" : "Go to anything"} onMouseDown={(e) => e.stopPropagation()}>
         <div className="search-box goto-search">
           <span className="search-icon">⌕</span>
           <input
             ref={input}
             value={query}
-            placeholder={`Repos, projects, and ${scope}`}
+            placeholder={`Repos, projects, and ${scope}; > for commands`}
             spellCheck={false}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -197,25 +205,27 @@ export default function GoTo({ items, repo, onFile, onCommit, onClose }: Props) 
               onMouseMove={() => i !== active && setActive(i)}
               onClick={() => pick(r)}
             >
-              <span className="goto-kind">{KIND[r.item.kind]}</span>
+              {!palette && <span className="goto-kind">{KIND[r.item.kind]}</span>}
               <span className={r.item.kind === "commit" ? "goto-label hash" : "goto-label"}>
                 <Marked text={r.item.label} at={r.at} />
               </span>
-              {r.item.detail && <span className="goto-detail">{r.item.detail}</span>}
+              {r.item.detail && <span className={palette ? "goto-detail goto-keys" : "goto-detail"}>{r.item.detail}</span>}
             </button>
           ))}
           {rows.length === 0 && (
             <p className="goto-empty muted">
-              {commit?.problem ?? (hex && commit && !commit.item ? `No commit's id starts with ${hex}, and nothing else matches.` : `Nothing matches “${query.trim()}”.`)}
+              {palette
+                ? `No command matches “${query.slice(1).trim()}”.`
+                : (commit?.problem ?? (hex && commit && !commit.item ? `No commit's id starts with ${hex}, and nothing else matches.` : `Nothing matches “${query.trim()}”.`))}
             </p>
           )}
         </div>
         <footer className="goto-foot muted">
-          <span>↑↓ to move, Enter to open, Esc to close</span>
+          <span>{palette ? "↑↓ to move, Enter to run, Esc to close; without > it goes to things" : "↑↓ to move, Enter to open, Esc to close"}</span>
           <span className="toolbar-gap" />
-          {repo && !files && !filesProblem && <span>Reading {repo.name}'s files…</span>}
-          {filesProblem && <span title={filesProblem}>{repo?.name}'s files could not be read.</span>}
-          {files?.cut && <span>The first {files.files.length.toLocaleString()} files only.</span>}
+          {!palette && repo && !files && !filesProblem && <span>Reading {repo.name}'s files…</span>}
+          {!palette && filesProblem && <span title={filesProblem}>{repo?.name}'s files could not be read.</span>}
+          {!palette && files?.cut && <span>The first {files.files.length.toLocaleString()} files only.</span>}
           {total > SHOWN && <span>{SHOWN} of {total.toLocaleString()}; type more to narrow them.</span>}
         </footer>
       </div>

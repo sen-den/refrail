@@ -2,11 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent a
 import { invoke } from "@tauri-apps/api/core";
 import FileIcon from "../FileIcon";
 import { displayPath } from "../format";
-import type { BlameCommit, BlamePrevious, GithubRepo, Refs, Repo, RepoTree, TreeEntry } from "../types";
+import type { BlameCommit, BlamePrevious, FileHistory, GithubRepo, Refs, Repo, RepoTree, TreeEntry } from "../types";
 import FileViewer from "./FileViewer";
 import FindInFiles, { type GrepOpen } from "./FindInFiles";
+import { useCommands } from "../commands";
 import type { FindQuery } from "../find";
-import { ancestors, buildTree, matching, rowsOf, size, type Row } from "./tree";
+import { ancestors, baseName, buildTree, matching, rowsOf, size, type Row } from "./tree";
 
 // The Files tab: a revision's folders and files, apart from any selection in the Log, and each
 // file read only, with its blame. The revision, the open folders, the file and where it was
@@ -66,9 +67,11 @@ type Props = {
   onHistory: (path: string, rev: string) => void;
   onLineHistory: (path: string, rev: string, from: number, to: number) => void;
   onShowPath: (path: string) => void;
+  /** "Compare with…": every difference from `from` to `to`, opened at the file. */
+  onCompare: (from: string, to: string, path: string) => void;
 };
 
-export default function FilesView({ repo, refs, version, active, request, onRequestDone, github, onJump, onOpenCommit, onHistory, onLineHistory, onShowPath }: Props) {
+export default function FilesView({ repo, refs, version, active, request, onRequestDone, github, onJump, onOpenCommit, onHistory, onLineHistory, onShowPath, onCompare }: Props) {
   const [saved] = useState(() => load(repo.id));
   const [rev, setRev] = useState<string | null>(saved.rev);
   const [commits, setCommits] = useState<string[]>(saved.commits);
@@ -189,6 +192,15 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
     setGrep((g) => g ?? seed);
     requestAnimationFrame(() => grepBox.current?.select());
   };
+  // The palette's Files commands, while the tab is shown.
+  useCommands((id) => {
+    if (id === "files.grep") openGrep();
+    else if (id === "files.previous" || id === "files.next") stepRef.current(id === "files.previous" ? 1 : -1);
+    else if (id === "files.filter") {
+      setGrep(null);
+      requestAnimationFrame(() => filterBox.current?.select());
+    }
+  }, active);
   const grepSeq = useRef(0);
   const onGrepOpen = useCallback(
     (to: GrepOpen) => {
@@ -220,6 +232,44 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
     },
     [openFile],
   );
+
+  // Previous and next revision (Alt+, and Alt+.): the commits that changed the file, as its
+  // history reads them from where stepping began (renames followed), each opened at the line in
+  // view. A revision that did not change the file starts the list, so Alt+. comes back to it.
+  const steps = useRef<{ list: { oid: string; path: string }[]; at: number; more: boolean } | null>(null);
+  const [stepNote, setStepNote] = useState<string | null>(null);
+  const stepTo = (by: 1 | -1) => {
+    if (!tree || !file) return;
+    const now = { oid: tree.commit, path: file };
+    const go = (s: { list: { oid: string; path: string }[]; at: number; more: boolean }) => {
+      const next = s.at + by;
+      if (next < 0 || next >= s.list.length) {
+        setStepNote(
+          by > 0
+            ? `No older revision of ${baseName(now.path)}${s.more ? " among the commits read" : ""}.`
+            : `No newer revision: stepping began at ${s.list[0].oid.slice(0, 8)}.`,
+        );
+        return;
+      }
+      s.at = next;
+      const to = s.list[next];
+      setStepNote(null);
+      onPrevious({ commit: to.oid, path: to.path, line: topLine.current });
+    };
+    const s = steps.current;
+    if (s && s.list[s.at]?.oid === now.oid && s.list[s.at]?.path === now.path) return go(s);
+    invoke<FileHistory>("file_history", { path: repo.path, rev: now.oid, file: now.path })
+      .then((h) => {
+        const changes = h.entries.filter((e) => e.status !== "D").map((e) => ({ oid: e.oid, path: e.path }));
+        const list = changes[0]?.oid === now.oid ? changes : [now, ...changes];
+        steps.current = { list, at: 0, more: h.more };
+        go(steps.current);
+      })
+      .catch((e) => setStepNote(String(e)));
+  };
+  const stepRef = useRef(stepTo);
+  stepRef.current = stepTo;
+  useEffect(() => setStepNote(null), [file]);
 
   const onFolder = useCallback(
     (path: string) => {
@@ -254,6 +304,10 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
       } else if ((e.ctrlKey || e.metaKey) && !e.altKey && e.shiftKey && (e.code === "KeyF" || e.key.toLowerCase() === "f")) {
         e.preventDefault();
         openGrep();
+      } else if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.code === "Comma" || e.code === "Period")) {
+        // GitLens' previous and next revision, by the keys' places so any layout has them.
+        e.preventDefault();
+        stepRef.current(e.code === "Comma" ? 1 : -1);
       }
     };
     window.addEventListener("keydown", onKey, true);
@@ -380,6 +434,15 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
         onShowPath={onShowPath}
         onPrevious={onPrevious}
         findSeed={findSeed}
+        onStep={stepTo}
+        stepNote={stepNote}
+        compareChoices={[
+          { group: "Branches", items: locals.map((r) => ({ value: r.full, label: r.name })) },
+          { group: "Remote branches", items: remotes.map((r) => ({ value: r.full, label: r.name })) },
+          { group: "Tags", items: tags.map((r) => ({ value: r.full, label: r.name })) },
+          { group: "Commits", items: commits.filter((c) => c !== tree.commit).map((c) => ({ value: c, label: c.slice(0, 8) })) },
+        ]}
+        onCompare={(other) => onCompare(other, tree.commit, entry.path)}
       />
     );
 

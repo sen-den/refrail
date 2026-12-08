@@ -114,7 +114,7 @@ export function fuzzy(query: string, text: string): Match | null {
 /** An entry of the box: what it is, the name it is found by, and what picking it does. */
 export type GoItem = {
   key: string;
-  kind: "repo" | "project" | "branch" | "remote" | "tag" | "file" | "commit";
+  kind: "repo" | "project" | "branch" | "remote" | "tag" | "file" | "commit" | "command" | "bookmark";
   label: string;
   detail?: string;
   run: () => void;
