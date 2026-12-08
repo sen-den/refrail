@@ -15,6 +15,9 @@ import Stripe, { type StripeMark } from "../Stripe";
 import { langOf, MAX_SYNTAX_LINES, tokenize, wsPaint } from "../syntax";
 import { useCodePrefs } from "../codePrefs";
 import { FilePicture, isPicture } from "../diff/PictureDiff";
+import Grid, { type GridCell, type GridColumn } from "./Grid";
+import { guessSep, numericColumns, parseCsv, sepName } from "./csv";
+import { ENCODINGS, encodingLabel, opensRendered, RENDERED_LABEL, rememberRendered, renderedKind } from "./views";
 
 // A file of the Files tab, read only: its lines as the revision has them, the rows in view
 // drawn, with line numbers, blame behind a toggle, its own find (Ctrl+F), go to line (Ctrl+G),
@@ -81,6 +84,17 @@ export default function FileViewer(props: Props) {
   const [whole, setWhole] = useState(false);
   /** An svg is shown as its picture until its text is asked for. */
   const [svgText, setSvgText] = useState(false);
+  /** A table is drawn until Text is asked for, remembered per kind. */
+  const kind = renderedKind(entry.path);
+  const [rendered, setRenderedNow] = useState(() => kind !== null && opensRendered(kind));
+  const setRendered = (on: boolean) => {
+    if (kind) rememberRendered(kind, on);
+    setRenderedNow(on);
+  };
+  /** An encoding picked for the file; null while it is guessed from the bytes. */
+  const [encoding, setEncoding] = useState<string | null>(null);
+  /** A table's cell to bring into view: a find's match, a row gone to. */
+  const [reveal, setReveal] = useState<(GridCell & { seq: number }) | null>(null);
   const [text, setText] = useState<FileText | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [blame, setBlame] = useState<FileBlame | null>(null);
@@ -109,8 +123,8 @@ export default function FileViewer(props: Props) {
     let cancelled = false;
     setError(null);
     const read = ignored
-      ? invoke<FileText>("ignored_text", { path: repo.path, file: entry.path, whole })
-      : invoke<FileText>("file_text", { path: repo.path, commit, file: entry.path, whole });
+      ? invoke<FileText>("ignored_text", { path: repo.path, file: entry.path, whole, encoding })
+      : invoke<FileText>("file_text", { path: repo.path, commit, file: entry.path, whole, encoding });
     read
       .then((t) => !cancelled && setText(t))
       .catch((e) => {
@@ -121,10 +135,11 @@ export default function FileViewer(props: Props) {
     return () => {
       cancelled = true;
     };
-  }, [repo.path, commit, entry.path, whole, reading, ignored, stamp]);
+  }, [repo.path, commit, entry.path, whole, reading, ignored, stamp, encoding]);
 
-  // Blame waits for the text, so a binary file is never blamed.
-  const blamable = text !== null && !text.binary && !ignored;
+  const showTable = kind === "table" && rendered && text !== null && !text.binary;
+  // Blame waits for the text, so a binary file is never blamed; a table is blamed as Text.
+  const blamable = text !== null && !text.binary && !ignored && !showTable;
   useEffect(() => {
     if (!blameOn || !blamable) {
       setBlame(null);
@@ -148,6 +163,19 @@ export default function FileViewer(props: Props) {
   }, [seq]);
 
   const lines = useMemo(() => text?.lines ?? [], [text]);
+  // A CSV's records: the separator guessed, the first record the header.
+  const table = useMemo(() => {
+    if (!showTable) return null;
+    const joined = lines.join("\n");
+    const csv = parseCsv(joined, guessSep(joined, entry.path));
+    const header = csv.rows[0] ?? [];
+    const numeric = numericColumns(csv.rows, csv.width);
+    const columns: GridColumn[] = Array.from({ length: csv.width }, (_, c) => ({
+      name: header[c] ? header[c] : `(${c + 1})`,
+      numeric: numeric[c],
+    }));
+    return { csv, columns, header: header.length, records: csv.rows.slice(1) };
+  }, [showTable, lines, entry.path]);
   const code = useCodePrefs();
   const lang = useMemo(() => (code.syntax ? langOf(entry.path) : null), [code.syntax, entry.path]);
   const colors = useMemo(() => (lang && lines.length <= MAX_SYNTAX_LINES ? tokenize(lines, lang) : null), [lines, lang]);
@@ -227,6 +255,25 @@ export default function FileViewer(props: Props) {
       }
     return marks;
   }, [hits]);
+  // In a table, find marks cells.
+  const cells = useMemo(() => {
+    const list: GridCell[] = [];
+    const byRow = new Map<number, Set<number>>();
+    if (!table || !find.open || !find.q.query) return { list, byRow };
+    for (let row = 0; row < table.records.length && list.length < MAX_HITS; row++) {
+      const r = table.records[row];
+      for (let col = 0; col < r.length && list.length < MAX_HITS; col++) {
+        if (match.find(r[col]).length === 0) continue;
+        list.push({ row, col });
+        let set = byRow.get(row);
+        if (!set) byRow.set(row, (set = new Set()));
+        set.add(col);
+      }
+    }
+    return { list, byRow };
+  }, [table, match, find.open, find.q.query]);
+  const hitCount = table ? cells.list.length : hits.length;
+  const cellNow = table && cells.list.length ? cells.list[Math.min(find.at, cells.list.length - 1)] : null;
   const current = hits.length ? hits[Math.min(find.at, hits.length - 1)] : null;
   const showHit = useCallback(
     (h: Hit | null) => {
@@ -240,6 +287,13 @@ export default function FileViewer(props: Props) {
     [scrollTo, gutterW, charW],
   );
   const step = (by: number) => {
+    if (table) {
+      if (cells.list.length === 0) return;
+      const at = (Math.min(find.at, cells.list.length - 1) + by + cells.list.length) % cells.list.length;
+      setFind((f) => ({ ...f, at }));
+      setReveal({ ...cells.list[at], seq: Date.now() });
+      return;
+    }
     if (hits.length === 0) return;
     const at = (Math.min(find.at, hits.length - 1) + by + hits.length) % hits.length;
     setFind((f) => ({ ...f, at }));
@@ -265,6 +319,12 @@ export default function FileViewer(props: Props) {
   // Typing goes to the first match at or below the top of the view.
   useEffect(() => {
     if (seededAt.current !== null) return;
+    if (table) {
+      if (!find.open || cells.list.length === 0) return;
+      setFind((f) => ({ ...f, at: 0 }));
+      setReveal({ ...cells.list[0], seq: Date.now() });
+      return;
+    }
     if (!find.open || hits.length === 0) return;
     const top = Math.floor((scroller.current?.scrollTop ?? 0) / LINE) + 1;
     const at = Math.max(0, hits.findIndex((h) => h.line >= top));
@@ -370,7 +430,12 @@ export default function FileViewer(props: Props) {
 
   const facts: string[] = [];
   if (entry.size !== null) facts.push(size(entry.size));
-  if (text && !text.binary) facts.push(`${lines.length.toLocaleString("en-US")} ${lines.length === 1 ? "line" : "lines"}${text.leftOut > 0 ? " shown" : ""}`);
+  if (table) {
+    const rows = table.records.length;
+    facts.push(`${rows.toLocaleString("en-US")} ${rows === 1 ? "row" : "rows"}${text && text.leftOut > 0 ? " shown" : ""}`);
+    facts.push(`${table.columns.length} ${table.columns.length === 1 ? "column" : "columns"}`);
+    if (table.columns.length > 1) facts.push(`“${sepName(table.csv.sep)}”`);
+  } else if (text && !text.binary) facts.push(`${lines.length.toLocaleString("en-US")} ${lines.length === 1 ? "line" : "lines"}${text.leftOut > 0 ? " shown" : ""}`);
 
   const first = Math.max(0, Math.floor(view.top / LINE) - OVERSCAN);
   const last = Math.min(lines.length, Math.ceil((view.top + view.height) / LINE) + OVERSCAN);
@@ -439,6 +504,24 @@ export default function FileViewer(props: Props) {
     body = <FilePicture key={stamp} repoPath={repo.path} commit={ignored ? null : commit} path={entry.path} />;
   else if (text.binary) body = <p className="placeholder">Binary file, {size(text.size)}.</p>;
   else if (lines.length === 0) body = <p className="placeholder">Empty file.</p>;
+  else if (table)
+    body = (
+      <Grid
+        columns={table.columns}
+        count={table.records.length}
+        cell={(r, c) => table.records[r]?.[c] ?? ""}
+        rowNote={(r) => {
+          const n = table.records[r]?.length ?? 0;
+          return n === table.header ? null : `${n} ${n === 1 ? "field" : "fields"}; the header has ${table.header}`;
+        }}
+        hits={cells.byRow}
+        current={cellNow}
+        reveal={reveal}
+        active={active}
+        sizeKey={table}
+        onCopied={setCopied}
+      />
+    );
   else
     body = (
       <div className="stripe-wrap">
@@ -473,6 +556,21 @@ export default function FileViewer(props: Props) {
             <span className={ignored ? "fv-ignored" : "hash"}>{ignored ? "ignored" : revLabel}</span>
             {facts.length > 0 && ` · ${facts.join(" · ")}`}
           </span>
+          {text && !text.binary && (encoding !== null || text.encoding !== "utf-8") && (
+            <select
+              className="fv-enc"
+              value={encoding ?? ""}
+              title="The encoding the file is read in: guessed from its bytes, or picked here"
+              onChange={(e) => setEncoding(e.target.value || null)}
+            >
+              <option value="">{encoding === null ? `${encodingLabel(text.encoding)} (guessed)` : "Guess"}</option>
+              {ENCODINGS.map(([name, label]) => (
+                <option key={name} value={name}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          )}
           <span className="toolbar-gap" />
           {copied && <span className="fv-copied">{copied}</span>}
           {reading && !ignored && !text?.binary && (
@@ -480,9 +578,18 @@ export default function FileViewer(props: Props) {
               className={blameOn ? "diff-toggle on" : "diff-toggle"}
               aria-pressed={blameOn}
               title={blameError ?? "Who wrote each line, and when (git blame)"}
-              onClick={() => onBlame(!blameOn)}
+              onClick={() => {
+                // Blame is drawn on the text.
+                if (!blameOn && showTable) setRenderedNow(false);
+                onBlame(!blameOn);
+              }}
             >
               Blame{blameOn && !blame && !blameError ? "…" : ""}
+            </button>
+          )}
+          {kind && text && !text.binary && (
+            <button className="diff-toggle" title={rendered ? "Show the file's text" : `Show the file as a ${RENDERED_LABEL[kind].toLowerCase()}`} onClick={() => setRendered(!rendered)}>
+              {rendered ? "Text" : RENDERED_LABEL[kind]}
             </button>
           )}
           {text && !text.binary && isPicture(entry.path) && (
@@ -550,31 +657,35 @@ export default function FileViewer(props: Props) {
           <FindBar
             q={find.q}
             onQuery={(q) => setFind((f) => ({ ...f, q, at: 0 }))}
-            count={countText(find.q, match, find.at, hits.length)}
+            count={countText(find.q, match, find.at, hitCount)}
             bad={!!match.error}
-            total={hits.length}
+            total={hitCount}
             onStep={step}
             onClose={() => {
               setFind((f) => ({ ...f, open: false }));
               scroller.current?.focus();
             }}
-            placeholder="Find in the file"
+            placeholder={table ? "Find in the table" : "Find in the file"}
             input={findBox}
           />
         )}
         {goTo !== null && (
           <div className="fv-bar">
             <label className="fv-goto">
-              Go to line
+              {table ? "Go to row" : "Go to line"}
               <input
                 ref={goBox}
                 value={goTo}
                 inputMode="numeric"
-                placeholder={`1–${lines.length}`}
+                placeholder={`1–${table ? table.records.length : lines.length}`}
                 autoFocus
                 onChange={(e) => setGoTo(e.target.value.replace(/[^0-9]/g, ""))}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") {
+                  if (e.key === "Enter" && table) {
+                    const n = Number(goTo);
+                    if (n >= 1 && table.records.length > 0) setReveal({ row: Math.min(n, table.records.length) - 1, col: 0, seq: Date.now() });
+                    setGoTo(null);
+                  } else if (e.key === "Enter") {
                     const n = Number(goTo);
                     if (n >= 1 && lines.length > 0) {
                       const line = Math.min(n, lines.length);

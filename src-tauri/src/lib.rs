@@ -6,6 +6,7 @@ pub mod commit;
 pub mod console;
 pub mod diff;
 pub mod discovery;
+pub mod encoding;
 pub mod files;
 pub mod git;
 pub mod github;
@@ -637,16 +638,30 @@ async fn files_grep(
     blocking(move || grep::grep(Path::new(&path), &commit, &query).map_err(|e| e.to_string())).await
 }
 
-/// A file's text at a commit: its first 2 MB with long lines cut, or with `whole` all of it.
+/// An encoding the viewer asked for by name; none means "guess".
+fn asked_encoding(name: Option<String>) -> Result<Option<encoding::Encoding>, String> {
+    match name {
+        None => Ok(None),
+        Some(name) => encoding::Encoding::named(&name)
+            .map(Some)
+            .ok_or_else(|| format!("refrail does not read {name}")),
+    }
+}
+
+/// A file's text at a commit: its first 2 MB with long lines cut, or with `whole` all of it, in
+/// `encoding` or the one its bytes suggest.
 #[tauri::command]
 async fn file_text(
     path: String,
     commit: String,
     file: String,
     whole: bool,
+    encoding: Option<String>,
 ) -> Result<files::FileText, String> {
+    let encoding = asked_encoding(encoding)?;
     blocking(move || {
-        files::file_text(Path::new(&path), &commit, &file, whole).map_err(|e| e.to_string())
+        files::file_text(Path::new(&path), &commit, &file, whole, encoding)
+            .map_err(|e| e.to_string())
     })
     .await
 }
@@ -682,8 +697,17 @@ async fn ignored_folder(path: String, folder: String) -> Result<ignored::Ignored
 
 /// An ignored file's text as it is on disk.
 #[tauri::command]
-async fn ignored_text(path: String, file: String, whole: bool) -> Result<files::FileText, String> {
-    blocking(move || ignored::text(Path::new(&path), &file, whole).map_err(|e| e.to_string())).await
+async fn ignored_text(
+    path: String,
+    file: String,
+    whole: bool,
+    encoding: Option<String>,
+) -> Result<files::FileText, String> {
+    let encoding = asked_encoding(encoding)?;
+    blocking(move || {
+        ignored::text(Path::new(&path), &file, whole, encoding).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 /// An ignored picture's bytes as they are on disk.

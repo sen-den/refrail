@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::encoding::Encoding;
 use crate::files::{self, EntryKind, FileText, TreeEntry};
 use crate::git::{self, GitError, git};
 use crate::picture::{self, Picture};
@@ -119,7 +120,12 @@ pub fn folder(repo: &Path, dir: &str) -> Result<Ignored, GitError> {
 }
 
 /// An ignored file's text as it is on disk, cut as [`files::file_text`] cuts a revision's.
-pub fn text(repo: &Path, file: &str, whole: bool) -> Result<FileText, GitError> {
+pub fn text(
+    repo: &Path,
+    file: &str,
+    whole: bool,
+    encoding: Option<Encoding>,
+) -> Result<FileText, GitError> {
     let top = top(repo)?;
     let path = inside(&top, file)?;
     ignored_by_git(&top, file)?;
@@ -133,7 +139,7 @@ pub fn text(repo: &Path, file: &str, whole: bool) -> Result<FileText, GitError> 
     fs::File::open(&path)
         .and_then(|f| f.take(limit as u64 + 1).read_to_end(&mut bytes))
         .map_err(|e| refused(format!("cannot read {file}: {e}")))?;
-    Ok(files::text_of(bytes, size, limit, !whole))
+    Ok(files::text_of(bytes, size, limit, !whole, encoding))
 }
 
 /// An ignored picture's bytes as they are on disk, unless they are over the cap.
@@ -290,15 +296,18 @@ mod tests {
             ]
         );
 
-        assert_eq!(text(&repo, ".env", false).unwrap().lines, ["SECRET=1"]);
         assert_eq!(
-            text(&repo, "node_modules/pkg/index.js", false)
+            text(&repo, ".env", false, None).unwrap().lines,
+            ["SECRET=1"]
+        );
+        assert_eq!(
+            text(&repo, "node_modules/pkg/index.js", false, None)
                 .unwrap()
                 .lines,
             ["export {};"]
         );
         assert!(
-            text(&repo, "node_modules/pkg/logo.png", false)
+            text(&repo, "node_modules/pkg/logo.png", false, None)
                 .unwrap()
                 .binary
         );
@@ -309,7 +318,7 @@ mod tests {
 
         // Not ignored: untracked, tracked though a pattern matches, a folder that is not.
         for rel in ["notes.txt", "kept.log", "app/main.py", "README.md"] {
-            let e = text(&repo, rel, false).unwrap_err().to_string();
+            let e = text(&repo, rel, false, None).unwrap_err().to_string();
             assert!(e.contains("does not ignore"), "{rel}: {e}");
         }
         assert!(folder(&repo, "app").is_err());
@@ -326,11 +335,11 @@ mod tests {
             "C:/Windows/win.ini",
             "app\\debug.log",
         ] {
-            assert!(text(&repo, rel, false).is_err(), "{rel}");
+            assert!(text(&repo, rel, false, None).is_err(), "{rel}");
         }
         assert!(folder(&repo, ".git").is_err());
         assert!(picture(&repo, ".env").is_err());
-        assert!(text(&repo, "missing.log", false).is_err());
+        assert!(text(&repo, "missing.log", false, None).is_err());
     }
 
     #[test]

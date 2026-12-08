@@ -340,7 +340,7 @@ export type IgnoredFiles = { entries: TreeEntry[]; cut: boolean };
 export type RepoTree = { commit: string; tree: string; entries: TreeEntry[]; cut: boolean };
 
 /** A file's text at a commit (files::FileText): `leftOut` bytes past the part shown, `longLines` cut to 10,000 characters. */
-export type FileText = { size: number; binary: boolean; lines: string[]; leftOut: number; longLines: number };
+export type FileText = { size: number; binary: boolean; encoding: string; lines: string[]; leftOut: number; longLines: number };
 
 /** Where a line's last change started from (blame::Previous): the commit before it, the path there and the line. */
 export type BlamePrevious = { commit: string; path: string; line: number };

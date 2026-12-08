@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 
+use crate::encoding::{self, Encoding};
 use crate::git::{self, GitError, git};
 use crate::ops::plans::rev;
 use crate::refs::check_oid;
@@ -185,9 +186,11 @@ fn parse_ls_tree(text: &str) -> (Vec<TreeEntry>, bool) {
 pub struct FileText {
     /// The blob's bytes.
     pub size: u64,
-    /// A NUL among its first 8,000 bytes, as git decides: no lines then.
+    /// A NUL among its first 8,000 bytes, as git decides: no lines then. UTF-16 is not binary.
     pub binary: bool,
-    /// UTF-8, bad bytes replaced, a CR before LF dropped; no empty line after a final newline.
+    /// What the bytes were read as (`encoding::Encoding::name`): guessed, or asked for.
+    pub encoding: &'static str,
+    /// Decoded, bad bytes replaced, a CR before LF dropped; no empty line after a final newline.
     pub lines: Vec<String>,
     /// Bytes past the part shown (the last part line cut there too); 0 when all of it is.
     pub left_out: u64,
@@ -196,8 +199,15 @@ pub struct FileText {
 }
 
 /// `path` at `commit`: its first [`SHOWN`] bytes with each line cut to [`LONG_LINE`]
-/// characters, or with `whole` all of it up to [`MAX_WHOLE`].
-pub fn file_text(repo: &Path, commit: &str, path: &str, whole: bool) -> Result<FileText, GitError> {
+/// characters, or with `whole` all of it up to [`MAX_WHOLE`]; read in `encoding`, or in the one
+/// its bytes suggest.
+pub fn file_text(
+    repo: &Path,
+    commit: &str,
+    path: &str,
+    whole: bool,
+    encoding: Option<Encoding>,
+) -> Result<FileText, GitError> {
     check_oid(commit)?;
     let limit = if whole { MAX_WHOLE } else { SHOWN };
     let object = format!("{commit}:{path}");
@@ -223,19 +233,41 @@ pub fn file_text(repo: &Path, commit: &str, path: &str, whole: bool) -> Result<F
         stream.finish()?;
         bytes.len() as u64
     };
-    Ok(text_of(bytes, size, limit, !whole))
+    Ok(text_of(bytes, size, limit, !whole, encoding))
 }
 
-/// The lines of a blob's first `limit` bytes, out of `size`.
-pub(crate) fn text_of(mut bytes: Vec<u8>, size: u64, limit: usize, cut_lines: bool) -> FileText {
-    let binary = bytes[..bytes.len().min(PROBE)].contains(&0);
+/// The lines of a blob's first `limit` bytes, out of `size`, read in `asked` or as they suggest.
+pub(crate) fn text_of(
+    mut bytes: Vec<u8>,
+    size: u64,
+    limit: usize,
+    cut_lines: bool,
+    asked: Option<Encoding>,
+) -> FileText {
+    let encoding = asked.unwrap_or_else(|| encoding::guess(&bytes[..bytes.len().min(limit)]));
+    let binary = !encoding.wide() && bytes[..bytes.len().min(PROBE)].contains(&0);
     let cut = bytes.len() > limit;
     if cut {
         bytes.truncate(limit);
         // The part ends at its last whole line, so no character is split in two (a part with no
-        // newline at all is shown as it is).
-        if let Some(at) = bytes.iter().rposition(|&b| b == b'\n') {
-            bytes.truncate(at + 1);
+        // newline at all is shown as it is). UTF-16 ends at a newline's two bytes.
+        let end = if encoding.wide() {
+            let newline: [u8; 2] = if encoding == Encoding::Utf16Le {
+                [b'\n', 0]
+            } else {
+                [0, b'\n']
+            };
+            bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .rposition(|p| *p == newline)
+                .map(|at| 2 * at + 2)
+        } else {
+            bytes.iter().rposition(|&b| b == b'\n').map(|at| at + 1)
+        };
+        if let Some(end) = end {
+            bytes.truncate(end);
         }
     }
     let left_out = size.saturating_sub(bytes.len() as u64);
@@ -243,12 +275,13 @@ pub(crate) fn text_of(mut bytes: Vec<u8>, size: u64, limit: usize, cut_lines: bo
         return FileText {
             size,
             binary,
+            encoding: encoding.name(),
             lines: Vec::new(),
             left_out: 0,
             long_lines: 0,
         };
     }
-    let text = String::from_utf8_lossy(&bytes);
+    let text = encoding::decode(&bytes, encoding);
     let body = text.strip_suffix('\n').unwrap_or(&text);
     let mut long_lines = 0;
     let lines = if text.is_empty() {
@@ -270,6 +303,7 @@ pub(crate) fn text_of(mut bytes: Vec<u8>, size: u64, limit: usize, cut_lines: bo
     FileText {
         size,
         binary,
+        encoding: encoding.name(),
         lines,
         left_out: if cut { left_out } else { 0 },
         long_lines,
@@ -433,7 +467,7 @@ mod tests {
             (1_700_000_100, "+0000"),
             None,
         );
-        let read = |path: &str| file_text(&repo, &first, path, false).unwrap();
+        let read = |path: &str| file_text(&repo, &first, path, false, None).unwrap();
         assert_eq!(read("crlf.txt").lines, ["one", "two"]);
         assert_eq!(read("crlf.txt").size, 10);
         assert_eq!(read("no end.txt").lines, ["last line"]);
@@ -441,8 +475,8 @@ mod tests {
         assert_eq!(read("оцінки.md").lines, ["оцінки"]);
         assert_eq!(read("оцінки.md").left_out, 0);
         // Not at that commit, and not a commit id.
-        assert!(file_text(&repo, &first, "missing.txt", false).is_err());
-        assert!(file_text(&repo, "main", "crlf.txt", false).is_err());
+        assert!(file_text(&repo, &first, "missing.txt", false, None).is_err());
+        assert!(file_text(&repo, "main", "crlf.txt", false, None).is_err());
 
         // A big file: the first part, cut at a whole line, then all of it on request.
         let line = "x".repeat(99);
@@ -455,21 +489,53 @@ mod tests {
             (1_700_000_200, "+0000"),
             None,
         );
-        let part = file_text(&repo, &second, "big.txt", false).unwrap();
+        let part = file_text(&repo, &second, "big.txt", false, None).unwrap();
         assert_eq!(part.size, bytes);
         assert_eq!(part.lines.len(), SHOWN / 100);
         assert_eq!(part.left_out, bytes - (SHOWN / 100 * 100) as u64);
-        let all = file_text(&repo, &second, "big.txt", true).unwrap();
+        let all = file_text(&repo, &second, "big.txt", true, None).unwrap();
         assert_eq!((all.lines.len(), all.left_out), (SHOWN / 100 + 50, 0));
-        let bin = file_text(&repo, &second, "bin.dat", false).unwrap();
+        let bin = file_text(&repo, &second, "bin.dat", false, None).unwrap();
         assert!(bin.binary);
         assert!(bin.lines.is_empty());
     }
 
     #[test]
+    fn reads_windows_1251_and_utf_16_and_what_is_asked() {
+        // An EDBO export: Windows-1251, semicolons, CRLF.
+        let csv =
+            b"\xcf\xb2\xc1;\xc1\xe0\xeb\r\n\xb2\xe2\xe0\xed\xe5\xed\xea\xee;180,5\r\n".to_vec();
+        let text = text_of(csv.clone(), 25, SHOWN, true, None);
+        assert_eq!((text.encoding, text.binary), ("windows-1251", false));
+        assert_eq!(text.lines, ["ПІБ;Бал", "Іваненко;180,5"]);
+        let asked = text_of(csv, 25, SHOWN, true, Some(Encoding::Windows1252));
+        assert_eq!(asked.lines[0], "Ï²Á;Áàë");
+        // UTF-16 has NULs but is text; its byte-order mark is left out.
+        let wide: Vec<u8> = [0xFF, 0xFE]
+            .into_iter()
+            .chain("a,b\nв,г\n".encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        let text = text_of(wide.clone(), wide.len() as u64, SHOWN, true, None);
+        assert_eq!((text.encoding, text.binary), ("utf-16le", false));
+        assert_eq!(text.lines, ["a,b", "в,г"]);
+        // Cut after a newline's two bytes, never between a character's.
+        let part = text_of(wide.clone(), wide.len() as u64, 11, true, None);
+        assert_eq!(
+            (part.lines.as_slice(), part.left_out),
+            (&["a,b".to_string()][..], 8)
+        );
+        // A UTF-8 byte-order mark is named and left out.
+        let bom = text_of(b"\xEF\xBB\xBFid\n".to_vec(), 6, SHOWN, true, None);
+        assert_eq!(
+            (bom.encoding, bom.lines.as_slice()),
+            ("utf-8-bom", &["id".to_string()][..])
+        );
+    }
+
+    #[test]
     fn cuts_long_lines_and_mends_bad_bytes() {
         let long = format!("{}\nshort\n", "é".repeat(LONG_LINE + 5));
-        let text = text_of(long.into_bytes(), 0, SHOWN, true);
+        let text = text_of(long.into_bytes(), 0, SHOWN, true, None);
         assert_eq!(text.long_lines, 1);
         assert_eq!(text.lines[0].chars().count(), LONG_LINE);
         assert_eq!(text.lines[1], "short");
@@ -478,12 +544,20 @@ mod tests {
             0,
             SHOWN,
             false,
+            None,
         );
         assert_eq!((whole.long_lines, whole.lines[0].len()), (0, LONG_LINE + 1));
-        let bad = text_of(b"ok\n\xff\xfe end\n".to_vec(), 9, SHOWN, true);
+        let bad = text_of(
+            b"ok\n\xff\xfe end\n".to_vec(),
+            9,
+            SHOWN,
+            true,
+            Some(Encoding::Utf8),
+        );
         assert_eq!(bad.lines, ["ok", "\u{fffd}\u{fffd} end"]);
+        assert_eq!(bad.encoding, "utf-8");
         // Cut in the middle of a line with no newline before the limit: that part is shown.
-        let one = text_of(b"abcdef".to_vec(), 6, 4, true);
+        let one = text_of(b"abcdef".to_vec(), 6, 4, true, None);
         assert_eq!(
             (one.lines.as_slice(), one.left_out),
             (&["abcd".to_string()][..], 2)

@@ -5352,3 +5352,150 @@ textarea {
   background: var(--menu-hover);
   box-shadow: inset 3px 0 0 var(--accent);
 }
+
+/* A table of the Files viewer: a CSV's records, a SQLite table's rows */
+
+.grid-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  outline: none;
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+
+.grid-content {
+  position: relative;
+}
+
+.grid-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: 22px;
+  background: var(--head);
+  border-bottom: 1px solid var(--border);
+  box-sizing: border-box;
+}
+
+.grid-th {
+  position: absolute;
+  top: 0;
+  height: 21px;
+  line-height: 21px;
+  padding: 0 8px;
+  box-sizing: border-box;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-right: 1px solid var(--border);
+}
+
+.grid-th.num {
+  text-align: right;
+}
+
+.grid-grip {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 6px;
+  height: 100%;
+  cursor: col-resize;
+}
+
+.grid-row {
+  position: absolute;
+  left: 0;
+  height: 22px;
+}
+
+.grid-row.odd {
+  background: var(--panel);
+}
+
+.grid-num {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  display: inline-block;
+  height: 22px;
+  line-height: 22px;
+  padding-right: 8px;
+  box-sizing: border-box;
+  text-align: right;
+  color: var(--faint);
+  background: var(--bg);
+  border-right: 1px solid var(--border);
+  user-select: none;
+}
+
+.grid-head .grid-num.corner {
+  z-index: 3;
+  height: 21px;
+  background: var(--head);
+}
+
+.grid-num.off {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.grid-cell {
+  position: absolute;
+  top: 0;
+  height: 22px;
+  line-height: 22px;
+  padding: 0 8px;
+  box-sizing: border-box;
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-right: 1px solid var(--stripe);
+}
+
+.grid-cell.num {
+  text-align: right;
+}
+
+.grid-row.picked .grid-num {
+  background: var(--picked);
+  color: var(--text);
+}
+
+.grid-row.picked {
+  background: var(--picked-row);
+}
+
+.grid-cell.picked {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.grid-cell.hit {
+  background: var(--hit);
+}
+
+.grid-cell.hit.current {
+  background: var(--hit-current);
+}
+
+.grid-cell.null {
+  color: var(--faint);
+  font-style: italic;
+}
+
+.grid-cell.blob,
+.grid-cell.cut {
+  color: var(--muted);
+}
+
+.fv-enc {
+  padding: 1px 2px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 12px;
+}

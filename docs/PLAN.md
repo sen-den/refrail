@@ -1054,6 +1054,12 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
   - **The tree** takes the ignored entries beside the checked-out revision only: the listing when the tab shows and when the refs move, and each open ignored folder again after that. A folder ignored whole, or holding only ignored entries, is ignored too. Their names are in the new `ignored` color, JetBrains' olive (#848504 on Default Dark, an olive from each preset's yellow and green elsewhere, held to 3.5:1 like muted text). The counts stay the revision's; "ignored 6" with its checkbox beside them hides and shows them, remembered, and so does the palette's "Files: hide (show) the files git ignores". The path filter finds them; Go to anything and find in files keep to the revision.
   - **The viewer** says "ignored" where the revision goes and keeps Copy path, find, go to line and copying lines; Blame, History, Show in Log, Compare with, ‹ › and the GitHub link are left out, and Alt+, says "Git ignores this file, so it has no revisions."
   - Checked in the sandbox build on `sigma` with `node_modules/`, `*.log`, `.env` and `dist/` in `.git/info/exclude`, screenshots in `output/phase45/`: the tree marked `.env`, `app/debug.log`, `dist`, `logs` and `node_modules` in rgb(132, 133, 4) and left the counts at 19; `node_modules` opened as `node_modules/pkg`, then its `index.js` and `logo.png`; index.js read "export const retake = 10;" with only Copy path in the bar, logo.png showed 64 × 40 px, `.env` its two lines; `logs` opened with a.log and b.log; the checkbox hid the nine ignored rows and showed them again; at `v0.1` none and no checkbox; "debug" in the path filter opened app/debug.log; the palette's command hid and showed them. On real checkouts the listing took 146 ms (refrail, 7 entries) and 159 ms (344 entries).
+- [x] Phase 46: encodings, and CSV as a table (see Files beyond text).
+  - **Encodings** (`src-tauri/src/encoding.rs`): `text_of` guesses from the bytes read (a UTF-8 or UTF-16 byte-order mark, then valid UTF-8, else Windows-1251) before git's NUL test, which UTF-16 skips, and a cut part of UTF-16 ends after a newline's two bytes. Windows-1251 and Windows-1252 are tables of 128 characters, checked against .NET's code pages. `file_text` and `ignored_text` take an `encoding` the viewer picks; `FileText.encoding` says which was used.
+  - **The viewer** shows a menu beside the facts when a file is not plain UTF-8 ("Windows-1251 (guessed)", "UTF-8 BOM (guessed)"), offering UTF-8, Windows-1251, Windows-1252 and UTF-16 LE and BE, and "Guess" back.
+  - **CSV** (`src/files/csv.ts`): RFC 4180 records; the separator is the one of `,` `;` tab `|` that gives the first 50 records the most even field count (tab first for `.tsv`, `|` for `.psv`); a column is numeric when 80% of its filled cells look like numbers (`180,5`, `1 234`, `7%`). Its cases run from a check build's console (`__refrailChecks.csv()`).
+  - **The table** (`src/files/Grid.tsx`, for SQLite later too): rows drawn only in view, the header and the record numbers kept in place, columns sized to their first 200 rows up to 40 characters and widened by dragging a header's edge, line breaks in a value drawn as ↵ with the whole value in the tooltip, a record with another field count than the header marked on its number. A click or the arrows, Home, End and Page keys pick a cell; Ctrl+C copies it; the right-click menu copies the value, the row (tab-separated) or the column's name. Table and Text are in the bar, remembered (`files.view.table`); Blame shows the text, not remembered. Find marks the matching cells and steps through them; Ctrl+G goes to a row.
+  - Checked in the sandbox build on `sigma`, screenshots in `output/phase46/`: an EDBO-like export (Windows-1251, `;`, CRLF, 303 rows) read "Windows-1251 (guessed)" with the header №, ПІБ, Конкурсний бал, Пріоритет, Пільга, Статус and "Ґудзь Євгенія Олегівна", "Коваль’чук Їжак Іванович" whole, the scores right-aligned; read as UTF-8 its header became replacement marks, and Guess brought it back; find "Ґудзь" 1 of 1 on its cell, "Допущено" 2 of 2; Ctrl+G 250 picked row 250. `students.csv` kept "Bondar, Ivan", `said "hi"` and "two ↵ lines" in one row each and marked row 4 "2 fields; the header has 5"; Text and back were remembered; Blame showed the text with 7 blamed lines. A UTF-8 file with a byte-order mark and `|` read "UTF-8 BOM (guessed)" with `1 234` right-aligned; a `.tsv` split on tabs; a UTF-16 LE file read "a,b" and "в,г". The arrows moved the picked cell and Ctrl+C said "Copied the value".
 
 ## From daily use after M2 (2026-12-01)
 
@@ -1509,12 +1515,12 @@ What fits is what helps read history, diffs and code faster, keyboard first, wit
 | 44 | Show whitespace | VS Code's `renderWhitespace`, JetBrains' "Show whitespaces", Vim's `:set list` | 1 |
 
 **Not taken:**
-- Anything that edits, stages or opens a file elsewhere: the author ruled it out ("Jump to source", "Open in editor", "Reveal in Explorer", "Compare with Local" as an editable side).
+- Anything that edits, stages or opens a file elsewhere: the author ruled it out ("Jump to source", "Open in editor", "Reveal in Explorer", "Compare with Local" as an editable side). On 2026-12-09 the author let refrail help reach a file to edit it elsewhere: Open and Show in folder came in with phase 50 (see Files beyond text); editing and staging stay out.
 - The window title naming the repo and branch: it needs a new Tauri permission, which only the author grants.
 - Soft wraps: every viewer draws rows of one height, which is what lets a file of any length scroll the same.
 - Sticky scroll, the outline and `@` symbols: they need each language's structure, beyond what the tokenizer of phase 38 knows.
 - A minimap: the stripe of phase 37 gives its use, where the changes and matches are, for a few pixels.
-- Markdown preview, inline blame at the cursor, CodeLens, "Not cherry-picked" highlighting, "Push all up to here", the working tree in the Files picker: each was weighed and left for use to ask for. The working tree is still in phase 20's "Left for later".
+- Markdown preview, inline blame at the cursor, CodeLens, "Not cherry-picked" highlighting, "Push all up to here", the working tree in the Files picker: each was weighed and left for use to ask for. The working tree is still in phase 20's "Left for later"; Markdown was asked for and is phase 47.
 
 ### 35. Moving around the Log (2–2.5 hours; done, see Progress)
 
@@ -1620,6 +1626,82 @@ The author asked for the files git ignores in the Files tab, highlighted, as PyC
 - **Read from disk, read only**: an ignored file opens once `git check-ignore` says git ignores it (a tracked file never is, whatever the patterns say), and nothing outside the checkout or inside `.git` is read. It has no history, so the viewer leaves out Blame, History, Show in Log, Compare with, the previous and next revision and the GitHub link.
 - **Counts** stay the revision's ("19 files at main"). A checkbox beside them hides the ignored files, remembered, and the palette has the same.
 - **Check.** `sigma` with ignore patterns in `.git/info/exclude`: the tree marks the ignored files and folders, an ignored folder opens, an ignored text file and picture open without the history buttons, the checkbox hides and shows them, a tag shows none, and the path filter finds them.
+
+## Files beyond text (2026-12-09)
+
+The author asked what it would take to show a CSV as a table, PDFs and the other files found in repos, a SQLite database, and to hand a file to its own app; then agreed to the proposal below with three changes:
+
+- **Encodings** are guessed as well as the separator: CSV exports from EDBO come in UTF-8 or Windows-1251, with commas, semicolons or `|`.
+- **Handing a file to its app** is taken, and the rule behind phase 40's "Not taken" changes: refrail still never edits a file, but it may help reach one, "not figuring out where it is in the filesystem to find and double-click". So **Open** and **Show in folder** come in; editing, staging and an editable "Compare with Local" stay out.
+- **HTML pages, zip listings and fonts** go to the backlog below rather than being dropped.
+
+A 15-minute check settled the PDF question before planning: WebView2's own PDF viewer draws a PDF given to an `<iframe>` as a blob URL inside refrail's window (the check build, a one-page PDF made in the page), so PDFs need no library. pdf.js (about 1.4 MB) stays the fallback should a WebView2 release drop that.
+
+Built in this order, each its own commit, by the routine of "How each phase is built and checked":
+
+| # | Phase | Agent hours | Size |
+|---|---|---|---|
+| 46 | Encodings, and CSV as a table | 2.5–3 | about 10 KB |
+| 47 | Markdown rendered | 3–4 | about 15 KB |
+| 48 | Jupyter notebooks | 1.5–2 | about 5 KB |
+| 49 | PDF | 1 | none |
+| 50 | Open in its app, Show in folder | 1.5 | none (the opener plugin is already in) |
+| 51 | SQLite databases | 4–5 | about 0.1 MB (SQLite is already in for refrail's own store) |
+
+### 46. Encodings, and CSV as a table (2.5–3 hours; done, see Progress)
+
+- **Encodings**, for every text file, in the core's `text_of`: a UTF-8 or UTF-16 byte-order mark says so (UTF-16 has NULs, so it is read before git's binary test); otherwise valid UTF-8 is UTF-8, and anything else is read as Windows-1251. The viewer's facts name an encoding other than plain UTF-8 ("windows-1251", "UTF-8 BOM"), and a small menu reads the file again as UTF-8, Windows-1251, Windows-1252 or UTF-16 when the guess is wrong. Diffs and blame still read UTF-8 (backlog).
+- **CSV and TSV** (`.csv`, `.tsv`, `.psv`) open as a table, with Table and Text in the bar, remembered. The separator is guessed from the first records, quotes respected: comma, semicolon, tab or `|`, whichever splits them most evenly (tab first for `.tsv`, `|` for `.psv`). Quoted fields may hold separators, doubled quotes and line breaks (RFC 4180).
+- **The table**: a header row that stays in place, record numbers, columns as wide as their content up to a limit (the full text in a tooltip), numbers right-aligned (a column whose cells are mostly numbers, `1 234,56` too), rows drawn only in view so a file of any length scrolls the same. A record with more or fewer fields than the header is marked. A click picks a cell; Ctrl+C copies it. Find (Ctrl+F) marks the matching cells and steps through them. The facts say "N rows · M columns · `;`". Blame switches to Text.
+- **The size limit** is the text view's: the first 2 MB, and "Show all".
+- **Check.** Sandbox CSVs in UTF-8, UTF-8 with BOM and Windows-1251, with commas, semicolons and `|`, a quoted field with a line break, a short row; a TSV; the encoding menu; find in the table; the table component's cases from the console.
+
+### 47. Markdown rendered (3–4 hours)
+
+- **What.** `.md`, `.markdown` and `.mdx` open rendered, with Rendered and Text in the bar, remembered. A renderer of refrail's own, about 600 lines, that builds React elements and never HTML strings, so nothing in a file can run script in refrail's window (which can push and delete branches). No library.
+- **What it renders**: headings with anchors, paragraphs, emphasis, strikethrough, inline code, links and autolinks, images, block quotes, ordered, unordered and task lists, fenced code with phase 38's colors, indented code, rules, GitHub tables with alignment, hard breaks, front matter as a small table, reference links. Raw HTML is shown as text, except `<br>`, `<kbd>`, `<sub>`, `<sup>`, `<details>` and `<summary>`, which are drawn as elements of their own; comments are hidden. A Mermaid block is shown as code, said to be a diagram.
+- **Links**: `#anchor` scrolls; a path into the repo opens that file at the same revision in the Files tab (with `#L12` at its line); `http(s)` and `mailto` open in the browser through the opener plugin's default permission. **Images** from the repo are read at the same revision as pictures are; remote images are not loaded (a link is drawn in their place), so opening a README fetches nothing.
+- **Find** (Ctrl+F) works in the Text view; in Rendered it switches to Text, as Blame does.
+- **Check.** A sandbox README with each construct, a relative link and image, a remote image, raw HTML with a `<script>`; the renderer's cases from the console.
+
+### 48. Jupyter notebooks (1.5–2 hours)
+
+- **What.** `.ipynb` opens rendered, with Rendered and Text in the bar, remembered: Markdown cells through phase 47 (their attachments too), code cells with their `In [n]` and colors from the kernel's language, and the outputs: streams, `text/plain`, `text/markdown`, pictures (`image/png`, `image/jpeg`, `image/svg+xml` through `<img>`), errors with their traceback, terminal colors stripped. `text/html` output is not drawn (it would be script in refrail's window); its `text/plain` stands in, or a note.
+- **Size**: a notebook is read whole (up to 64 MB) as its pictures are inside it.
+- **Check.** A sandbox notebook with each kind of cell and output, a broken one shown as Text with the parse error.
+
+### 49. PDF (1 hour)
+
+- **What.** A `.pdf` (up to 64 MB) is read as pictures are (the blob at the revision, or from disk when ignored) and given to WebView2's own viewer in a frame, as a blob URL: pages, zoom, find, print, its own toolbar and colors.
+- **Check.** A sandbox PDF at a revision and an ignored one; a 70 MB file says it is too big.
+
+### 50. Open in its app, Show in folder (1.5 hours)
+
+- **Open**, in the viewer's bar, does what a double-click in Explorer would, for documents only: PDF, Word, Excel, PowerPoint and OpenDocument files without macros, RTF, plain text and data (`.txt`, `.md`, `.csv`, `.tsv`, `.json`, `.yaml`, `.xml`, `.log`), pictures, audio, video, notebooks and SQLite files. Code and scripts are left to Show in folder, since a double-click on `.py`, `.js`, `.sh`, `.bat` or `.ps1` may run it, and a fetched branch is an agent's work. The list is kept in the core, which refuses anything else.
+  - At the checked-out revision, and for an ignored file, Open opens the file in the checkout: that is the one to edit.
+  - At any other revision it opens a read-only copy, written to refrail's temp folder as `<name>` under a folder named by the commit, so the app shows the file's own name and nothing reaches the checkout (invariant 1).
+- **Show in folder** opens Explorer with the file selected, for any file the checkout has on disk.
+- Both run through the opener plugin's Rust functions from refrail's own commands, so no new Tauri permission is needed, and both are logged to the Console.
+- **Check.** In the sandbox, Open on a `.txt` and a `.docx` at a tag (the copy read-only, the checkout unchanged) and at the checked-out revision; Open refused for a `.py`; Show in folder. The Open check itself starts the user's default apps, so it is checked by what the core is asked, not by watching Word.
+
+### 51. SQLite databases (4–5 hours)
+
+- **What.** A SQLite file (`.sqlite`, `.sqlite3`, `.db`, `.db3`, and any file starting with SQLite's header) opens as a database: its tables and views with their row counts on the left; on the right a table's rows in phase 46's table, read a page at a time as it scrolls, and its `CREATE` statement; and a query box for a `SELECT` of one's own (Ctrl+Enter, at most 10,000 rows).
+- **A copy, never the file.** The bytes (the blob at the revision, or from disk for a file in the checkout) are read into memory and opened there (`sqlite3_deserialize`, read only), so a running app's live database is never opened, locked or written. A database of up to 256 MB is read without asking: that is under a second from disk. Over 256 MB the viewer asks first, with its size and the time it may take, and for a file on disk also offers to open the file itself read only instead (no copy, instant, but a long count may briefly hold a writer), the choice the author suggested.
+- **Locked down.** The connection takes `query_only`, defensive mode and no trusted schema, allows no attached databases and no extensions, and the query box runs only a single statement SQLite itself calls read-only. Counting a big table runs apart and can be waited out; a value is shown by type (NULL apart, a long text cut, a blob as its size and first bytes).
+- **What it misses**: writes still in a `-wal` file beside a database on disk are not in the copy; the viewer says so when that file is there.
+- **Check.** A sandbox database built in the test (tables, a view, NULLs, a blob, 100,000 rows); at a revision and ignored; paging, a query, a write refused, `ATTACH` refused; a 300 MB file asks first. Core tests on throwaway databases.
+
+### Backlog
+
+Weighed and left for use to ask for:
+
+- **HTML pages** drawn in a sandboxed frame with scripts off: useful for generated reports (`htmlcov`, now visible as ignored files), but their stylesheets and pictures sit beside them as relative files a blob URL cannot reach, so they would look broken without a small local file server.
+- **Zip, jar and wheel listings**: the entries with sizes and dates (the `zip` crate, about 0.2 MB), an entry opened as text.
+- **Fonts**: a `.ttf`, `.otf` or `.woff2` drawn with sample text, Cyrillic included, through the browser's `FontFace` from the bytes.
+- **Excel as a table**: `.xlsx` through phase 46's table (the `calamine` crate, about 1 MB); Open covers most of it.
+- **Table diffs**: two revisions of a CSV compared cell by cell, and of a SQLite database by tables, columns and row counts.
+- **Encodings in diffs and blame**, which still read UTF-8.
 
 ## Targets
 
