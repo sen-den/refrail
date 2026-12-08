@@ -42,6 +42,112 @@ fn check(oids: &[String]) -> Result<(), GitError> {
     oids.iter().try_for_each(|o| check_oid(o))
 }
 
+/// Most bytes a copied patch holds; past it the text is cut, and says so.
+pub const MAX_PATCH: usize = 5 * 1024 * 1024;
+/// Most commit ids of one message looked up at once.
+pub const MAX_IDS: usize = 50;
+
+/// Commits as one patch, for the clipboard (the JetBrains log's "Copy as Patch").
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PatchText {
+    /// Each commit's patch, in the order given, as `git format-patch --stdout` writes it.
+    pub text: String,
+    /// Commits in the text.
+    pub commits: usize,
+    /// Merge commits left out, as format-patch leaves them out.
+    pub merges: usize,
+    /// The text was cut at [`MAX_PATCH`].
+    pub cut: bool,
+}
+
+/// The commits' patches, in the order given (the UI gives oldest first): their messages,
+/// authors and dates and their diffs, which `git am` applies. Merges have no patch of their own
+/// and are counted instead.
+pub fn patch(repo: &Path, oids: &[String]) -> Result<PatchText, GitError> {
+    check(oids)?;
+    let mut args = vec![
+        "log",
+        "--no-walk=unsorted",
+        "--format=%H %P",
+        "--end-of-options",
+    ];
+    args.extend(oids.iter().map(String::as_str));
+    let listed = String::from_utf8_lossy(&git(args).cwd(repo).run()?).into_owned();
+    let merges: Vec<&str> = listed
+        .lines()
+        .filter(|l| l.split_ascii_whitespace().count() > 2)
+        .filter_map(|l| l.split_ascii_whitespace().next())
+        .collect();
+    let mut out = PatchText {
+        text: String::new(),
+        commits: 0,
+        merges: merges.len(),
+        cut: false,
+    };
+    for oid in oids {
+        if merges.iter().any(|m| m.starts_with(oid.as_str())) {
+            continue;
+        }
+        let one = git([
+            "format-patch",
+            "--stdout",
+            "--no-ext-diff",
+            "--no-textconv",
+            "-1",
+            "--end-of-options",
+            oid,
+        ])
+        .cwd(repo)
+        .run()?;
+        let text = String::from_utf8_lossy(&one);
+        if out.text.len() + text.len() > MAX_PATCH {
+            let room = MAX_PATCH.saturating_sub(out.text.len());
+            let end = (0..=room.min(text.len()))
+                .rev()
+                .find(|&i| text.is_char_boundary(i))
+                .unwrap_or(0);
+            out.text.push_str(&text[..end]);
+            out.cut = true;
+            out.commits += 1;
+            break;
+        }
+        out.text.push_str(&text);
+        out.commits += 1;
+    }
+    Ok(out)
+}
+
+/// Which of the hex strings found in a message name commits of this repo: each one's full id,
+/// or None (another object, unknown, or a prefix several objects share). One
+/// `git cat-file --batch-check`.
+pub fn resolve(repo: &Path, ids: &[String]) -> Result<Vec<Option<String>>, GitError> {
+    if ids.len() > MAX_IDS {
+        return Err(GitError::Output {
+            command: "refrail".into(),
+            message: format!("at most {MAX_IDS} ids at once"),
+        });
+    }
+    ids.iter().try_for_each(|o| check_oid(o))?;
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let input: String = ids.iter().map(|id| format!("{id}\n")).collect();
+    let out = git(["cat-file", "--batch-check=%(objectname) %(objecttype)"])
+        .cwd(repo)
+        .input(input)
+        .run()?;
+    let text = String::from_utf8_lossy(&out);
+    Ok(text
+        .lines()
+        .take(ids.len())
+        .map(|line| match line.split_once(' ') {
+            Some((oid, "commit")) => Some(oid.to_string()),
+            _ => None,
+        })
+        .collect())
+}
+
 /// Details of the commits, in the order given.
 pub fn details(repo: &Path, oids: &[String]) -> Result<Vec<CommitDetails>, GitError> {
     check(oids)?;
@@ -245,6 +351,84 @@ fn combine(commits: Vec<&Vec<FileChange>>) -> Vec<FileChange> {
 mod tests {
     use super::*;
     use crate::testutil::{Sandbox, git_ok};
+
+    #[test]
+    fn a_patch_of_two_commits_applies_and_leaves_merges_out() {
+        let sb = Sandbox::new();
+        let repo = sb.repo("repo");
+        let base = git_ok(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        let a = sb.commit(&repo, "a.txt", "add a");
+        let b = sb.commit(&repo, "b.txt", "add b");
+        git_ok(&repo, &["checkout", "-q", "-b", "side", &base]);
+        sb.commit(&repo, "c.txt", "add c");
+        git_ok(&repo, &["checkout", "-q", "-"]);
+        sb.git_timed(
+            &repo,
+            &["merge", "-q", "--no-ff", "side", "-m", "merge side"],
+        );
+        let merge = git_ok(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+
+        let p = patch(&repo, &[a.clone(), b.clone(), merge]).unwrap();
+        assert_eq!((p.commits, p.merges, p.cut), (2, 1, false));
+        assert!(
+            p.text.starts_with(&format!("From {a} ")),
+            "oldest first, as given"
+        );
+        assert!(p.text.contains("Subject: [PATCH] add b"));
+
+        // It applies with git am in a fresh clone at the base.
+        let clone = sb.dir("clone");
+        git_ok(
+            sb.path(),
+            &[
+                "clone",
+                "-q",
+                repo.to_str().unwrap(),
+                clone.to_str().unwrap(),
+            ],
+        );
+        git_ok(&clone, &["checkout", "-q", &base]);
+        let patch_file = sb.path().join("two.patch");
+        std::fs::write(&patch_file, &p.text).unwrap();
+        git_ok(
+            &clone,
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@example.com",
+                "am",
+                "-q",
+                patch_file.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(
+            git_ok(&clone, &["log", "--format=%s", "-2"]).trim(),
+            "add b\nadd a"
+        );
+    }
+
+    #[test]
+    fn resolves_commit_ids_of_a_message() {
+        let sb = Sandbox::new();
+        let repo = sb.repo("repo");
+        let a = sb.commit(&repo, "a.txt", "add a");
+        let tree = git_ok(&repo, &["rev-parse", "HEAD^{tree}"])
+            .trim()
+            .to_string();
+        let found = resolve(
+            &repo,
+            &[
+                a[..10].to_string(),
+                a.clone(),
+                tree[..12].to_string(),
+                "deadbeefdeadbeef".to_string(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(found, [Some(a.clone()), Some(a), None, None]);
+        assert!(resolve(&repo, &["--all".to_string()]).is_err());
+    }
 
     fn statuses(files: &[FileChange]) -> Vec<(String, char)> {
         files.iter().map(|f| (f.path.clone(), f.status)).collect()

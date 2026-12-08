@@ -18,7 +18,9 @@ import {
   type GraphSummary,
   type Identity,
   type LogFilter,
+  type Neighbors,
   type OpRequest,
+  type PatchText,
   type RefLabel,
   type Refs,
   type Repo,
@@ -58,7 +60,8 @@ type Props = {
   marks: number;
   /** A commit to select and scroll to (from the branch tree). */
   jump: { oid: string; name: string; seq: number } | null;
-  onSelect: (oids: string[]) => void;
+  /** The selected commits, top first; `stepped` when the keyboard stepped to them (Back skips steps). */
+  onSelect: (oids: string[], stepped: boolean) => void;
   /** Plan an operation on a commit (a branch or a tag here). */
   onOperation: (request: OpRequest) => void;
   /** The repo on GitHub, when origin is there and GitHub is connected: the check column. */
@@ -71,7 +74,8 @@ type Props = {
   actions: Omit<BranchActions, "onOperation">;
 };
 
-type Selection = { rows: Set<number>; lead: number; anchor: number };
+/** `step`: the selection moved by stepping (↑ ↓, j k, pages, ← →), not by a jump or a click. */
+type Selection = { rows: Set<number>; lead: number; anchor: number; step?: boolean };
 const NOTHING: Selection = { rows: new Set(), lead: -1, anchor: -1 };
 
 function range(a: number, b: number): Set<number> {
@@ -374,7 +378,7 @@ export default function LogView({
     const joined = oids.join(",");
     if (joined !== sentOids.current) {
       sentOids.current = joined;
-      onSelect(oids);
+      onSelect(oids, !!sel.step);
     }
   });
 
@@ -537,13 +541,49 @@ export default function LogView({
     [rowAt],
   );
 
+  /** ← and →: the selected commit's first parent or nearest child, as the JetBrains log has them. */
+  const toNeighbor = (row: number, which: "parent" | "child") => {
+    const s = summaryRef.current;
+    if (!s) return;
+    invoke<Neighbors>("graph_neighbors", { key: s.key, row })
+      .then((n) => {
+        if (summaryRef.current?.key !== s.key || selRef.current.lead !== row) return;
+        const to = which === "parent" ? n.parent : n.child;
+        if (to === null) {
+          setNotice(
+            which === "child"
+              ? "No commit in this view has it as a parent."
+              : n.parentHidden
+                ? "Its parent is not in this view."
+                : "This is a first commit: it has no parent.",
+          );
+          return;
+        }
+        setNotice(null);
+        const next: Selection = { rows: new Set([to]), lead: to, anchor: to, step: true };
+        selRef.current = next;
+        setSel(next);
+        reveal(to);
+      })
+      .catch((e) => setNotice(String(e)));
+  };
+
+  /** When g was pressed alone: a second g within a second goes to the top (Vim's gg). */
+  const gPressed = useRef(0);
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (!total) return;
     const page = Math.max(1, Math.floor(viewport.height / ROW_H) - 1);
     // The ref, not the render's state: two keys can land before React renders again.
     const current = selRef.current;
     const lead = current.lead;
+    const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
+    const gg = e.key === "g" && plain && Date.now() - gPressed.current < 1000;
+    gPressed.current = e.key === "g" && plain && !gg ? Date.now() : 0;
     let target: number | null = null;
+    // Steps move the current place of Back and Forward; jumps (Home, End, G, gg) make a new one.
+    let step = true;
+    // Shift extends the selection with the arrows and pages, not with the Vim keys.
+    let extend = e.shiftKey;
     switch (e.key) {
       case "Escape":
         if (highlight) {
@@ -557,6 +597,13 @@ export default function LogView({
       case "ArrowUp":
         target = lead < 0 ? 0 : lead - 1;
         break;
+      case "ArrowLeft":
+      case "ArrowRight":
+        // Alt (and Ctrl+Alt) with the arrows are Back and Forward, handled by the app.
+        if (!plain || e.shiftKey) return;
+        e.preventDefault();
+        if (lead >= 0) toNeighbor(lead, e.key === "ArrowLeft" ? "parent" : "child");
+        return;
       case "PageDown":
         target = lead + page;
         break;
@@ -565,10 +612,43 @@ export default function LogView({
         break;
       case "Home":
         target = 0;
+        step = false;
         break;
       case "End":
         target = total - 1;
+        step = false;
         break;
+      case "j":
+      case "k":
+        if (!plain || e.shiftKey) return;
+        target = e.key === "j" ? lead + 1 : lead < 0 ? 0 : lead - 1;
+        extend = false;
+        break;
+      case "G":
+        if (!plain) return;
+        target = total - 1;
+        step = false;
+        extend = false;
+        break;
+      case "g":
+        if (!gg) return;
+        target = 0;
+        step = false;
+        break;
+      case "d":
+      case "u":
+        // Vim's Ctrl+D and Ctrl+U: half a page.
+        if (!e.ctrlKey || e.altKey || e.shiftKey) return;
+        target = lead + (e.key === "d" ? 1 : -1) * Math.max(1, Math.floor(page / 2));
+        extend = false;
+        break;
+      case "/":
+      case "l":
+        // Vim's / and the JetBrains log's Ctrl+L: the search box.
+        if (e.key === "/" ? !plain : !(e.ctrlKey && !e.altKey && !e.shiftKey)) return;
+        e.preventDefault();
+        scroller.current?.closest(".log")?.querySelector<HTMLInputElement>(".search-box input")?.select();
+        return;
       case "a":
         if (e.ctrlKey || e.metaKey) {
           e.preventDefault();
@@ -581,9 +661,9 @@ export default function LogView({
     e.preventDefault();
     target = Math.max(0, Math.min(total - 1, target));
     const next: Selection =
-      e.shiftKey && current.anchor >= 0
-        ? { rows: range(current.anchor, target), lead: target, anchor: current.anchor }
-        : { rows: new Set([target]), lead: target, anchor: target };
+      extend && current.anchor >= 0
+        ? { rows: range(current.anchor, target), lead: target, anchor: current.anchor, step }
+        : { rows: new Set([target]), lead: target, anchor: target, step };
     selRef.current = next;
     setSel(next);
     reveal(target);
@@ -768,6 +848,38 @@ export default function LogView({
               }}
             >
               Copy the commit hash
+            </button>
+            <button
+              className="menu-item"
+              disabled={!menu.picks}
+              title={
+                menu.picks
+                  ? "The commits, oldest first, as git format-patch writes them (message, author, date and diff), which git am applies"
+                  : "Part of the selection is not loaded: scroll through it first"
+              }
+              onClick={() => {
+                const oids = menu.picks ? [...menu.picks].reverse() : [];
+                setMenu(null);
+                if (!oids.length) return;
+                invoke<PatchText>("commit_patch", { path: repo.path, oids })
+                  .then((p) => {
+                    if (!p.commits) {
+                      setNotice("A merge has no patch of its own: nothing was copied.");
+                      return;
+                    }
+                    navigator.clipboard.writeText(p.text);
+                    const size = p.text.length < 1024 ? `${p.text.length} bytes` : `${Math.round(p.text.length / 1024).toLocaleString("en-US")} KB`;
+                    setNotice(
+                      `Copied the patch of ${p.commits === 1 ? "1 commit" : `${p.commits} commits`} (${size})` +
+                        (p.merges ? `; ${p.merges === 1 ? "a merge was" : `${p.merges} merges were`} left out (a merge has no patch of its own)` : "") +
+                        (p.cut ? "; cut at 5 MB" : "") +
+                        ".",
+                    );
+                  })
+                  .catch((e) => setNotice(String(e)));
+              }}
+            >
+              {menu.picks && menu.picks.length > 1 ? `Copy these ${menu.picks.length} as a patch` : "Copy as patch"}
             </button>
           </div>
         )}

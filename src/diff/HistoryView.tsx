@@ -72,6 +72,8 @@ export default function HistoryView({ repo, tab, onJump, onOpenCommit, github, o
   const [at, setAt] = useState(0);
   const list = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ top: 0, height: 600 });
+  /** When g was pressed alone, for Vim's g g. */
+  const gPressed = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -182,13 +184,18 @@ export default function HistoryView({ repo, tab, onJump, onOpenCommit, github, o
           tabIndex={0}
           onScroll={measure}
           onKeyDown={(e) => {
-            const by = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : e.key === "PageDown" ? 10 : e.key === "PageUp" ? -10 : 0;
+            const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
+            // Vim's j and k step too, G goes to the oldest and g g to the newest.
+            const gg = e.key === "g" && plain && Date.now() - gPressed.current < 1000;
+            gPressed.current = e.key === "g" && plain && !gg ? Date.now() : 0;
+            const vimStep = plain && !e.shiftKey ? (e.key === "j" ? 1 : e.key === "k" ? -1 : 0) : 0;
+            const by = vimStep || (e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : e.key === "PageDown" ? 10 : e.key === "PageUp" ? -10 : 0);
             if (by !== 0) {
               e.preventDefault();
               select(Math.max(0, Math.min(entries.length - 1, at + by)));
-            } else if (e.key === "Home" || e.key === "End") {
+            } else if (e.key === "Home" || e.key === "End" || gg || (e.key === "G" && plain)) {
               e.preventDefault();
-              select(e.key === "Home" ? 0 : entries.length - 1);
+              select(e.key === "Home" || gg ? 0 : entries.length - 1);
             }
           }}
         >

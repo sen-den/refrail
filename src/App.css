@@ -1034,6 +1034,31 @@ textarea {
   color: var(--link);
 }
 
+/* Addresses, #123 and commit ids in a message, and a merge's parents. */
+.msg-link {
+  color: var(--link);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.msg-link:hover {
+  text-decoration: underline;
+}
+
+/* The commit's hash, copied on a click. */
+.copy-hash {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  cursor: copy;
+}
+
+.copy-hash:hover {
+  color: var(--link);
+}
+
 .branches-line {
   margin-top: 8px;
 }

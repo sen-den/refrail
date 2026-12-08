@@ -14,6 +14,7 @@ import LineMenu from "./LineMenu";
 import PictureDiff, { isPicturePatch } from "./PictureDiff";
 import { extendPick, picks, type LinePick } from "./links";
 import { moveLabel, movedLines, type MoveEnd } from "./moved";
+import { patchText } from "./patchText";
 import type { Range } from "./words";
 
 // A Diff tab: the files of the comparison as a tree on the left, the chosen file's diff on the
@@ -311,6 +312,13 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
   /** The files of the spec they were listed for, so a switched comparison never picks from the last list. */
   const [listed, setListed] = useState<{ spec: string; files: FileChange[] } | null>(null);
   const [diff, setDiff] = useState<FileDiff | null>(null);
+  /** "Copy diff" was just clicked: it says Copied for a moment. */
+  const [copiedDiff, setCopiedDiff] = useState(false);
+  useEffect(() => {
+    if (!copiedDiff) return;
+    const timer = setTimeout(() => setCopiedDiff(false), 1200);
+    return () => clearTimeout(timer);
+  }, [copiedDiff]);
   const [error, setError] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
   const [viewer, setViewerState] = useState<Viewer>(readViewer);
@@ -678,6 +686,18 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
                     onClick={() => onOpenFile(file.path, historyRev, firstChange(diff))}
                   >
                     Open file
+                  </button>
+                )}
+                {diff && diff.sections.some((s) => s.patches.some((p) => p.hunks.length > 0)) && (
+                  <button
+                    className="link diff-history"
+                    title={`This file's diff as patch text${diff.truncated ? " (cut, as the viewer is)" : ""}, for the clipboard`}
+                    onClick={() => {
+                      navigator.clipboard.writeText(patchText(diff));
+                      setCopiedDiff(true);
+                    }}
+                  >
+                    {copiedDiff ? "Copied" : "Copy diff"}
                   </button>
                 )}
                 {canView && (

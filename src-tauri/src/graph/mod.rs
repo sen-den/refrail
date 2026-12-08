@@ -67,6 +67,18 @@ pub struct RefLabel {
     pub current: bool,
 }
 
+/// The rows next to a row along its edges ([`Commits::neighbors`]).
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Neighbors {
+    /// The first parent's row; None for a root commit or a parent the view leaves out.
+    pub parent: Option<u32>,
+    /// The commit has a first parent the view leaves out (the log starts after it).
+    pub parent_hidden: bool,
+    /// The nearest child above (the highest row whose parents include this one), if any.
+    pub child: Option<u32>,
+}
+
 /// The parsed log: one entry per commit, stored as flat arrays to keep a 50k-commit history
 /// to a few megabytes.
 #[derive(Debug, Default)]
@@ -395,6 +407,24 @@ impl Commits {
 
     pub fn edges(&self) -> &[Edge] {
         &self.edges
+    }
+
+    /// A row's neighbors along its edges, for the log's ← and → (the JetBrains log's "go to
+    /// parent" and "go to child"): its first parent's row and the child laid out nearest above.
+    /// Dotted edges count, so a filtered or collapsed view walks to the next commit it shows.
+    pub fn neighbors(&self, row: usize) -> Neighbors {
+        let first = self.parents(row).first();
+        let child = self
+            .edges
+            .iter()
+            .filter(|e| e.down == row as u32)
+            .map(|e| e.up)
+            .max();
+        Neighbors {
+            parent: first.and_then(|e| (e.down != NONE).then_some(e.down)),
+            parent_hidden: first.is_some_and(|e| e.down == NONE),
+            child,
+        }
     }
 
     /// Edge ids of a row's parent links (indexes into [`Commits::edges`]).
@@ -906,6 +936,70 @@ mod tests {
         assert_eq!(
             c.find_prefix("00000000000000000000000000000000000000"),
             vec![0, 1, 2, 3]
+        );
+    }
+
+    #[test]
+    fn neighbors_walk_first_parents_and_nearest_children() {
+        // M merges F into C; F and C both grew from B; X is a second root.
+        let c = synthetic::commits(
+            &[
+                ("M", &["C", "F"]),
+                ("F", &["B"]),
+                ("C", &["B"]),
+                ("B", &[]),
+                ("X", &[]),
+            ],
+            &[],
+        );
+        let n = |row| c.neighbors(row);
+        assert_eq!(
+            n(0),
+            Neighbors {
+                parent: Some(2),
+                parent_hidden: false,
+                child: None
+            },
+            "a merge's first parent, the tip has no child"
+        );
+        assert_eq!(n(1).child, Some(0), "the merge is F's child too");
+        assert_eq!(n(2).parent, Some(3));
+        assert_eq!(n(3).child, Some(2), "of F and C, the one laid out nearest");
+        assert_eq!(
+            n(3),
+            Neighbors {
+                parent: None,
+                parent_hidden: false,
+                child: Some(2)
+            }
+        );
+        assert_eq!(n(4).child, None);
+    }
+
+    #[test]
+    fn neighbors_say_when_the_parent_is_outside_the_view() {
+        // A shallow or path-limited log: C's parent is not in it.
+        let names = ["C", "B"];
+        let mut builder = CommitsBuilder::new();
+        builder
+            .push(Record {
+                oid: &synthetic::oid("C", &names),
+                parents: &"f".repeat(40),
+                author: "Author",
+                email: "author@example.com",
+                time: 1_700_000_000,
+                decorations: "",
+                subject: "C",
+            })
+            .unwrap();
+        let c = builder.finish();
+        assert_eq!(
+            c.neighbors(0),
+            Neighbors {
+                parent: None,
+                parent_hidden: true,
+                child: None
+            }
         );
     }
 

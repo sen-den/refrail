@@ -157,6 +157,12 @@ export type GraphRow = {
 
 export type Author = { name: string; email: string; commits: number };
 
+/** Commits as one patch (commit::PatchText), oldest first. */
+export type PatchText = { text: string; commits: number; merges: number; cut: boolean };
+
+/** A row's first parent and nearest child in a view (`graph_neighbors`). */
+export type Neighbors = { parent: number | null; parentHidden: boolean; child: number | null };
+
 export type BranchRef = {
   full: string;
   name: string;

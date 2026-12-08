@@ -72,6 +72,10 @@ function loadHidden(repoId: string): string[] {
 type Tab = (typeof TABS)[number] | `diff:${number}` | `history:${number}` | `log:${number}`;
 /** Diff tabs kept open at most; opening another closes the oldest. */
 const MAX_DIFF_TABS = 10;
+/** Places Back and Forward keep at most. */
+const MAX_PLACES = 100;
+/** A place Back and Forward return to: a tab and, in the Log, the selected commit. */
+type Place = { tab: string; oid: string | null };
 /** Bases a branch is compared with, the first one the repo has. */
 const COMPARE_BASES = ["refs/remotes/origin/dev", "refs/remotes/origin/main", "refs/remotes/origin/master"];
 /** The commit this build is made from, shown next to the version: builds between releases share the version. */
@@ -549,6 +553,9 @@ export default function App() {
     setRefs(null);
     setSelection([]);
     setJump(null);
+    // Back and Forward start again with the repo: their places are its commits and tabs.
+    places.current = { list: [], at: -1 };
+    arriving.current = null;
     // Diffs, histories and CI logs belong to the repo they were opened in.
     setDiffTabs([]);
     setHistoryTabs([]);
@@ -714,6 +721,89 @@ export default function App() {
     setTab("Log");
     setJump({ oid, name, seq: ++jumpSeq.current });
   }, []);
+
+  // Back and Forward (PyCharm's Ctrl+Alt+← →, VS Code's Alt+← →, Vim's Ctrl+O and Ctrl+I, the
+  // mouse's side buttons) through places: a tab and, in the Log, the selected commit. Stepping
+  // through the Log moves the current place instead of adding one, as Vim's jump list does.
+  const places = useRef<{ list: Place[]; at: number }>({ list: [], at: -1 });
+  /** The place Back or Forward is going to: what arrives meanwhile is that, not a new place. */
+  const arriving = useRef<{ place: Place; until: number } | null>(null);
+  const visit = useCallback((p: Place, step: boolean) => {
+    const h = places.current;
+    const going = arriving.current;
+    if (going && Date.now() < going.until) {
+      if (going.place.tab === p.tab && (p.tab !== "Log" || going.place.oid === p.oid)) arriving.current = null;
+      return;
+    }
+    arriving.current = null;
+    const now = h.list[h.at];
+    if (now && now.tab === p.tab && now.oid === p.oid) return;
+    if (now && step && now.tab === "Log" && p.tab === "Log") {
+      h.list[h.at] = p;
+      return;
+    }
+    h.list = [...h.list.slice(0, h.at + 1), p].slice(-MAX_PLACES);
+    h.at = h.list.length - 1;
+  }, []);
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
+  useEffect(() => visit({ tab, oid: tab === "Log" ? (selectionRef.current[0] ?? null) : null }, false), [tab, visit]);
+  const tabRef = useRef(tab);
+  tabRef.current = tab;
+  const onLogSelect = useCallback(
+    (oids: string[], stepped: boolean) => {
+      setSelection(oids);
+      if (tabRef.current === "Log") visit({ tab: "Log", oid: oids[0] ?? null }, stepped);
+    },
+    [visit],
+  );
+  /** Whether a place's tab is still open. */
+  const openTabs = useRef(new Set<string>());
+  openTabs.current = new Set<string>([
+    ...TABS,
+    ...diffTabs.map((t) => `diff:${t.id}`),
+    ...historyTabs.map((t) => `history:${t.id}`),
+    ...logTabs.map((t) => `log:${t.id}`),
+  ]);
+  const goPlace = useCallback((by: -1 | 1) => {
+    const h = places.current;
+    let i = h.at + by;
+    while (i >= 0 && i < h.list.length && !openTabs.current.has(h.list[i].tab)) i += by;
+    if (i < 0 || i >= h.list.length) return;
+    h.at = i;
+    const p = h.list[i];
+    arriving.current = { place: p, until: Date.now() + 1500 };
+    setTab(p.tab as Tab);
+    if (p.tab === "Log" && p.oid && p.oid !== selectionRef.current[0]) setJump({ oid: p.oid, name: p.oid.slice(0, 8), seq: ++jumpSeq.current });
+    else if (p.tab === tabRef.current) arriving.current = null;
+  }, []);
+  useEffect(() => {
+    const typing = (t: EventTarget | null) => t instanceof HTMLElement && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
+    const key = (e: KeyboardEvent) => {
+      const arrows = (e.key === "ArrowLeft" || e.key === "ArrowRight") && e.altKey && !e.shiftKey && !e.metaKey;
+      // Ctrl+O and Ctrl+I by their keys' places, so any keyboard layout has them.
+      const vim = e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && (e.code === "KeyO" || e.code === "KeyI") && !typing(e.target);
+      if (!arrows && !vim) return;
+      // Alt+← in a text box moves by words elsewhere; here it is Back everywhere but there.
+      if (arrows && !e.ctrlKey && typing(e.target)) return;
+      e.preventDefault();
+      goPlace(e.key === "ArrowLeft" || e.code === "KeyO" ? -1 : 1);
+    };
+    // The mouse's back and forward buttons: the webview would otherwise go through its own history.
+    const button = (e: MouseEvent) => {
+      if (e.button !== 3 && e.button !== 4) return;
+      e.preventDefault();
+      if (e.type === "mouseup") goPlace(e.button === 3 ? -1 : 1);
+    };
+    window.addEventListener("keydown", key);
+    window.addEventListener("mousedown", button);
+    window.addEventListener("mouseup", button);
+    return () => {
+      window.removeEventListener("keydown", key);
+      window.removeEventListener("mousedown", button);
+      window.removeEventListener("mouseup", button);
+    };
+  }, [goPlace]);
 
   /**
    * A commit in a repo's log, from Stats: the repo is opened first when it is not open. From a
@@ -937,7 +1027,7 @@ export default function App() {
               takeMoved={takeMoved}
               marks={marks}
               jump={jump}
-              onSelect={setSelection}
+              onSelect={onLogSelect}
               onOperation={setOp}
               github={github}
               highlight={highlight && { color: highlight.color, name: highlight.name }}
@@ -1058,6 +1148,8 @@ export default function App() {
           onOpenDiff={(file, label) => openDiff({ kind: "commits", oids: selection }, file, label)}
           onHistory={openHistory}
           onOpenFile={(path, rev) => openFile(path, rev)}
+          github={ghRepo}
+          onJump={onJump}
         />
       ) : (
         <aside className="pane details" />

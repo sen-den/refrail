@@ -51,7 +51,7 @@ use crate::console::{Console, ConsoleEntry, EntryKind};
 use crate::diff::{DiffSpec, FileDiff};
 use crate::discovery::Repo;
 use crate::github::{Check, Ci, CiSource, Github, GithubStatus, PullRequest, RepoId, ReviewThread};
-use crate::graph::{Author, Graph, GraphSummary, LogFilter, Row};
+use crate::graph::{Author, Graph, GraphSummary, LogFilter, Neighbors, Row};
 use crate::ops::{Ops, Plan, Request, RunResult};
 use crate::projects::Project;
 use crate::refs::{Identity, Refs};
@@ -506,6 +506,19 @@ async fn graph_find(
     .await
 }
 
+/// A row's first parent and nearest child in a view, for the log's ← and →.
+#[tauri::command]
+async fn graph_neighbors(app: AppHandle, key: String, row: u32) -> Result<Neighbors, String> {
+    blocking(move || {
+        let graph = loaded(&app, &key)?;
+        if row as usize >= graph.commits.len() {
+            return Err("that row is no longer in the view".into());
+        }
+        Ok(graph.commits.neighbors(row as usize))
+    })
+    .await
+}
+
 /// A dotted edge of a collapsed view, as a click on it opens it: its two commits, and which of
 /// the collapsed runs (`collapse_runs`) lie on it.
 #[derive(Serialize)]
@@ -573,6 +586,18 @@ async fn repo_identity(path: String) -> Result<Identity, String> {
 #[tauri::command]
 async fn commit_details(path: String, oids: Vec<String>) -> Result<Vec<CommitDetails>, String> {
     blocking(move || commit::details(Path::new(&path), &oids).map_err(|e| e.to_string())).await
+}
+
+/// The commits as one patch, in the order given, for the clipboard.
+#[tauri::command]
+async fn commit_patch(path: String, oids: Vec<String>) -> Result<commit::PatchText, String> {
+    blocking(move || commit::patch(Path::new(&path), &oids).map_err(|e| e.to_string())).await
+}
+
+/// Which hex strings of a message are this repo's commits (their full ids).
+#[tauri::command]
+async fn commit_resolve(path: String, ids: Vec<String>) -> Result<Vec<Option<String>>, String> {
+    blocking(move || commit::resolve(Path::new(&path), &ids).map_err(|e| e.to_string())).await
 }
 
 /// Files changed by the selected commits, merged into one list.
@@ -1461,6 +1486,7 @@ pub fn run() {
             merge_checks,
             graph_rows,
             graph_find,
+            graph_neighbors,
             repo_files,
             repo_tree,
             file_text,
@@ -1471,6 +1497,8 @@ pub fn run() {
             repo_refs,
             repo_identity,
             commit_details,
+            commit_patch,
+            commit_resolve,
             commit_files,
             commit_branches,
             diff_files,

@@ -517,8 +517,18 @@ Estimates are agent hours: the code is written by an agent from a prompt.
 | 32 | Pull request review comments in compare tabs | 2–3 | |
 | 33 | CI logs: GitHub Actions and Woodpecker | 3–4 | |
 | 34 | Go to anything (Ctrl+K) | 1.5–2 | |
+| 35 | Moving around the Log: parent and child, Back and Forward, Vim keys | 2–2.5 | |
+| 36 | Links in commit messages, co-authors, copy as patch | 1.5–2 | |
+| 37 | Find in diffs, and the change stripe | 2–2.5 | |
+| 38 | Syntax colors | 3–4 | |
+| 39 | Find in files at a revision | 2–2.5 | |
+| 40 | Commands and keys: palette, shortcut sheet, zoom, tabs, maximize | 2–3 | |
+| 41 | Bookmarks on commits | 1.5 | |
+| 42 | First parent only, no merges, merges dimmed | 1–1.5 | |
+| 43 | The Files tab: pictures, compare, revisions; two revisions from a history | 2–2.5 | |
+| 44 | Show whitespace | 1 | |
 
-Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–16, 7–10 for phases 17–18, 7–10 for phases 19–20 (phase 20 reuses phase 19's blame column), and 25–33 for phases 21–34 ("From use after phase 19"). Phases 6, 7 and 8 do not depend on each other once phase 5 lands, so they can run as parallel sessions. Likewise phases 14 and 15 do not depend on each other (their project-wide views follow phase 13), and phase 16 builds on both.
+Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–16, 7–10 for phases 17–18, 7–10 for phases 19–20 (phase 20 reuses phase 19's blame column), 25–33 for phases 21–34 ("From use after phase 19"), and 18.5–24 for phases 35–44 ("From the editors"). Phases 6, 7 and 8 do not depend on each other once phase 5 lands, so they can run as parallel sessions. Likewise phases 14 and 15 do not depend on each other (their project-wide views follow phase 13), and phase 16 builds on both.
 
 ### Progress
 
@@ -976,6 +986,20 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
     - The chart series are fixed per mode, the dataviz palette's dark or light steps, not derived from the preset.
     - The hash column uses the code font.
     - Selected rows and the "on" toggles take their own text color, which is the old text in Default Dark; the hash and the rename hint in a selected row are brighter than before (3.5:1 at least).
+- [x] Phase 35: moving around the Log (see From the editors).
+  - **Parent and child.** `graph_neighbors` (`Commits::neighbors`) gives a row's first parent and nearest child along the view's own edges, dotted ones included, so a filtered or collapsed view walks to the next commit it shows. ← and → in the Log select them; a first commit, a parent outside the view and a tip with no child each say so in the log's notice.
+  - **Back and Forward** live in the app: a place is a tab and, in the Log, the top selected commit. The Log tells whether a selection came from stepping (↑ ↓, pages, j k, ← →), which moves the current place. Alt+← →, Ctrl+Alt+← →, Ctrl+O and Ctrl+I (by key position, outside text boxes) and the mouse's side buttons go back and forward; Alt+← in a text box is left to the box. A place whose tab was closed is skipped, opening another repo starts the list again, and at most 100 are kept. Going to a Log place selects its commit through the same jump the branch tree uses.
+  - **Vim keys** in the Log: j and k, G, g g (within a second), Ctrl+D and Ctrl+U; `/` and Ctrl+L select the search box. A history's list takes j, k, G and g g.
+  - Checked in a sandbox build on a new repo, `sigma` (`p35-sandbox.mjs`: files in a dozen languages, a merged branch and an open one, links and co-authors in a message, a long file changed far apart, tabs turned to spaces, a png and an svg), screenshots in `output/phase35/`:
+    - ← from the fix after the merge walks the merge, the docs commit (its first parent), the long file's refactor and its first commit; → walks back up through the docs commit to the merge. The first commit says it has no parent; a branch tip that nothing has as a parent says so; → from the commit two branches grew from picks the one laid out nearest.
+    - Two clicks, j j k, then Back: the commit clicked first, as Vim's Ctrl+O; Back again the place before that; Forward the first click again. A diff tab opened from the Log, Ctrl+Alt+← back to the Log with the commit still selected, Ctrl+I to the diff and Ctrl+O to the Log again.
+    - G went to the last row, g g to the first, Ctrl+D half a page; `/` and Ctrl+L put the cursor in the search box.
+- [x] Phase 36: what a commit message points at (see From the editors), committed with phase 35 as both changed the Log's menu and the app's selection.
+  - **Links in a message** (`src/messageLinks.ts`): web addresses (trailing punctuation and an unbalanced bracket left out) open in the browser; `#123` opens the GitHub issue or pull request when the repo has a GitHub repo; a run of 7 to 40 hex digits with a digit in it is a link only when `commit_resolve` (`git cat-file --batch-check`, at most 50 ids, commits only) finds a commit, and a click selects it in the Log. A merge's parents are links too.
+  - **Co-authors**: `Co-authored-by:` trailers make a "with …" line under the author, each name with its address as the tip; the trailers stay in the message.
+  - **Copy the hash**: a click on the hash in the details copies the full id and says "copied" for a moment.
+  - **Copy as patch** in the Log's menu: `commit_patch` runs `git format-patch --stdout -1` for each picked commit, oldest first, so `git am` takes the text as it is; merges are left out and said so, and the text stops at 5 MB. **Copy diff** in a diff's title copies the shown file's diff as patch text (`src/diff/patchText.ts`), one part per commit of a selection with gaps.
+  - Checked in the sandbox build on `sigma` (its `git config refrail.github team/sigma` names a GitHub repo), screenshots in `output/phase36/`: the fix's message has four links (the short id of the retake commit, `#12` to `github.com/team/sigma/issues/12`, the rules address with its query, the first commit's full id) and "with Claude Opus 5.5, Ivan Bondar"; the short id selected the retake commit; the merge's second parent link selected the branch's tip; the hash copied the full id. Two commits copied as a patch with two `From` headers, oldest first; with the merge picked as well, one patch and the note that a merge was left out. Copy diff gave the marks.py diff with its hunk header.
 
 ## From daily use after M2 (2026-12-01)
 
@@ -1408,6 +1432,128 @@ Written for whoever builds the next phase, agent or person, starting with no oth
   - A repo's name switches to it.
   - Esc closes the box and gives focus back to where it was.
 - **Done when** every kind of entry opens what it names and the box shows within one frame of the key.
+
+## From the editors (2026-12-08)
+
+The author asked for ideas from PyCharm's, VS Code's and Vim's feature lists that fit refrail, then for the chosen ones to be planned, built and released without further questions. The lists were read from the editors' own pages: JetBrains' Log tab, Differences viewer, Investigate changes, Bookmarks and Source code navigation; VS Code's Source Control, Editing evolved and User interface pages and GitLens's README; Vim's `motion.txt`.
+
+What fits is what helps read history, diffs and code faster, keyboard first, with nothing written: invariant 1 and the author's "a file is never edited from refrail".
+
+**Taken**, as phases 35 to 44, built in this order, each its own commit, by the routine of "How each phase is built and checked" above:
+
+| # | Phase | From | Agent hours |
+|---|---|---|---|
+| 35 | Moving around the Log: parent and child, Back and Forward, Vim keys | JetBrains' Log arrows, Navigate Back/Forward, VS Code's Go Back, Vim's jump list and motions | 2–2.5 |
+| 36 | Links in commit messages, co-authors, copy as patch | GitLens autolinks, JetBrains issue navigation, "Copy as Patch" | 1.5–2 |
+| 37 | Find in diffs, and a stripe of changes and matches by the scrollbar | the diff viewers' Find in both editors, VS Code's overview ruler, JetBrains' error stripe | 2–2.5 |
+| 38 | Syntax colors in the Files viewer and both diff viewers | both editors; planned after themes in phase 20's "Left for later" | 3–4 |
+| 39 | Find in files at a revision (`git grep`) | Find in Files, Ctrl+Shift+F in both; Vim's `:vimgrep` | 2–2.5 |
+| 40 | Commands and keys: a command palette, the shortcut sheet, zoom, tab keys, maximize | Find Action, the Command Palette and its `>`, the keyboard reference, Ctrl+= zoom, Ctrl+W and Ctrl+Tab, "Hide all tool windows" | 2–3 |
+| 41 | Bookmarks on commits, with letters and digits | JetBrains' mnemonic bookmarks, Vim's marks | 1.5 |
+| 42 | First parent only, no merges, merges dimmed | the JetBrains log's graph and highlight options | 1–1.5 |
+| 43 | The Files tab: pictures, compare with a revision, previous and next revision; two revisions compared from a history | VS Code's image preview, "Compare with Branch/Revision", GitLens revision navigation, JetBrains' history compare | 2–2.5 |
+| 44 | Show whitespace | VS Code's `renderWhitespace`, JetBrains' "Show whitespaces", Vim's `:set list` | 1 |
+
+**Not taken:**
+- Anything that edits, stages or opens a file elsewhere: the author ruled it out ("Jump to source", "Open in editor", "Reveal in Explorer", "Compare with Local" as an editable side).
+- The window title naming the repo and branch: it needs a new Tauri permission, which only the author grants.
+- Soft wraps: every viewer draws rows of one height, which is what lets a file of any length scroll the same.
+- Sticky scroll, the outline and `@` symbols: they need each language's structure, beyond what the tokenizer of phase 38 knows.
+- A minimap: the stripe of phase 37 gives its use, where the changes and matches are, for a few pixels.
+- Markdown preview, inline blame at the cursor, CodeLens, "Not cherry-picked" highlighting, "Push all up to here", the working tree in the Files picker: each was weighed and left for use to ask for. The working tree is still in phase 20's "Left for later".
+
+### 35. Moving around the Log (2–2.5 hours)
+
+- **Parent and child**, as the JetBrains log's ← and →: ← selects the selected commit's first parent, → its child (of several, the one laid out nearest, as JetBrains does). A parent or child the view leaves out (a filter, a collapsed run) is reached through the dotted edge's other end; none says so in the log's notice.
+- **Back and Forward**, as PyCharm's Ctrl+Alt+← →, VS Code's Alt+← → and Vim's Ctrl+O and Ctrl+I, and the mouse's back and forward buttons:
+  - A place is a tab and, in the Log, the selected commit. Opening a tab or selecting a commit by any means but stepping (↑ ↓, Page Up and Down, j and k, ← →) adds a place; stepping moves the current place, so Back goes to the place before it rather than back through each step, as Vim's Ctrl+O does.
+  - At most 100 places; a place whose tab was closed is skipped. Opening another repo starts the list again.
+  - Back to a commit the view leaves out says so, as Go to anything does.
+- **Vim keys** in the log and in a history's list: j and k step, g g goes to the first row and G to the last, Ctrl+D and Ctrl+U half a page. `/` and Ctrl+L (JetBrains) put the cursor in the search box.
+- **Check.** On the sandbox's `theta`: ← walks a branch down to the root and → back up; a merge's → picks its child; Back after Go to anything returns to the commit before; Back after a diff tab returns to the Log; j, k, G, g g, `/`.
+
+### 36. Links in commit messages, co-authors, copy as patch (1.5–2 hours)
+
+- **In the details pane's messages:**
+  - An address (`https://…`) opens in the browser.
+  - `#123` in a repo on GitHub opens that issue or pull request (`https://github.com/{owner}/{name}/issues/123`, which GitHub sends on to a pull request).
+  - A commit id of 7 to 40 hex digits that the repo has (one `git cat-file --batch-check` for the message's ids) selects the commit in the Log: "This reverts commit 1f3c…" and cherry-pick notes become links.
+  - The parents of a merge, and the commit's own hash (copied on click), are links too.
+  - Text is never read as HTML: links are elements made around the plain text.
+- **Co-authors:** `Co-authored-by:` trailers are listed under the author ("with Claude Opus 5.5"), each with its email on hover. The message keeps them.
+- **Copy as patch** (JetBrains' "Copy as Patch to Clipboard"), for handing a change to an agent or a person:
+  - In the Log's row menu: the selected commits, oldest first, as `git format-patch --stdout` gives them (the message, author and date, and the diff). Merges are left out, as format-patch leaves them, and the menu says so.
+  - In a diff tab's file header: "Copy diff", the file's diff as shown.
+  - Cut at 5 MB, saying so.
+- **Check.** A sandbox commit whose message has a URL, `#12`, the id of an earlier commit and a `Co-authored-by:` line: each link does its thing; the patch of two commits applies with `git am` in a throwaway clone.
+
+### 37. Find in diffs, and the change stripe (2–2.5 hours)
+
+- **Find** (Ctrl+F) in both diff viewers, in History tabs too, as the Files viewer has it: every match marked, the count, Enter or F3 to the next and Shift+Enter or Shift+F3 to the previous, Esc closes. Match case and regex toggles. Side-by-side looks in both sides; unified in every line it holds. Folded unchanged lines are not searched, and the bar says the count is of the lines shown.
+- **The stripe:** a narrow column beside the scrollbar of the side-by-side and unified viewers and of the Files viewer, as VS Code's overview ruler: each change in its color (added, removed, changed, moved), each find match in the accent, the view's place as a band. A click scrolls there.
+- **Check.** A long sandbox file with changes far apart: the stripe shows them, a click reaches each; a word found on both sides, stepping through all matches in both viewers.
+
+### 38. Syntax colors (3–4 hours)
+
+- **What.** Code is colored in the Files viewer and both diff viewers: keywords, strings, comments, numbers, functions, types, constants, attributes and decorators, tags and property names.
+- **How.** A tokenizer written for refrail (`src/syntax/`), with no dependency: a small set of rules per language family, enough for the team's code and common files:
+  - Python; TypeScript and JavaScript (with JSX); Rust; JSON; YAML and TOML; CSS and SCSS; HTML, XML, Vue and svg; SQL; shell; Markdown's headings, emphasis and code; INI and dotenv; Dockerfile.
+  - The language comes from the file's name. Unknown files stay plain.
+  - Block comments and multi-line strings carry a state from line to line: a file is tokenized once, top to bottom; a diff's sides are tokenized as the lines they hold, each hunk starting fresh.
+  - Lines over 2,000 characters, and files over 2 MB, stay plain.
+- **Colors.** Each preset's seven tones give the token colors through `palette.ts` rules, kept readable (4.5:1, 6:1 with Strong contrast) on the background and on the diff's added and removed backgrounds; the theme cases check them. Default Dark keeps close to the JetBrains look. A switch in Appearance turns syntax colors off.
+- Word marks (changed words) and moved-line colors stay as they are: syntax colors the text, the marks color the background.
+- **Check.** A sandbox file in each language family in the Files viewer, a Python and a TypeScript diff in both viewers, Default Dark and Default Light, Strong contrast; the theme cases pass.
+
+### 39. Find in files at a revision (2–2.5 hours)
+
+- **What.** Ctrl+Shift+F in the Files tab (and from the palette) searches the files of the tab's revision, as Find in Files does: `git grep` at that commit, nothing read from disk.
+  - Match case, whole word and regex toggles, and a path filter (a folder or a glob such as `*.py`).
+  - Results by file, each line with its number and the match marked, the count of matches and files. At most 2,000 matches; past that it says more were found.
+  - ↑ ↓ and Enter, or a click, open the file at that line in the viewer, its own find set to the text.
+  - A selected word in the viewer is the starting text.
+- **Core.** `git grep -n -z --column -I --no-color [-i] [-w] [-F|-E] -e <text> <commit> -- <paths>`, through `git.rs` with `SLOW` and cancelled by a new search. Binary files are left out (`-I`).
+- **Check.** The sandbox: a word in three files at one revision and not at another; whole word and case; a regex; a path filter; Enter opens the line.
+
+### 40. Commands and keys (2–3 hours)
+
+- **Command palette**: Ctrl+Shift+P, or `>` typed in Go to anything (VS Code's prefix), lists refrail's actions with their shortcuts, matched as Go to anything matches: the tabs, fetching and rescanning, the theme's mode and Appearance, zoom, the log's view options and filters of phase 42, the diff viewers' choices (viewer, blame, collapse unchanged, whitespace), the Files tab's find, the bookmarks, maximize, the shortcut sheet.
+- **Shortcut sheet**: F1, or `?` outside a text box, lists every key by place: anywhere, the Log, diffs, the Files tab, histories.
+- **Zoom**: Ctrl+= and Ctrl+− change the interface size of phase 18 a pixel at a time (12 to 16), Ctrl+0 goes back to 13.
+- **Tabs**: Ctrl+W closes the open diff, history or log tab; Ctrl+Tab and Ctrl+Shift+Tab go to the next and previous tab; a middle click closes a tab; a tab's right-click menu has Close, Close others and Close all.
+- **Maximize**: Ctrl+Shift+F12 (JetBrains' "Hide all tool windows") or a double-click on a tab hides the rail, the branch strip and the details, and again shows them.
+- **Check.** Each command from the palette does what it names; the sheet lists the keys that exist; zoom; tab keys and menu; maximize and back.
+
+### 41. Bookmarks (1.5 hours)
+
+- **What.** A commit can be bookmarked, as in JetBrains' Bookmarks and Vim's marks:
+  - F11 toggles a bookmark on the selected commit; Ctrl+F11, or `m` then a letter or digit, gives it that mnemonic.
+  - Ctrl+digit, or `'` then the letter, selects the commit with that mnemonic; Shift+F11 lists the repo's bookmarks with their subjects.
+  - A bookmarked row shows its mark before the subject. Bookmarks are found in Go to anything and the palette.
+  - Kept per repo by commit id in the webview's storage. A bookmark whose commit is gone (a branch rewritten) is listed as such and can be removed.
+- **Check.** Mark two commits, jump between them by key, list them, restart and find them kept.
+
+### 42. First parent only, no merges, merges dimmed (1–1.5 hours)
+
+- **What.** The log's view menu gains the JetBrains graph options:
+  - "Show first parent only" (`--first-parent`): a merge's other parents leave the log.
+  - "No merges": merge commits leave the view and their neighbors join by dotted edges, as the other matching filters do.
+  - Highlight "Merge commits": their rows in the muted color.
+  - Both filters are part of the view's key, kept with the sort, and say so in the toolbar.
+- **Check.** `theta` with a merged branch: first parent shows the trunk alone; no merges drops the merge; dimmed merges.
+
+### 43. The Files tab: pictures, compare, revisions; two revisions from a history (2–2.5 hours)
+
+- **Pictures** in place of "Binary file": a png, jpg, gif, webp, bmp, ico or svg is shown as phase 23 shows one side, on a checkerboard with its dimensions and size, through `<img>` from a blob URL.
+- **Compare with…** in the Files viewer: the picker of phase 21 chooses a branch, tag or commit; the tab compares the file at that revision with the file at the tab's revision ("All differences"), opened at the file.
+- **Previous and next revision** (GitLens' revision navigation; Alt+, and Alt+.): the Files viewer moves its revision to the previous or next commit that changed the file, following renames, keeping the line. The picker shows that commit.
+- **A history's two revisions:** Ctrl+click a second row in a History tab and "Compare these two" opens the file's diff between them, older on the left.
+- **Check.** A sandbox png and svg; the file compared with `main`; stepping back and forward through `marks.py`'s revisions under both names; two rows of its history compared.
+
+### 44. Show whitespace (1 hour)
+
+- **What.** A "Show whitespace" toggle in the diff toolbar and the Files viewer, remembered: spaces as faint dots and tabs as faint arrows, at their own width, so a whitespace-only change can be seen.
+- **Check.** A sandbox change of indentation from tabs to spaces: both viewers show it.
 
 ## Targets
 

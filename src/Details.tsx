@@ -3,7 +3,9 @@ import { invoke } from "@tauri-apps/api/core";
 import FileTree from "./FileTree";
 import { detailDate } from "./format";
 import { compareBranches, loadFavorites, refColor } from "./branches";
-import type { BranchRef, CommitDetails, FileChange, Identity, Refs, Repo } from "./types";
+import { open } from "./github";
+import { coAuthors, commitCandidates, splitMessage } from "./messageLinks";
+import type { BranchRef, CommitDetails, FileChange, GithubRepo, Identity, Refs, Repo } from "./types";
 
 // The details pane under the JetBrains log: the files the selection changes as a folder tree,
 // then each selected commit's message in monospace, its hash, author and dates, and the
@@ -29,6 +31,10 @@ type Props = {
   /** For the order of "In N branches": the branch tree's refs, who you are. */
   refs: Refs | null;
   me: Identity | null;
+  /** The repo on GitHub, for #123 links; null elsewhere. */
+  github: GithubRepo | null;
+  /** Selects a commit in the Log: a commit id in a message, a merge's parent. */
+  onJump: (oid: string, name: string) => void;
 };
 
 /** The branches that contain a commit, in the branch tree's order: HEAD, trunks, favorites, yours, newest. */
@@ -80,7 +86,7 @@ function selectionLabel(oids: string[], details: CommitDetails[] | null): string
   return `${oids.length} commits, ${oids[oids.length - 1].slice(0, 8)}…${oids[0].slice(0, 8)}`;
 }
 
-export default function Details({ repo, oids, onOpenDiff, onHistory, onOpenFile, refs, me }: Props) {
+export default function Details({ repo, oids, onOpenDiff, onHistory, onOpenFile, refs, me, github, onJump }: Props) {
   const [files, setFiles] = useState<FileChange[] | null>(null);
   /** The menu of a right-click on a file. */
   const [menu, setMenu] = useState<{ file: FileChange; x: number; y: number } | null>(null);
@@ -100,6 +106,58 @@ export default function Details({ repo, oids, onOpenDiff, onHistory, onOpenFile,
   const [details, setDetails] = useState<CommitDetails[] | null>(null);
   const [branches, setBranches] = useState<Record<string, string[] | null>>({});
   const [error, setError] = useState<string | null>(null);
+  /** Hex runs of the shown messages that are the repo's commits: the run, lower case, to the full id. */
+  const [known, setKnown] = useState<Map<string, string>>(new Map());
+  /** The commit whose hash was just copied, which says so for a moment. */
+  const [copied, setCopied] = useState<string | null>(null);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(null), 1200);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  useEffect(() => {
+    setKnown(new Map());
+    if (!details) return;
+    const ids = [...new Set(details.flatMap((d) => commitCandidates(d.message)))].slice(0, 50);
+    if (!ids.length) return;
+    let cancelled = false;
+    invoke<(string | null)[]>("commit_resolve", { path: repo.path, ids })
+      .then((found) => {
+        if (cancelled) return;
+        const map = new Map<string, string>();
+        ids.forEach((id, i) => {
+          const oid = found[i];
+          if (oid) map.set(id, oid);
+        });
+        setKnown(map);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [details, repo.path]);
+
+  /** A message's text with its addresses, #123 and commit ids as links. */
+  const linked = (text: string) =>
+    splitMessage(text, github, known).map((p, i) =>
+      p.kind === "text" ? (
+        p.text
+      ) : (
+        <a
+          key={i}
+          className="msg-link"
+          href={p.kind === "url" ? p.url : "#"}
+          title={p.kind === "url" ? `Open ${p.url} in the browser` : `Select ${p.oid.slice(0, 8)} in the Log`}
+          onClick={(e) => {
+            e.preventDefault();
+            if (p.kind === "url") open(p.url);
+            else onJump(p.oid, p.text);
+          }}
+        >
+          {p.text}
+        </a>
+      ),
+    );
 
   const joined = oids.join(",");
   useEffect(() => {
@@ -200,13 +258,25 @@ export default function Details({ repo, oids, onOpenDiff, onHistory, onOpenFile,
           return (
             <div key={d.oid} className="commit-detail">
               <pre className="message">
-                <b>{subject}</b>
-                {body.length > 0 && `\n${body.join("\n")}`}
+                <b>{linked(subject)}</b>
+                {body.length > 0 && (
+                  <>
+                    {"\n"}
+                    {linked(body.join("\n"))}
+                  </>
+                )}
               </pre>
               <div className="meta">
-                <span className="hash" title={d.oid}>
-                  {d.oid.slice(0, 8)}
-                </span>{" "}
+                <button
+                  className="hash copy-hash"
+                  title={`${d.oid}: click to copy`}
+                  onClick={() => {
+                    navigator.clipboard.writeText(d.oid);
+                    setCopied(d.oid);
+                  }}
+                >
+                  {copied === d.oid ? "copied" : d.oid.slice(0, 8)}
+                </button>{" "}
                 {d.author} <span className="email">&lt;{d.email}&gt;</span> on {detailDate(d.authorTime)}
               </div>
               {(d.commitTime !== d.authorTime || committedBy) && (
@@ -214,8 +284,37 @@ export default function Details({ repo, oids, onOpenDiff, onHistory, onOpenFile,
                   committed{committedBy} on {detailDate(d.commitTime)}
                 </div>
               )}
+              {coAuthors(d.message).length > 0 && (
+                <div className="meta muted co-authors">
+                  with{" "}
+                  {coAuthors(d.message).map((c, i) => (
+                    <span key={c.email} title={c.email}>
+                      {i > 0 && ", "}
+                      {c.name}
+                    </span>
+                  ))}
+                </div>
+              )}
               {d.parents.length > 1 && (
-                <div className="meta muted">merge of {d.parents.map((p) => p.slice(0, 8)).join(", ")}</div>
+                <div className="meta muted">
+                  merge of{" "}
+                  {d.parents.map((p, i) => (
+                    <span key={p}>
+                      {i > 0 && ", "}
+                      <a
+                        className="msg-link hash"
+                        href="#"
+                        title={`Select ${p.slice(0, 8)} in the Log`}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          onJump(p, p.slice(0, 8));
+                        }}
+                      >
+                        {p.slice(0, 8)}
+                      </a>
+                    </span>
+                  ))}
+                </div>
               )}
               {d.oid in branches && (
                 <div className="meta branches-line">
