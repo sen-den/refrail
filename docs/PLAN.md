@@ -435,7 +435,8 @@ All three run the headless `claude -p` CLI in the repo with the user's own Claud
   - The author then ran 0.1.2 thinking it was 0.1.3: the new file was started while 0.1.2 ran, and a second start only shows the window already running.
   - So the status bar's right end now shows the running version (from the release after 0.1.3), and docs/INSTALL.md says to quit the old one first.
   - Builds between releases share the version, so the commit the build was made from comes next to it: `v0.1.3 · 677ef77`, with a `+` when the tree had changes not committed. Vite asks git once when it starts and writes the answer into the UI. A build without git shows the version alone.
-- `v0.1.4` (2026-12-07), with phases 17 and 19 to 34 and the blame column's dragged width, is the latest.
+- `v0.1.4` (2026-12-07), with phases 17 and 19 to 34 and the blame column's dragged width.
+- `v0.1.5` (2026-12-08), with phases 35 to 44, "From the editors", is the latest.
 
 ## Stack
 
