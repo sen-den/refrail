@@ -18,6 +18,7 @@ import { FilePicture, isPicture } from "../diff/PictureDiff";
 import Grid, { type GridCell, type GridColumn } from "./Grid";
 import { guessSep, numericColumns, parseCsv, sepName } from "./csv";
 import { ENCODINGS, encodingLabel, opensRendered, RENDERED_LABEL, rememberRendered, renderedKind } from "./views";
+import Markdown from "./Markdown";
 
 // A file of the Files tab, read only: its lines as the revision has them, the rows in view
 // drawn, with line numbers, blame behind a toggle, its own find (Ctrl+F), go to line (Ctrl+G),
@@ -61,6 +62,8 @@ type Props = {
   onPrevious: (to: BlamePrevious) => void;
   /** A line opened from find in files: the find opens with its text, at the match on that line. */
   findSeed?: { q: FindQuery; line: number; seq: number } | null;
+  /** A link of a rendered file: another file of the tree (at a line), or a folder. */
+  onOpenPath: (path: string, line: number | null) => void;
   /** The file's previous (1) or next (-1) revision, and what stepping last said. */
   onStep?: (by: 1 | -1) => void;
   stepNote?: string | null;
@@ -84,7 +87,7 @@ export default function FileViewer(props: Props) {
   const [whole, setWhole] = useState(false);
   /** An svg is shown as its picture until its text is asked for. */
   const [svgText, setSvgText] = useState(false);
-  /** A table is drawn until Text is asked for, remembered per kind. */
+  /** A table or Markdown is drawn until Text is asked for, remembered per kind. */
   const kind = renderedKind(entry.path);
   const [rendered, setRenderedNow] = useState(() => kind !== null && opensRendered(kind));
   const setRendered = (on: boolean) => {
@@ -137,9 +140,10 @@ export default function FileViewer(props: Props) {
     };
   }, [repo.path, commit, entry.path, whole, reading, ignored, stamp, encoding]);
 
-  const showTable = kind === "table" && rendered && text !== null && !text.binary;
-  // Blame waits for the text, so a binary file is never blamed; a table is blamed as Text.
-  const blamable = text !== null && !text.binary && !ignored && !showTable;
+  const showRendered = kind !== null && rendered && text !== null && !text.binary;
+  const showTable = showRendered && kind === "table";
+  // Blame waits for the text, so a binary file is never blamed; a drawn file is blamed as Text.
+  const blamable = text !== null && !text.binary && !ignored && !showRendered;
   useEffect(() => {
     if (!blameOn || !blamable) {
       setBlame(null);
@@ -354,10 +358,13 @@ export default function FileViewer(props: Props) {
       const key = (code: string, letter: string) => e.code === code || e.key.toLowerCase() === letter;
       if (ctrl && !e.shiftKey && key("KeyF", "f")) {
         e.preventDefault();
+        // Rendered Markdown is found in as Text.
+        if (showRendered && !showTable) setRenderedNow(false);
         setFind((f) => ({ ...f, open: true }));
         requestAnimationFrame(() => findBox.current?.select());
       } else if (ctrl && !e.shiftKey && key("KeyG", "g")) {
         e.preventDefault();
+        if (showRendered && !showTable) setRenderedNow(false);
         setGoTo((g) => g ?? "");
         requestAnimationFrame(() => goBox.current?.select());
       } else if (e.key === "F3" && find.open) {
@@ -504,6 +511,8 @@ export default function FileViewer(props: Props) {
     body = <FilePicture key={stamp} repoPath={repo.path} commit={ignored ? null : commit} path={entry.path} />;
   else if (text.binary) body = <p className="placeholder">Binary file, {size(text.size)}.</p>;
   else if (lines.length === 0) body = <p className="placeholder">Empty file.</p>;
+  else if (showRendered && kind === "markdown")
+    body = <Markdown lines={lines} path={entry.path} repoPath={repo.path} commit={commit} fromDisk={ignored} onOpenPath={props.onOpenPath} />;
   else if (table)
     body = (
       <Grid
@@ -580,7 +589,7 @@ export default function FileViewer(props: Props) {
               title={blameError ?? "Who wrote each line, and when (git blame)"}
               onClick={() => {
                 // Blame is drawn on the text.
-                if (!blameOn && showTable) setRenderedNow(false);
+                if (!blameOn && showRendered) setRenderedNow(false);
                 onBlame(!blameOn);
               }}
             >

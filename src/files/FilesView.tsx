@@ -363,6 +363,21 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
     [showRow],
   );
 
+  // A link of a rendered file: a file of the tree opens (at a line), a folder opens in the tree.
+  const linkSeq = useRef(0);
+  const onOpenPath = useCallback(
+    (path: string, line: number | null) => {
+      if (!byPath.has(path) && entries.some((e) => e.path.startsWith(`${path}/`))) {
+        onFolder(path);
+        return;
+      }
+      setQuery("");
+      openFile(path);
+      if (line) setTarget({ line, seq: Date.now() + ++linkSeq.current });
+    },
+    [byPath, entries, onFolder, openFile],
+  );
+
   const toggle = (path: string, to?: boolean) =>
     setOpen((o) => {
       const next = new Set(o);
@@ -526,6 +541,7 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
         onBlame={setBlameOn}
         github={github}
         onFolder={onFolder}
+        onOpenPath={onOpenPath}
         onJump={onJump}
         onOpenCommit={onOpenCommit}
         onHistory={onHistory}

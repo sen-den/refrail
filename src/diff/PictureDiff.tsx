@@ -23,6 +23,11 @@ function extension(path: string): string {
   return dot >= 0 ? name.slice(dot + 1).toLowerCase() : "";
 }
 
+/** A picture's MIME type by its extension. */
+export function pictureType(path: string): string | undefined {
+  return TYPES[extension(path)];
+}
+
 /** A file shown as a picture, by its extension (as `picture::is_picture`). */
 export function isPicture(path: string | null): boolean {
   return !!path && Object.prototype.hasOwnProperty.call(TYPES, extension(path));

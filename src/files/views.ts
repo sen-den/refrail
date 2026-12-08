@@ -3,15 +3,16 @@ import { isTable } from "./csv";
 // The files the viewer draws as more than lines, with Text beside, and which of the two each kind
 // opens with (remembered per kind).
 
-export type RenderedKind = "table";
+export type RenderedKind = "table" | "markdown";
 
 export function renderedKind(path: string): RenderedKind | null {
   if (isTable(path)) return "table";
+  if (/\.(md|markdown|mdx)$/i.test(path)) return "markdown";
   return null;
 }
 
 /** The button that shows a kind drawn. */
-export const RENDERED_LABEL: Record<RenderedKind, string> = { table: "Table" };
+export const RENDERED_LABEL: Record<RenderedKind, string> = { table: "Table", markdown: "Rendered" };
 
 const key = (kind: RenderedKind) => `files.view.${kind}`;
 

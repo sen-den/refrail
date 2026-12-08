@@ -6,6 +6,7 @@ import { movedCases } from "./diff/moved";
 import { gotoCases } from "./goto/match";
 import { filesCases } from "./files/tree";
 import { csvCases } from "./files/csv";
+import { markdownCases } from "./files/mdparse";
 import { themeCases } from "./theme/checks";
 import { startTheme } from "./theme/store";
 
@@ -17,6 +18,7 @@ import { startTheme } from "./theme/store";
   goto: gotoCases,
   files: filesCases,
   csv: csvCases,
+  markdown: markdownCases,
   theme: themeCases,
 };
 
