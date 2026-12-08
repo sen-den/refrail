@@ -8,6 +8,10 @@ import { BlameTipHost } from "../diff/DiffView";
 import { charWidth } from "../diff/SideBySide";
 import { githubLineLink, pathLine } from "../diff/links";
 import { ancestors, baseName, size } from "./tree";
+import { countText, matcher, MAX_HITS, type FindQuery, type Range } from "../find";
+import FindBar from "../FindBar";
+import { hitPaint, Painted } from "../paint";
+import Stripe, { type StripeMark } from "../Stripe";
 
 // A file of the Files tab, read only: its lines as the revision has them, the rows in view
 // drawn, with line numbers, blame behind a toggle, its own find (Ctrl+F), go to line (Ctrl+G),
@@ -52,37 +56,10 @@ type Menu =
   | { kind: "lines"; x: number; y: number }
   | { kind: "blame"; x: number; y: number; commit: number; line: number; note: string | null };
 
-/** Each match of the query: line (from 1) and where it starts in the line. */
-type Hit = { line: number; at: number };
+/** Each match of the query: line (from 1) and its characters. */
+type Hit = { line: number; at: number; end: number };
 
-function hitsOf(lines: string[], query: string): Hit[] {
-  if (!query) return [];
-  const q = query.toLowerCase();
-  const out: Hit[] = [];
-  lines.forEach((l, i) => {
-    const low = l.toLowerCase();
-    for (let at = low.indexOf(q); at >= 0; at = low.indexOf(q, at + q.length)) out.push({ line: i + 1, at });
-  });
-  return out;
-}
-
-/** A line with each match marked, the current one apart. */
-function Line({ text, starts, length, current }: { text: string; starts: number[] | undefined; length: number; current: number }) {
-  if (!starts || length === 0) return <>{text}</>;
-  const parts: ReactNode[] = [];
-  let at = 0;
-  for (const s of starts) {
-    if (s > at) parts.push(text.slice(at, s));
-    parts.push(
-      <mark key={s} className={s === current ? "fv-hit current" : "fv-hit"}>
-        {text.slice(s, s + length)}
-      </mark>,
-    );
-    at = s + length;
-  }
-  if (at < text.length) parts.push(text.slice(at));
-  return <>{parts}</>;
-}
+const NO_QUERY: FindQuery = { query: "", matchCase: false, regex: false };
 
 export default function FileViewer(props: Props) {
   const { repo, commit, revLabel, entry, target, topLine, onTopLine, active, blameOn, onBlame, github } = props;
@@ -94,7 +71,7 @@ export default function FileViewer(props: Props) {
   const [view, setView] = useState({ top: 0, height: 0 });
   const [pick, setPick] = useState<Pick | null>(null);
   const [menu, setMenu] = useState<Menu | null>(null);
-  const [find, setFind] = useState<{ open: boolean; query: string; at: number }>({ open: false, query: "", at: 0 });
+  const [find, setFind] = useState<{ open: boolean; q: FindQuery; at: number }>({ open: false, q: NO_QUERY, at: 0 });
   const [goTo, setGoTo] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -199,15 +176,29 @@ export default function FileViewer(props: Props) {
   };
 
   // Find.
-  const hits = useMemo(() => hitsOf(lines, find.open ? find.query : ""), [lines, find.open, find.query]);
-  const hitsByLine = useMemo(() => {
-    const by = new Map<number, number[]>();
-    for (const h of hits) {
-      const list = by.get(h.line);
-      if (list) list.push(h.at);
-      else by.set(h.line, [h.at]);
+  const q = find.open ? find.q : NO_QUERY;
+  const match = useMemo(() => matcher(q), [q.query, q.matchCase, q.regex]); // eslint-disable-line react-hooks/exhaustive-deps
+  const { hits, hitsByLine } = useMemo(() => {
+    const hits: Hit[] = [];
+    const hitsByLine = new Map<number, Range[]>();
+    for (let i = 0; i < lines.length && hits.length < MAX_HITS; i++) {
+      const found = match.find(lines[i]);
+      if (found.length === 0) continue;
+      hitsByLine.set(i + 1, found);
+      for (const [at, end] of found) hits.push({ line: i + 1, at, end });
     }
-    return by;
+    return { hits, hitsByLine };
+  }, [lines, match]);
+  /** A mark on the stripe for each line with a match. */
+  const stripeMarks = useMemo(() => {
+    const marks: StripeMark[] = [];
+    let last = -1;
+    for (const h of hits)
+      if (h.line !== last) {
+        marks.push({ top: (h.line - 1) * LINE, height: LINE, color: "--hit" });
+        last = h.line;
+      }
+    return marks;
   }, [hits]);
   const current = hits.length ? hits[Math.min(find.at, hits.length - 1)] : null;
   const showHit = useCallback(
@@ -236,7 +227,7 @@ export default function FileViewer(props: Props) {
     showHit(hits[at]);
     // Only when the query changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [find.query, find.open]);
+  }, [match, find.open]);
 
   const pickedText = () => (pick ? lines.slice(pick.from - 1, pick.to).join("\n") : "");
   const copy = (value: string, what: string) => {
@@ -383,7 +374,7 @@ export default function FileViewer(props: Props) {
           </span>
         </span>
         <span className="fv-code">
-          <Line text={lines[i]} starts={hitsByLine.get(n)} length={find.query.length} current={current && current.line === n ? current.at : -1} />
+          <Painted text={lines[i]} layers={[hitPaint(hitsByLine.get(n), current && current.line === n ? current.at : -1)]} />
         </span>
       </div>,
     );
@@ -400,10 +391,23 @@ export default function FileViewer(props: Props) {
   else if (lines.length === 0) body = <p className="placeholder">Empty file.</p>;
   else
     body = (
+      <div className="stripe-wrap">
       <div className="fv-scroll" ref={scroller} onScroll={onScroll} tabIndex={0}>
         <div className="fv-content" style={{ height: lines.length * LINE + PAD, width: `max(100%, ${Math.ceil(gutterW + 20 + widest * charW)}px)` }}>
           {rows}
         </div>
+      </div>
+      {find.open && (
+        <Stripe
+          total={lines.length * LINE + PAD}
+          marks={stripeMarks}
+          title="Where the matches are; click to go there"
+          onPick={(y) => {
+            const el = scroller.current;
+            if (el) el.scrollTop = Math.max(0, y - el.clientHeight / 2);
+          }}
+        />
+      )}
       </div>
     );
 
@@ -449,39 +453,20 @@ export default function FileViewer(props: Props) {
           </div>
         )}
         {find.open && (
-          <div className="fv-bar">
-            <div className="search-box fv-find">
-              <span className="search-icon">⌕</span>
-              <input
-                ref={findBox}
-                value={find.query}
-                placeholder="Find in the file"
-                spellCheck={false}
-                autoFocus
-                onChange={(e) => setFind((f) => ({ ...f, query: e.target.value, at: 0 }))}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === "F3") {
-                    e.preventDefault();
-                    step(e.shiftKey ? -1 : 1);
-                  } else if (e.key === "Escape") {
-                    e.stopPropagation();
-                    setFind({ open: false, query: "", at: 0 });
-                    scroller.current?.focus();
-                  }
-                }}
-              />
-              <span className="cl-count">{find.query ? (hits.length ? `${Math.min(find.at, hits.length - 1) + 1} of ${hits.length.toLocaleString("en-US")}` : "no match") : ""}</span>
-            </div>
-            <button className="diff-toggle" title="Previous (Shift+Enter, Shift+F3)" disabled={hits.length === 0} onClick={() => step(-1)}>
-              ↑
-            </button>
-            <button className="diff-toggle" title="Next (Enter, F3)" disabled={hits.length === 0} onClick={() => step(1)}>
-              ↓
-            </button>
-            <button className="diff-toggle" title="Close (Esc)" onClick={() => setFind({ open: false, query: "", at: 0 })}>
-              ×
-            </button>
-          </div>
+          <FindBar
+            q={find.q}
+            onQuery={(q) => setFind((f) => ({ ...f, q, at: 0 }))}
+            count={countText(find.q, match, find.at, hits.length)}
+            bad={!!match.error}
+            total={hits.length}
+            onStep={step}
+            onClose={() => {
+              setFind((f) => ({ ...f, open: false }));
+              scroller.current?.focus();
+            }}
+            placeholder="Find in the file"
+            input={findBox}
+          />
         )}
         {goTo !== null && (
           <div className="fv-bar">

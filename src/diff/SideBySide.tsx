@@ -7,6 +7,9 @@ import { isChange, rowsOf, sideBlocks, type Block, type SideLine } from "./block
 import { picks, type LinePick } from "./links";
 import { moveLabel, type MoveEnd, type Moves } from "./moved";
 import { ReviewMark, type ReviewMarks } from "./review";
+import { hitPaint, paint, Painted, type Layers } from "../paint";
+import Stripe, { type StripeMark } from "../Stripe";
+import type { Range } from "./words";
 
 /** A click (or, with `menu`, a right-click) on a line number of a section's side. */
 export type NumberHandler = (section: number, side: BlameSide, n: number, e: { clientX: number; clientY: number; shiftKey: boolean }, menu: boolean) => void;
@@ -27,9 +30,19 @@ const PAD = 24;
 export type SplitHandle = {
   /** Scrolls to the next (1) or previous (-1) change. */
   step: (by: 1 | -1) => void;
-  /** Scrolls a side to a section's line, a third of the way down. */
-  reveal: (side: BlameSide, section: number, n: number) => void;
+  /** Scrolls a side to a section's line, a third of the way down, outlining it unless `flash` is false. */
+  reveal: (side: BlameSide, section: number, n: number, flash?: boolean) => void;
+  /** Where a section's line is, in pixels down the right side (a left line where it shows against the right). */
+  y: (side: BlameSide, section: number, n: number) => number;
+  /** How far the right side is scrolled. */
+  top: () => number;
 };
+
+/** A change's mark on the stripe: PyCharm's blue, green and grey, as readable as the file list's. */
+const STRIPE_COLOR = { modify: "--modified", insert: "--added", delete: "--deleted" };
+
+/** The matches of a find, by `side:section:line`, and the current one. */
+export type SplitFind = { hits: Map<string, Range[]>; current: { key: string; from: number } | null };
 
 type Side = "left" | "right";
 type RowRef = { block: number; line: SideLine | null };
@@ -123,22 +136,9 @@ export function charWidth(size: number): number {
   return (measured * size) / 12.5;
 }
 
-/** A line's text with its changed words marked. */
-export function Marked({ text, words }: { text: string; words: [number, number][] | null }) {
-  if (!words || words.length === 0) return <>{text}</>;
-  const parts: ReactNode[] = [];
-  let at = 0;
-  words.forEach(([s, e], k) => {
-    if (s > at) parts.push(text.slice(at, s));
-    parts.push(
-      <span key={k} className="w">
-        {text.slice(s, e)}
-      </span>,
-    );
-    at = e;
-  });
-  if (at < text.length) parts.push(text.slice(at));
-  return <>{parts}</>;
+/** A line's text with its changed words marked, and other layers (matches of a find) over them. */
+export function Marked({ text, words, extra = [] }: { text: string; words: [number, number][] | null; extra?: Layers }) {
+  return <Painted text={text} layers={[paint(words, "w"), ...extra]} />;
 }
 
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
@@ -161,6 +161,8 @@ type Props = {
   onMove: (section: number, end: MoveEnd) => void;
   /** The pull request's review threads at their lines. */
   review?: ReviewMarks | null;
+  /** The matches of the find bar, when it is open. */
+  find?: SplitFind | null;
   ref?: Ref<SplitHandle>;
 };
 
@@ -178,7 +180,7 @@ function fit(ctx: CanvasRenderingContext2D, text: string, width: number): string
 }
 
 /** A line of one side: marked when picked, violet with a tag at its first line when moved. */
-function SideRow({ kind, line, side, style, pick, moves, onMove, flash, review }: {
+function SideRow({ kind, line, side, style, pick, moves, onMove, flash, review, hits, current }: {
   kind: string;
   line: SideLine;
   side: Side;
@@ -189,6 +191,9 @@ function SideRow({ kind, line, side, style, pick, moves, onMove, flash, review }
   /** Outlined for a moment: the line a moved run's tag went to. */
   flash: boolean;
   review: ReviewMarks | null;
+  hits: Range[] | undefined;
+  /** Where the current match starts, when it is on this line; else -1. */
+  current: number;
 }) {
   const end = kind !== "same" && line.n !== null ? moves[line.s]?.get(`${side}:${line.n}`) : undefined;
   const at = review && line.s === 0 && line.n !== null ? `${side}:${line.n}` : null;
@@ -197,7 +202,7 @@ function SideRow({ kind, line, side, style, pick, moves, onMove, flash, review }
   const cls = `sr ${kind}${end ? " moved" : ""}${picks(pick, line.s, side, line.n) ? " picked" : ""}${flash ? " flash" : ""}${ranged ? " rv-range" : ""}`;
   return (
     <div className={cls} style={style} title={end ? moveLabel(end) : undefined}>
-      <Marked text={line.text} words={end ? null : line.words} />
+      <Marked text={line.text} words={end ? null : line.words} extra={[hitPaint(hits, current)]} />
       {end?.first && (
         <button className="mv-tag" title="Go to the other end" onClick={() => onMove(line.s, end)}>
           {moveLabel(end)} ↗
@@ -208,8 +213,17 @@ function SideRow({ kind, line, side, style, pick, moves, onMove, flash, review }
   );
 }
 
-export default function SideBySide({ diff, titles, onExpand, blame, onBlameHover, onBlamePick, pick, onNumber, moves, onMove, review = null, ref }: Props) {
+export default function SideBySide({ diff, titles, onExpand, blame, onBlameHover, onBlamePick, pick, onNumber, moves, onMove, review = null, find = null, ref }: Props) {
   const lay = useMemo(() => layoutOf(sideBlocks(diff)), [diff]);
+  /** Each numbered line's row, by `side:section:line`. */
+  const rowIndex = useMemo(() => {
+    const at = new Map<string, number>();
+    for (const side of ["left", "right"] as const)
+      lay.rows[side].forEach((row, r) => {
+        if (row.line && row.line.n !== null) at.set(`${side}:${row.line.s}:${row.line.n}`, r);
+      });
+    return at;
+  }, [lay]);
   const panes = { left: useRef<HTMLDivElement>(null), right: useRef<HTMLDivElement>(null) };
   const gutter = useRef<HTMLCanvasElement>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -322,18 +336,49 @@ export default function SideBySide({ diff, titles, onExpand, blame, onBlameHover
         lead.current = "left";
         l.scrollTop = target - third;
       },
-      reveal(side, section, n) {
+      reveal(side, section, n, flash = true) {
         const pane = panes[side].current;
-        const r = lay.rows[side].findIndex((row) => row.line?.s === section && row.line.n === n);
+        const r = rowIndex.get(`${side}:${section}:${n}`) ?? -1;
         if (!pane || r < 0) return;
         lead.current = side;
         pane.scrollTop = r * LINE - pane.clientHeight / 3;
-        setGlow({ side, s: section, n, at: Date.now() });
+        if (flash) setGlow({ side, s: section, n, at: Date.now() });
+      },
+      y(side, section, n) {
+        const r = rowIndex.get(`${side}:${section}:${n}`) ?? 0;
+        return side === "right" ? r * LINE : across(r * LINE, lay, "left");
+      },
+      top() {
+        return panes.right.current?.scrollTop ?? 0;
       },
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [lay],
+    [lay, rowIndex],
   );
+
+  // The stripe: each change where it is on the right side, and the lines with a match.
+  const findHits = find?.hits;
+  const findCurrent = find?.current?.key;
+  const stripeMarks = useMemo(() => {
+    const out: StripeMark[] = [];
+    for (const i of lay.changes)
+      out.push({ top: lay.top.right[i] * LINE, height: lay.size.right[i] * LINE, color: STRIPE_COLOR[lay.blocks[i].kind as "modify" | "insert" | "delete"] });
+    if (!findHits || findHits.size === 0) return out;
+    let current: StripeMark | null = null;
+    for (const side of ["left", "right"] as const)
+      lay.rows[side].forEach((row, r) => {
+        const l = row.line;
+        // An unchanged line shows on both sides; its right one is enough.
+        if (!l || l.n === null || (side === "left" && lay.blocks[row.block].kind === "same")) return;
+        const key = `${side}:${l.s}:${l.n}`;
+        if (!findHits.has(key)) return;
+        const mark = { top: side === "right" ? r * LINE : across(r * LINE, lay, "left"), height: LINE, color: "--hit" };
+        if (key === findCurrent) current = { ...mark, color: "--hit-current" };
+        else out.push(mark);
+      });
+    if (current) out.push(current);
+    return out;
+  }, [lay, findHits, findCurrent]);
 
   // The gutter: both sides' line numbers and the bands between them, drawn again on a theme change.
   const theme = useTheme();
@@ -472,6 +517,7 @@ export default function SideBySide({ diff, titles, onExpand, blame, onBlameHover
       else {
         const line = row.line!;
         const flash = glow !== null && glow.side === side && glow.s === line.s && glow.n === line.n;
+        const key = `${side}:${line.s}:${line.n}`;
         out.push(
           <SideRow
             key={flash ? `${r}@${glow?.at}` : r}
@@ -484,6 +530,8 @@ export default function SideBySide({ diff, titles, onExpand, blame, onBlameHover
             onMove={onMove}
             flash={flash}
             review={review}
+            hits={find?.hits.get(key)}
+            current={find?.current?.key === key ? find.current.from : -1}
           />,
         );
       }
@@ -515,12 +563,13 @@ export default function SideBySide({ diff, titles, onExpand, blame, onBlameHover
 
   return (
     <div className="sbs-view">
-      <div className="sbs-titles" style={{ gridTemplateColumns: `1fr ${gutterW}px 1fr` }}>
+      <div className="sbs-titles" style={{ gridTemplateColumns: `1fr ${gutterW}px 1fr 11px` }}>
         <span title={titles[0]}>{titles[0]}</span>
         <span />
         <span title={titles[1]}>{titles[1]}</span>
+        <span />
       </div>
-      <div className="sbs" ref={box} style={{ gridTemplateColumns: `1fr ${gutterW}px 1fr` }}>
+      <div className="sbs" ref={box} style={{ gridTemplateColumns: `1fr ${gutterW}px 1fr 11px` }}>
         {pane("left")}
         <div className="sbs-gutter">
           <canvas
@@ -556,6 +605,17 @@ export default function SideBySide({ diff, titles, onExpand, blame, onBlameHover
           )}
         </div>
         {pane("right")}
+        <Stripe
+          total={lay.rows.right.length * LINE + PAD}
+          marks={stripeMarks}
+          title="The changes (and the matches of a find) over the whole file; click to go there"
+          onPick={(y) => {
+            const p = panes.right.current;
+            if (!p) return;
+            lead.current = "right";
+            p.scrollTop = Math.max(0, y - p.clientHeight / 2);
+          }}
+        />
       </div>
     </div>
   );

@@ -4617,6 +4617,12 @@ textarea {
   width: 320px;
 }
 
+/* In a diff the find bar sits under the toolbars, inside the head padding. */
+.diff-head .fv-bar {
+  padding: 5px 0 0;
+  margin-top: 5px;
+}
+
 .fv-goto {
   display: flex;
   align-items: center;
@@ -4708,15 +4714,76 @@ textarea {
   padding: 0 12px 0 8px;
 }
 
-.fv-hit {
-  background: var(--hit);
-  color: inherit;
+/* A match stays marked inside a changed word, whose own background would otherwise win. */
+.find-hit {
+  background: var(--hit) !important;
   border-radius: 2px;
 }
 
-.fv-hit.current {
-  background: var(--hit-current);
-  color: var(--on-hit);
+.find-hit.current {
+  background: var(--hit-current) !important;
+  color: var(--on-hit) !important;
+}
+
+/* Match case and Regular expression, inside the find box. */
+.find-opt {
+  flex: none;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: var(--muted);
+  font: 600 11px var(--mono);
+  padding: 0 4px;
+  margin-left: 2px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.find-opt:hover {
+  color: var(--text);
+}
+
+.find-opt.on {
+  color: var(--on-selected);
+  background: var(--selected);
+}
+
+.fv-find.bad {
+  border-color: var(--warn);
+}
+
+.cl-count.warn {
+  color: var(--warn);
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The stripe beside a viewer's scroll bar: changes and matches over the whole content. */
+.stripe-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.stripe-wrap > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.stripe {
+  flex: none;
+  width: 10px;
+  position: relative;
+  border-left: 1px solid var(--border);
+}
+
+.stripe canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
 }
 
 /* Appearance (src/theme/ThemeDialog.tsx), opened from the status bar */

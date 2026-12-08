@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import FileTree, { STATUS_TEXT, treeOrder } from "../FileTree";
 import { detailDate, displayPath } from "../format";
@@ -8,8 +8,12 @@ import { ago } from "../RepoRail";
 import { setViewed, tabKey, viewedPaths } from "./viewed";
 import { MAX_SECTIONS, blameLabel, blameModel, blameShade, sectionFiles, type BlameHover, type BlameModel } from "./blame";
 import { BlameGrip } from "./blameWidth";
-import { changeCount, changeRuns, hunkWords } from "./blocks";
-import SideBySide, { Marked, type NumberHandler, type SplitHandle } from "./SideBySide";
+import { changeCount, changeRuns, hunkWords, sideBlocks } from "./blocks";
+import SideBySide, { Marked, type NumberHandler, type SplitFind, type SplitHandle } from "./SideBySide";
+import { countText, matcher, MAX_HITS, type FindQuery } from "../find";
+import FindBar from "../FindBar";
+import { hitPaint } from "../paint";
+import Stripe, { MAX_MARKS, type StripeMark } from "../Stripe";
 import LineMenu from "./LineMenu";
 import PictureDiff, { isPicturePatch } from "./PictureDiff";
 import { extendPick, picks, type LinePick } from "./links";
@@ -149,13 +153,21 @@ function readWhitespace(): Whitespace {
   return WHITESPACE.some((w) => w.value === kept) ? (kept as Whitespace) : "keep";
 }
 
-function Code({ line, words }: { line: DiffLine; words: Range[] | null }) {
+function Code({ line, words, hits, current }: { line: DiffLine; words: Range[] | null; hits: Range[] | undefined; current: number }) {
   return (
     <span className="code">
-      <Marked text={line.text} words={words} />
+      <Marked text={line.text} words={words} extra={[hitPaint(hits, current)]} />
     </span>
   );
 }
+
+const NO_QUERY: FindQuery = { query: "", matchCase: false, regex: false };
+
+/**
+ * A match of the find bar. In the unified viewer it is a line of a hunk (`key` is
+ * `section:patch:hunk`); side by side, a line of a side (`key` is `side:section:line`).
+ */
+type DiffHit = { key: string; line: number; from: number; side?: "left" | "right"; s?: number; n?: number };
 
 const KIND_CLASS: Record<DiffLine["kind"], string> = { " ": "ctx", "+": "add", "-": "del", "\\": "eof" };
 
@@ -215,6 +227,9 @@ type HunkProps = {
   onMove: (section: number, end: MoveEnd) => void;
   /** The pull request's review threads at their lines; with them each row has a gutter cell. */
   review: ReviewMarks | null;
+  /** The matches of the find bar in this hunk, by line, and the current one. */
+  hits: Map<number, Range[]> | null;
+  current: { line: number; from: number } | null;
 };
 
 /** The places a unified row stands for: its old line, its new one, or both for context. */
@@ -225,13 +240,13 @@ function rowKeys(line: DiffLine): string[] {
   return [];
 }
 
-const HunkView = memo(function HunkView({ hunk, blame, section, pick, onNumber, moves, onMove, review }: HunkProps) {
+const HunkView = memo(function HunkView({ hunk, blame, section, pick, onNumber, moves, onMove, review, hits, current, id }: HunkProps & { id: string }) {
   const words = useMemo(() => hunkWords(hunk), [hunk]);
   // The first line of each change, for F7.
   const firsts = useMemo(() => new Set(changeRuns(hunk).map(([start]) => start)), [hunk]);
   const owners = useMemo(() => (blame ? hunkOwners(hunk, blame) : null), [hunk, blame]);
   return (
-    <div className="dhunk">
+    <div className="dhunk" data-hunk={id}>
       <div className="dhunk-head">{hunk.header}</div>
       {hunk.lines.map((line, i) => {
         const at = line.kind === "-" ? `left:${line.old}` : line.kind === "+" ? `right:${line.new}` : null;
@@ -253,7 +268,11 @@ const HunkView = memo(function HunkView({ hunk, blame, section, pick, onNumber, 
           <LineNo n={line.kind === "+" ? null : line.old} section={section} side="left" onNumber={onNumber} />
           <LineNo n={line.kind === "-" ? null : line.new} section={section} side="right" onNumber={onNumber} />
           <span className="sign">{line.kind === "\\" ? "" : line.kind}</span>
-          {line.kind === "\\" ? <span className="code">{line.text.trim()}</span> : <Code line={line} words={end ? null : words[i]} />}
+          {line.kind === "\\" ? (
+            <span className="code">{line.text.trim()}</span>
+          ) : (
+            <Code line={line} words={end ? null : words[i]} hits={hits?.get(i)} current={current && current.line === i ? current.from : -1} />
+          )}
           {end?.first && (
             <button className="mv-tag" title="Go to the other end" onClick={() => onMove(section, end)}>
               {moveLabel(end)} ↗
@@ -625,6 +644,154 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
   }, [review]);
   const reviewList = review && placed && <ReviewList answer={review} unplaced={placed.unplaced} onOpen={openCard} />;
 
+  // Find (Ctrl+F): in what the viewer draws, the unified hunks as shown or both sides of the file.
+  const [find, setFind] = useState<{ open: boolean; q: FindQuery; at: number; go: number }>({ open: false, q: NO_QUERY, at: 0, go: 0 });
+  const findBox = useRef<HTMLInputElement>(null);
+  const fq = find.open ? find.q : NO_QUERY;
+  const match = useMemo(() => matcher(fq), [fq.query, fq.matchCase, fq.regex]); // eslint-disable-line react-hooks/exhaustive-deps
+  const found = useMemo(() => {
+    const list: DiffHit[] = [];
+    const unified = new Map<string, Map<number, Range[]>>();
+    const split = new Map<string, Range[]>();
+    if (!fq.query || match.error || !diff || folded) return { list, unified, split };
+    if (viewer === "unified" && shown)
+      shown.sections.forEach((sec, s) =>
+        sec.patches.forEach((pa, p) =>
+          pa.hunks.forEach((h, k) => {
+            const key = `${s}:${p}:${k}`;
+            h.lines.forEach((l, i) => {
+              if (l.kind === "\\" || list.length >= MAX_HITS) return;
+              const r = match.find(l.text);
+              if (r.length === 0) return;
+              let by = unified.get(key);
+              if (!by) unified.set(key, (by = new Map()));
+              by.set(i, r);
+              for (const [a] of r) list.push({ key, line: i, from: a });
+            });
+          }),
+        ),
+      );
+    else if (viewer === "split" && !pictures)
+      for (const b of sideBlocks(diff)) {
+        if (b.kind === "fold" || b.kind === "head" || b.kind === "pad") continue;
+        for (const side of ["left", "right"] as const)
+          for (const l of b[side]) {
+            if (l.n === null || list.length >= MAX_HITS) continue;
+            const r = match.find(l.text);
+            if (r.length === 0) continue;
+            const key = `${side}:${l.s}:${l.n}`;
+            split.set(key, r);
+            // An unchanged line shows on both sides and counts once, on the right.
+            if (b.kind === "same" && side === "left") continue;
+            for (const [a] of r) list.push({ key, line: -1, from: a, side, s: l.s, n: l.n });
+          }
+      }
+    return { list, unified, split };
+  }, [diff, shown, viewer, folded, pictures, match, fq.query]);
+  const cur = found.list.length > 0 ? found.list[Math.min(find.at, found.list.length - 1)] : null;
+  const splitFind: SplitFind | null = useMemo(
+    () => (find.open && found.split.size > 0 ? { hits: found.split, current: cur && cur.side ? { key: cur.key, from: cur.from } : null } : null),
+    [find.open, found, cur],
+  );
+  const stepFind = (by: 1 | -1) => {
+    const n = found.list.length;
+    if (n === 0) return;
+    setFind((f) => ({ ...f, at: (Math.min(f.at, n - 1) + by + n) % n, go: f.go + 1 }));
+  };
+  /** The row of a unified match. */
+  const rowOf = (h: DiffHit): HTMLElement | null =>
+    (body.current?.querySelector(`[data-hunk="${h.key}"]`)?.children[h.line + 1] as HTMLElement | undefined) ?? null;
+  // A new query goes to the first match at or below the top of the view.
+  const lastMatch = useRef(match);
+  useEffect(() => {
+    if (lastMatch.current === match) return;
+    lastMatch.current = match;
+    if (!find.open || found.list.length === 0) return;
+    let at = 0;
+    if (viewer === "split" && split.current) {
+      const top = split.current.top();
+      at = found.list.findIndex((h) => split.current!.y(h.side!, h.s!, h.n!) >= top);
+    } else if (body.current) {
+      const top = body.current.getBoundingClientRect().top;
+      at = found.list.findIndex((h) => (rowOf(h)?.getBoundingClientRect().top ?? -1) >= top);
+    }
+    setFind((f) => ({ ...f, at: Math.max(0, at), go: f.go + 1 }));
+  }, [match, found]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The current match in view: its line a third of the way down, then its characters.
+  useEffect(() => {
+    if (!find.open || !cur) return;
+    if (viewer === "split") {
+      split.current?.reveal(cur.side!, cur.s!, cur.n!, false);
+      const t = window.setTimeout(() => document.querySelector(".diff-tab .sbs-pane .find-hit.current")?.scrollIntoView({ block: "nearest", inline: "nearest" }), 80);
+      return () => window.clearTimeout(t);
+    }
+    const box = body.current;
+    const row = rowOf(cur);
+    if (!box || !row) return;
+    const y = row.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+    if (y < box.scrollTop || y > box.scrollTop + box.clientHeight - 40) box.scrollTop = y - box.clientHeight / 3;
+    row.querySelector(".find-hit.current")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [find.go]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Ctrl+F opens the find bar (with the selected text, when there is some on one line) and F3 steps.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const ctrl = (e.ctrlKey || e.metaKey) && !e.altKey;
+      if (ctrl && !e.shiftKey && (e.code === "KeyF" || e.key.toLowerCase() === "f")) {
+        e.preventDefault();
+        const picked = window.getSelection()?.toString() ?? "";
+        const seed = picked && !picked.includes("\n") && picked.length <= 200 ? picked : null;
+        setFind((f) => ({ ...f, open: true, q: seed ? { ...f.q, query: seed } : f.q }));
+        requestAnimationFrame(() => findBox.current?.select());
+      } else if (e.key === "F3" && find.open) {
+        e.preventDefault();
+        stepFind(e.shiftKey ? -1 : 1);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+  const closeFind = () => {
+    setFind((f) => ({ ...f, open: false }));
+    (viewer === "unified" ? body.current : document.querySelector<HTMLElement>(".diff-tab .sbs-pane"))?.focus();
+  };
+
+  // The unified viewer's stripe: the added and removed runs and the matches, where they are drawn.
+  const [stripe, setStripe] = useState<{ total: number; marks: StripeMark[] } | null>(null);
+  useLayoutEffect(() => {
+    const box = body.current;
+    if (viewer !== "unified" || !box || !shown || folded) {
+      setStripe(null);
+      return;
+    }
+    const origin = box.getBoundingClientRect().top - box.scrollTop;
+    const out: StripeMark[] = [];
+    let run: StripeMark | null = null;
+    for (const el of box.querySelectorAll<HTMLElement>(".dl.add, .dl.del")) {
+      const r = el.getBoundingClientRect();
+      const color = el.classList.contains("add") ? "--add-sign" : "--del-sign";
+      const top = r.top - origin;
+      if (run && run.color === color && Math.abs(run.top + run.height - top) < 2) run.height = top + r.height - run.top;
+      else out.push((run = { top, height: r.height, color }));
+    }
+    let last = "";
+    let current: StripeMark | null = null;
+    for (const h of found.list) {
+      if (out.length >= MAX_MARKS) break;
+      const at = `${h.key}/${h.line}`;
+      const isCurrent = h === cur;
+      if (at === last && !isCurrent) continue;
+      last = at;
+      const row = rowOf(h);
+      if (!row) continue;
+      const r = row.getBoundingClientRect();
+      const mark = { top: r.top - origin, height: r.height, color: isCurrent ? "--hit-current" : "--hit" };
+      if (isCurrent) current = mark;
+      else out.push(mark);
+    }
+    if (current) out.push(current);
+    setStripe({ total: box.scrollHeight, marks: out });
+  }, [shown, viewer, folded, found, cur, model, marks, error]); // eslint-disable-line react-hooks/exhaustive-deps
+
   return (
     <div
       className={hideFiles ? "diff-tab no-files" : "diff-tab"}
@@ -821,6 +988,19 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
               </button>
             </div>
           </div>
+          {find.open && (
+            <FindBar
+              q={find.q}
+              onQuery={(q) => setFind((f) => ({ ...f, q, at: 0 }))}
+              count={countText(find.q, match, find.at, found.list.length)}
+              bad={!!match.error}
+              total={found.list.length}
+              onStep={stepFind}
+              onClose={closeFind}
+              placeholder={viewer === "split" ? "Find in both sides" : "Find in the diff"}
+              input={findBox}
+            />
+          )}
         </div>
         {folded ? (
           <div className="diff-body">
@@ -871,11 +1051,13 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
                 moves={moves}
                 onMove={onMove}
                 review={marks}
+                find={splitFind}
               />
             )}
             {diff?.truncated && <p className="placeholder warn">The diff is longer than 50,000 lines; the rest is not shown.</p>}
           </div>
         ) : (
+        <div className="stripe-wrap">
         <div className={`diff-body${model ? " with-blame" : ""}${marks ? " with-review" : ""}`} ref={body} tabIndex={0}>
           {error && <p className="placeholder warn">{error}</p>}
           {blameWarn}
@@ -904,15 +1086,20 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
                     patch.binary && <p className="placeholder">Binary file; no text diff.</p>
                   )}
                   {!patch.binary && patch.hunks.length === 0 && <p className="placeholder">No changes to the content.</p>}
-                  {patch.hunks.map((hunk, h) => (
-                    <HunkView key={h} hunk={hunk} blame={hunkBlame?.[s] ?? null} section={s}
-                      pick={pick?.section === s ? pick : null}
-                      onNumber={onNumber}
-                      moves={moves[s] && moves[s].size > 0 ? moves[s] : null}
-                      onMove={onMove}
-                      review={marks}
-                    />
-                  ))}
+                  {patch.hunks.map((hunk, h) => {
+                    const id = `${s}:${p}:${h}`;
+                    return (
+                      <HunkView key={h} id={id} hunk={hunk} blame={hunkBlame?.[s] ?? null} section={s}
+                        pick={pick?.section === s ? pick : null}
+                        onNumber={onNumber}
+                        moves={moves[s] && moves[s].size > 0 ? moves[s] : null}
+                        onMove={onMove}
+                        review={marks}
+                        hits={found.unified.get(id) ?? null}
+                        current={cur && cur.key === id ? { line: cur.line, from: cur.from } : null}
+                      />
+                    );
+                  })}
                 </div>
               ))}
             </div>
@@ -926,6 +1113,18 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
             </button>
           )}
           {diff?.truncated && <p className="placeholder warn">The diff is longer than 50,000 lines; the rest is not shown.</p>}
+        </div>
+        {stripe && (
+          <Stripe
+            total={stripe.total}
+            marks={stripe.marks}
+            title="The changes (and the matches of a find) over the whole diff; click to go there"
+            onPick={(y) => {
+              const box = body.current;
+              if (box) box.scrollTop = Math.max(0, y - box.clientHeight / 2);
+            }}
+          />
+        )}
         </div>
         )}
       </div>
