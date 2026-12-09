@@ -41,3 +41,15 @@ export function encodingLabel(name: string): string {
 }
 
 export const isPdf = (path: string) => /\.pdf$/i.test(path);
+
+/** What Open hands to the system, as `open.rs` lists it (the core refuses anything else): documents
+ *  without macros, text and data, pictures, media, notebooks and databases; never code or a script. */
+const OPENABLE = new Set(
+  "pdf doc docx xls xlsx ppt pptx odt ods odp rtf epub txt md markdown csv tsv json yaml yml toml xml log png jpg jpeg gif webp bmp ico tif tiff mp3 wav ogg flac m4a mp4 webm mkv mov avi ipynb sqlite sqlite3 db db3".split(" "),
+);
+
+export function openable(path: string): boolean {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const dot = name.lastIndexOf(".");
+  return dot > 0 && OPENABLE.has(name.slice(dot + 1).toLowerCase());
+}

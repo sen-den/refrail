@@ -542,6 +542,7 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
         github={github}
         onFolder={onFolder}
         onOpenPath={onOpenPath}
+        checkedOut={rev === null || (head !== null && rev === head.full)}
         onJump={onJump}
         onOpenCommit={onOpenCommit}
         onHistory={onHistory}

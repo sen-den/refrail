@@ -4669,7 +4669,11 @@ textarea {
   color: var(--faint);
   font-size: 12px;
   white-space: nowrap;
-  flex: none;
+  /* Cut before the file's name is. */
+  flex: 0 100 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .fv-facts .hash {
@@ -5840,4 +5844,13 @@ textarea {
   width: 100%;
   border: 0;
   background: var(--panel);
+}
+
+/* Show in folder, in the viewer's bar */
+
+.fv-reveal {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }

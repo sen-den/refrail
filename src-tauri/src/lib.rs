@@ -16,6 +16,7 @@ pub mod grep;
 pub mod history;
 pub mod ignored;
 pub mod merge;
+pub mod open;
 pub mod ops;
 pub mod picture;
 pub mod projects;
@@ -749,6 +750,99 @@ async fn file_bytes(
     })
     .await
 }
+
+/// Open: `file` handed to the app the system opens it with. With `checkout` (the checked-out
+/// revision, or a file git ignores) the checkout's own file; otherwise a read-only copy of the
+/// file at `commit`. Documents only (`open::OPENABLE`). Logged to the Console.
+#[tauri::command]
+async fn file_open(
+    app: AppHandle,
+    path: String,
+    commit: String,
+    file: String,
+    checkout: bool,
+) -> Result<String, String> {
+    blocking(move || {
+        let repo = Path::new(&path);
+        let name = repo.file_name().map(|n| n.to_string_lossy().into_owned());
+        let result = open::target(repo, &commit, &file, checkout).and_then(|target| {
+            if open::dry() {
+                return Ok(target);
+            }
+            tauri_plugin_opener::open_path(&target, None::<&str>)
+                .map(|()| target)
+                .map_err(|e| ignored::refused(format!("the system could not open {file}: {e}")))
+        });
+        let copy = result.as_ref().is_ok_and(|t| open::is_copy(t));
+        let entry = ConsoleEntry::new(
+            EntryKind::Info,
+            name.as_deref(),
+            if copy {
+                format!(
+                    "Opened a read-only copy of {file} at {} in its app",
+                    &commit[..commit.len().min(8)]
+                )
+            } else {
+                format!("Opened {file} in its app")
+            },
+        );
+        let state = app.state::<AppState>();
+        match result {
+            Ok(target) => {
+                let shown = target.display().to_string();
+                state.console.push(entry.output(open::logged(&target)));
+                Ok(shown)
+            }
+            Err(e) => {
+                let message = said(e);
+                state
+                    .console
+                    .push(entry.failed(true).output(message.clone()));
+                Err(message)
+            }
+        }
+    })
+    .await
+}
+
+/// Show in folder: the file manager opened at the checkout's `file`, selected. Logged to the
+/// Console.
+#[tauri::command]
+async fn file_reveal(app: AppHandle, path: String, file: String) -> Result<(), String> {
+    blocking(move || {
+        let repo = Path::new(&path);
+        let name = repo.file_name().map(|n| n.to_string_lossy().into_owned());
+        let result = open::on_disk(repo, &file).and_then(|target| {
+            if open::dry() {
+                return Ok(target);
+            }
+            tauri_plugin_opener::reveal_item_in_dir(&target)
+                .map(|()| target)
+                .map_err(|e| ignored::refused(format!("the system could not show {file}: {e}")))
+        });
+        let entry = ConsoleEntry::new(
+            EntryKind::Info,
+            name.as_deref(),
+            format!("Showed {file} in its folder"),
+        );
+        let state = app.state::<AppState>();
+        match result {
+            Ok(target) => {
+                state.console.push(entry.output(open::logged(&target)));
+                Ok(())
+            }
+            Err(e) => {
+                let message = said(e);
+                state
+                    .console
+                    .push(entry.failed(true).output(message.clone()));
+                Err(message)
+            }
+        }
+    })
+    .await
+}
+
 
 /// Who wrote each line of a file at a commit, for the Files tab's blame column.
 #[tauri::command]
@@ -1607,6 +1701,8 @@ pub fn run() {
             ignored_text,
             ignored_picture,
             file_bytes,
+            file_open,
+            file_reveal,
             files_grep,
             file_blame,
             blame_previous,

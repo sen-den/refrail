@@ -17,7 +17,7 @@ import { useCodePrefs } from "../codePrefs";
 import { FilePicture, isPicture } from "../diff/PictureDiff";
 import Grid, { type GridCell, type GridColumn } from "./Grid";
 import { guessSep, numericColumns, parseCsv, sepName } from "./csv";
-import { ENCODINGS, encodingLabel, isPdf, opensRendered, RENDERED_LABEL, rememberRendered, renderedKind } from "./views";
+import { ENCODINGS, encodingLabel, isPdf, openable, opensRendered, RENDERED_LABEL, rememberRendered, renderedKind } from "./views";
 import Markdown from "./Markdown";
 import NotebookView from "./Notebook";
 import PdfView from "./PdfView";
@@ -66,6 +66,8 @@ type Props = {
   findSeed?: { q: FindQuery; line: number; seq: number } | null;
   /** A link of a rendered file: another file of the tree (at a line), or a folder. */
   onOpenPath: (path: string, line: number | null) => void;
+  /** The revision is the checkout's own: Open opens the file on disk, not a copy. */
+  checkedOut: boolean;
   /** The file's previous (1) or next (-1) revision, and what stepping last said. */
   onStep?: (by: 1 | -1) => void;
   stepNote?: string | null;
@@ -111,6 +113,8 @@ export default function FileViewer(props: Props) {
   const [find, setFind] = useState<{ open: boolean; q: FindQuery; at: number }>({ open: false, q: NO_QUERY, at: 0 });
   const [goTo, setGoTo] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
+  /** What Open or Show in folder could not do. */
+  const [openNote, setOpenNote] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const findBox = useRef<HTMLInputElement>(null);
   const goBox = useRef<HTMLInputElement>(null);
@@ -121,6 +125,8 @@ export default function FileViewer(props: Props) {
   /** Git ignores it: read from disk, with no history. */
   const ignored = !!entry.ignored;
   const stamp = props.stamp ?? 0;
+  /** Open opens the checkout's own file: at the checked-out revision, and when git ignores it. */
+  const checkout = ignored || props.checkedOut;
 
   // The text: read again when the revision's commit moves (an ignored file, when the tab reads
   // the checkout again), kept where it was scrolled.
@@ -655,10 +661,49 @@ export default function FileViewer(props: Props) {
               </button>
             </>
           )}
+          {reading && openable(entry.path) && (
+            <button
+              className="diff-toggle"
+              title={
+                checkout
+                  ? `Open ${baseName(entry.path)} in the app the system opens it with: the file in this checkout`
+                  : `Open a read-only copy of ${baseName(entry.path)} at ${revLabel} in the app the system opens it with`
+              }
+              onClick={() => {
+                setOpenNote(null);
+                invoke<string>("file_open", { path: repo.path, commit, file: entry.path, checkout })
+                  .then(() => setCopied(checkout ? "Opened in its app" : "A read-only copy opened in its app"))
+                  .catch((e) => setOpenNote(String(e)));
+              }}
+            >
+              Open
+            </button>
+          )}
+          {reading && !repo.bare && (
+            <button
+              className="tool-icon fv-reveal"
+              aria-label="Show in folder"
+              title="Show in folder: the file selected in its folder, as the checkout has it on disk"
+              onClick={() => {
+                setOpenNote(null);
+                invoke("file_reveal", { path: repo.path, file: entry.path }).catch((e) => setOpenNote(String(e)));
+              }}
+            >
+              <span className="ft-folder-icon" />
+            </button>
+          )}
           <button className="diff-toggle" title={displayPath(entry.path)} onClick={() => copy(displayPath(entry.path), "Copied the path")}>
             Copy path
           </button>
         </div>
+        {openNote && (
+          <div className="fv-note warn">
+            {openNote}{" "}
+            <button className="link" onClick={() => setOpenNote(null)}>
+              Close
+            </button>
+          </div>
+        )}
         {props.stepNote && <div className="fv-note warn">{props.stepNote}</div>}
         {entry.kind === "link" && text && <div className="fv-note">A symbolic link: its content is the path it points to.</div>}
         {text && !pdf && (text.leftOut > 0 || text.longLines > 0) && (
