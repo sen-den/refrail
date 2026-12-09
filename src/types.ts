@@ -340,7 +340,19 @@ export type IgnoredFiles = { entries: TreeEntry[]; cut: boolean };
 export type RepoTree = { commit: string; tree: string; entries: TreeEntry[]; cut: boolean };
 
 /** A file's text at a commit (files::FileText): `leftOut` bytes past the part shown, `longLines` cut to 10,000 characters. */
-export type FileText = { size: number; binary: boolean; encoding: string; lines: string[]; leftOut: number; longLines: number };
+export type FileText = { size: number; binary: boolean; encoding: string; lines: string[]; leftOut: number; longLines: number; database: boolean };
+
+/** A SQLite database the Files tab opened (dbview::DbInfo): `id` is null while the viewer is to ask first. */
+export type DbTable = { name: string; kind: "table" | "view"; sql: string; columns: string[] };
+export type DbInfo = { id: number | null; size: number; mode: "copy" | "file"; wal: boolean; tables: DbTable[]; ms: number };
+/** A value as SQLite holds it (dbview::DbValue); a big integer comes as its digits. */
+export type DbValue =
+  | { t: "null" }
+  | { t: "int"; v: number | string }
+  | { t: "real"; v: number }
+  | { t: "text"; v: string; cut: boolean }
+  | { t: "blob"; size: number; head: string };
+export type DbRows = { columns: string[]; rows: DbValue[][]; more: boolean; ms: number };
 
 /** Where a line's last change started from (blame::Previous): the commit before it, the path there and the line. */
 export type BlamePrevious = { commit: string; path: string; line: number };

@@ -25,7 +25,7 @@ serde_json = "1"
 notify = "9"
 tauri-plugin-notification = "2"
 tauri-plugin-single-instance = "2"
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+rusqlite = { version = "0.43.0", features = ["bundled", "serialize", "limits"] }
 ureq = "3.5.2"
 keyring = "4.2.0"
 

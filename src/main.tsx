@@ -8,6 +8,7 @@ import { filesCases } from "./files/tree";
 import { csvCases } from "./files/csv";
 import { markdownCases } from "./files/mdparse";
 import { notebookCases } from "./files/Notebook";
+import { sqliteCases } from "./files/SqliteView";
 import { themeCases } from "./theme/checks";
 import { startTheme } from "./theme/store";
 
@@ -21,6 +22,7 @@ import { startTheme } from "./theme/store";
   csv: csvCases,
   markdown: markdownCases,
   notebook: notebookCases,
+  sqlite: sqliteCases,
   theme: themeCases,
 };
 

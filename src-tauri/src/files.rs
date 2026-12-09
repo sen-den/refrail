@@ -196,6 +196,8 @@ pub struct FileText {
     pub left_out: u64,
     /// Lines cut to their first [`LONG_LINE`] characters.
     pub long_lines: usize,
+    /// It starts with SQLite's header: the viewer opens it as a database, whatever its name.
+    pub database: bool,
 }
 
 /// `path` at `commit`: its first [`SHOWN`] bytes with each line cut to [`LONG_LINE`]
@@ -246,6 +248,7 @@ pub(crate) fn text_of(
 ) -> FileText {
     let encoding = asked.unwrap_or_else(|| encoding::guess(&bytes[..bytes.len().min(limit)]));
     let binary = !encoding.wide() && bytes[..bytes.len().min(PROBE)].contains(&0);
+    let database = bytes.starts_with(crate::dbview::HEADER);
     let cut = bytes.len() > limit;
     if cut {
         bytes.truncate(limit);
@@ -279,6 +282,7 @@ pub(crate) fn text_of(
             lines: Vec::new(),
             left_out: 0,
             long_lines: 0,
+            database,
         };
     }
     let text = encoding::decode(&bytes, encoding);
@@ -307,6 +311,7 @@ pub(crate) fn text_of(
         lines,
         left_out: if cut { left_out } else { 0 },
         long_lines,
+        database,
     }
 }
 

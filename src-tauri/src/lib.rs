@@ -5,6 +5,7 @@ pub mod claude;
 pub mod code;
 pub mod commit;
 pub mod console;
+pub mod dbview;
 pub mod diff;
 pub mod discovery;
 pub mod encoding;
@@ -843,6 +844,48 @@ async fn file_reveal(app: AppHandle, path: String, file: String) -> Result<(), S
     .await
 }
 
+/// A SQLite database of the Files tab opened read only (`dbview`): at `commit`, or from disk when
+/// `commit` is None and git ignores it; `mode` is "auto", "copy" or "inplace".
+#[tauri::command]
+async fn db_open(
+    path: String,
+    commit: Option<String>,
+    file: String,
+    mode: String,
+) -> Result<dbview::DbInfo, String> {
+    let mode = dbview::Mode::named(&mode).ok_or_else(|| format!("not a mode: {mode}"))?;
+    blocking(move || dbview::open(Path::new(&path), commit.as_deref(), &file, mode).map_err(said))
+        .await
+}
+
+/// A page of a table's rows.
+#[tauri::command]
+async fn db_rows(
+    id: u64,
+    table: String,
+    offset: u64,
+    limit: u64,
+) -> Result<dbview::DbRows, String> {
+    blocking(move || dbview::rows(id, &table, offset, limit).map_err(said)).await
+}
+
+/// A table's row count, which may take a while on a big one.
+#[tauri::command]
+async fn db_count(id: u64, table: String) -> Result<u64, String> {
+    blocking(move || dbview::count(id, &table).map_err(said)).await
+}
+
+/// A statement of the query box: one, read-only.
+#[tauri::command]
+async fn db_query(id: u64, sql: String) -> Result<dbview::DbRows, String> {
+    blocking(move || dbview::query(id, &sql).map_err(said)).await
+}
+
+/// The viewer left the database.
+#[tauri::command]
+fn db_close(id: u64) {
+    dbview::close(id);
+}
 
 /// Who wrote each line of a file at a commit, for the Files tab's blame column.
 #[tauri::command]
@@ -1703,6 +1746,11 @@ pub fn run() {
             file_bytes,
             file_open,
             file_reveal,
+            db_open,
+            db_rows,
+            db_count,
+            db_query,
+            db_close,
             files_grep,
             file_blame,
             blame_previous,

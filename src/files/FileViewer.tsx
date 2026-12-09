@@ -21,6 +21,7 @@ import { ENCODINGS, encodingLabel, isPdf, openable, opensRendered, RENDERED_LABE
 import Markdown from "./Markdown";
 import NotebookView from "./Notebook";
 import PdfView from "./PdfView";
+import SqliteView from "./SqliteView";
 
 // A file of the Files tab, read only: its lines as the revision has them, the rows in view
 // drawn, with line numbers, blame behind a toggle, its own find (Ctrl+F), go to line (Ctrl+G),
@@ -362,8 +363,8 @@ export default function FileViewer(props: Props) {
 
   // The keys of the viewer, while the tab shows: Ctrl+F, Ctrl+G, F3, Ctrl+C on picked lines.
   useEffect(() => {
-    // A PDF has its viewer's keys.
-    if (!active || pdf) return;
+    // A PDF has its viewer's keys; a database is no text.
+    if (!active || pdf || text?.database) return;
     const onKey = (e: KeyboardEvent) => {
       const ctrl = (e.ctrlKey || e.metaKey) && !e.altKey;
       const key = (code: string, letter: string) => e.code === code || e.key.toLowerCase() === letter;
@@ -453,7 +454,8 @@ export default function FileViewer(props: Props) {
     facts.push(`${rows.toLocaleString("en-US")} ${rows === 1 ? "row" : "rows"}${text && text.leftOut > 0 ? " shown" : ""}`);
     facts.push(`${table.columns.length} ${table.columns.length === 1 ? "column" : "columns"}`);
     if (table.columns.length > 1) facts.push(`“${sepName(table.csv.sep)}”`);
-  } else if (text && !text.binary && !pdf) facts.push(`${lines.length.toLocaleString("en-US")} ${lines.length === 1 ? "line" : "lines"}${text.leftOut > 0 ? " shown" : ""}`);
+  } else if (text?.database) facts.push("SQLite database");
+  else if (text && !text.binary && !pdf) facts.push(`${lines.length.toLocaleString("en-US")} ${lines.length === 1 ? "line" : "lines"}${text.leftOut > 0 ? " shown" : ""}`);
 
   const first = Math.max(0, Math.floor(view.top / LINE) - OVERSCAN);
   const last = Math.min(lines.length, Math.ceil((view.top + view.height) / LINE) + OVERSCAN);
@@ -519,6 +521,18 @@ export default function FileViewer(props: Props) {
   else if (error) body = <p className="placeholder">{error}</p>;
   else if (!text) body = <p className="placeholder">Reading {baseName(entry.path)}…</p>;
   else if (pdf && text.size > 0) body = <PdfView repoPath={repo.path} commit={ignored ? null : commit} path={entry.path} stamp={stamp} />;
+  else if (text.database)
+    body = (
+      <SqliteView
+        key={`${commit}:${entry.path}`}
+        repoPath={repo.path}
+        commit={ignored ? null : commit}
+        path={entry.path}
+        stamp={stamp}
+        active={active}
+        onCopied={setCopied}
+      />
+    );
   else if (isPicture(entry.path) && (text.binary || !svgText))
     body = <FilePicture key={stamp} repoPath={repo.path} commit={ignored ? null : commit} path={entry.path} />;
   else if (text.binary) body = <p className="placeholder">Binary file, {size(text.size)}.</p>;
@@ -706,7 +720,7 @@ export default function FileViewer(props: Props) {
         )}
         {props.stepNote && <div className="fv-note warn">{props.stepNote}</div>}
         {entry.kind === "link" && text && <div className="fv-note">A symbolic link: its content is the path it points to.</div>}
-        {text && !pdf && (text.leftOut > 0 || text.longLines > 0) && (
+        {text && !pdf && !text.database && (text.leftOut > 0 || text.longLines > 0) && (
           <div className="fv-note warn">
             {text.leftOut > 0 && `The first ${size(text.size - text.leftOut)} of ${size(text.size)} are shown. `}
             {text.longLines > 0 && `${text.longLines.toLocaleString("en-US")} ${text.longLines === 1 ? "line is" : "lines are"} cut to 10,000 characters. `}
