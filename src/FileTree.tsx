@@ -114,7 +114,7 @@ export default function FileTree({ files, selected, onSelect, onOpen, onMenu, vi
     for (const child of [...dir.dirs.values()].sort((a, b) => a.name.localeCompare(b.name))) {
       out.push(
         <li key={`d${child.key}`} className="ft-row" style={{ paddingLeft: 4 + depth * 16 }} onClick={() => toggle(child.key)}>
-          <span className="bt-chevron">{isOpen(child.key) ? "⌄" : "›"}</span>
+          <span className={isOpen(child.key) ? "bt-chevron open" : "bt-chevron"}>›</span>
           <span className="ft-folder-icon" />
           <span className="ft-dir">{child.name}</span>
           <span className="ft-count">

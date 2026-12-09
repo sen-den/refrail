@@ -93,7 +93,7 @@ export default function BranchTree(props: Props) {
     for (const dir of dirs) {
       out.push(
         <li key={dir.key} className="bt-row" style={{ paddingLeft: 6 + depth * 14 }} onClick={() => toggle(dir.key)}>
-          <span className="bt-chevron">{isOpen(dir.key) ? "⌄" : "›"}</span>
+          <span className={isOpen(dir.key) ? "bt-chevron open" : "bt-chevron"}>›</span>
           <span className="bt-folder">{dir.name}</span>
         </li>,
       );
@@ -174,7 +174,7 @@ export default function BranchTree(props: Props) {
           const empty = node.dirs.size === 0 && node.refs.length === 0;
           return [
             <li key={key} className={empty ? "bt-row bt-group empty" : "bt-row bt-group"} style={{ paddingLeft: 6 }} onClick={() => toggle(key)}>
-              <span className="bt-chevron">{empty ? "" : isOpen(key) ? "⌄" : "›"}</span>
+              <span className={isOpen(key) && !empty ? "bt-chevron open" : "bt-chevron"}>{empty ? "" : "›"}</span>
               {title}
             </li>,
             ...(isOpen(key) ? renderNode(node, 1) : []),

@@ -473,7 +473,7 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
         : "";
       drawn.push(
         <div key={`d${path}`} className={cls.join(" ")} style={style} title={`${displayPath(path)}${note}`} onClick={() => pickRow(r)}>
-          <span className="bt-chevron">{r.open ? "⌄" : "›"}</span>
+          <span className={r.open ? "bt-chevron open" : "bt-chevron"}>›</span>
           <span className="ft-folder-icon" />
           <span className="ft-dir">{r.name}</span>
           <span className="ft-count">{r.folder.ignored ? (reading ? "…" : "") : r.folder.count.toLocaleString("en-US")}</span>

@@ -804,6 +804,13 @@ textarea {
   flex: none;
   color: var(--muted);
   text-align: center;
+  /* One arrow, turned down when open: a ⌄ beside a › sat lower and looked smaller. */
+  display: inline-block;
+  transition: transform 0.1s;
+}
+
+.bt-chevron.open {
+  transform: rotate(90deg);
 }
 
 .bt-name,
