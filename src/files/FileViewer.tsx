@@ -17,9 +17,10 @@ import { useCodePrefs } from "../codePrefs";
 import { FilePicture, isPicture } from "../diff/PictureDiff";
 import Grid, { type GridCell, type GridColumn } from "./Grid";
 import { guessSep, numericColumns, parseCsv, sepName } from "./csv";
-import { ENCODINGS, encodingLabel, opensRendered, RENDERED_LABEL, rememberRendered, renderedKind } from "./views";
+import { ENCODINGS, encodingLabel, isPdf, opensRendered, RENDERED_LABEL, rememberRendered, renderedKind } from "./views";
 import Markdown from "./Markdown";
 import NotebookView from "./Notebook";
+import PdfView from "./PdfView";
 
 // A file of the Files tab, read only: its lines as the revision has them, the rows in view
 // drawn, with line numbers, blame behind a toggle, its own find (Ctrl+F), go to line (Ctrl+G),
@@ -145,7 +146,8 @@ export default function FileViewer(props: Props) {
   const showRendered = kind !== null && rendered && text !== null && !text.binary;
   const showTable = showRendered && kind === "table";
   // Blame waits for the text, so a binary file is never blamed; a drawn file is blamed as Text.
-  const blamable = text !== null && !text.binary && !ignored && !showRendered;
+  const pdf = isPdf(entry.path);
+  const blamable = text !== null && !text.binary && !ignored && !showRendered && !pdf;
   useEffect(() => {
     if (!blameOn || !blamable) {
       setBlame(null);
@@ -354,7 +356,8 @@ export default function FileViewer(props: Props) {
 
   // The keys of the viewer, while the tab shows: Ctrl+F, Ctrl+G, F3, Ctrl+C on picked lines.
   useEffect(() => {
-    if (!active) return;
+    // A PDF has its viewer's keys.
+    if (!active || pdf) return;
     const onKey = (e: KeyboardEvent) => {
       const ctrl = (e.ctrlKey || e.metaKey) && !e.altKey;
       const key = (code: string, letter: string) => e.code === code || e.key.toLowerCase() === letter;
@@ -444,7 +447,7 @@ export default function FileViewer(props: Props) {
     facts.push(`${rows.toLocaleString("en-US")} ${rows === 1 ? "row" : "rows"}${text && text.leftOut > 0 ? " shown" : ""}`);
     facts.push(`${table.columns.length} ${table.columns.length === 1 ? "column" : "columns"}`);
     if (table.columns.length > 1) facts.push(`“${sepName(table.csv.sep)}”`);
-  } else if (text && !text.binary) facts.push(`${lines.length.toLocaleString("en-US")} ${lines.length === 1 ? "line" : "lines"}${text.leftOut > 0 ? " shown" : ""}`);
+  } else if (text && !text.binary && !pdf) facts.push(`${lines.length.toLocaleString("en-US")} ${lines.length === 1 ? "line" : "lines"}${text.leftOut > 0 ? " shown" : ""}`);
 
   const first = Math.max(0, Math.floor(view.top / LINE) - OVERSCAN);
   const last = Math.min(lines.length, Math.ceil((view.top + view.height) / LINE) + OVERSCAN);
@@ -509,6 +512,7 @@ export default function FileViewer(props: Props) {
   if (entry.kind === "module") body = <p className="placeholder">A submodule: another repository's history, with nothing to read here.</p>;
   else if (error) body = <p className="placeholder">{error}</p>;
   else if (!text) body = <p className="placeholder">Reading {baseName(entry.path)}…</p>;
+  else if (pdf && text.size > 0) body = <PdfView repoPath={repo.path} commit={ignored ? null : commit} path={entry.path} stamp={stamp} />;
   else if (isPicture(entry.path) && (text.binary || !svgText))
     body = <FilePicture key={stamp} repoPath={repo.path} commit={ignored ? null : commit} path={entry.path} />;
   else if (text.binary) body = <p className="placeholder">Binary file, {size(text.size)}.</p>;
@@ -569,7 +573,7 @@ export default function FileViewer(props: Props) {
             <span className={ignored ? "fv-ignored" : "hash"}>{ignored ? "ignored" : revLabel}</span>
             {facts.length > 0 && ` · ${facts.join(" · ")}`}
           </span>
-          {text && !text.binary && (encoding !== null || text.encoding !== "utf-8") && (
+          {text && !text.binary && !pdf && (encoding !== null || text.encoding !== "utf-8") && (
             <select
               className="fv-enc"
               value={encoding ?? ""}
@@ -586,7 +590,7 @@ export default function FileViewer(props: Props) {
           )}
           <span className="toolbar-gap" />
           {copied && <span className="fv-copied">{copied}</span>}
-          {reading && !ignored && !text?.binary && (
+          {reading && !ignored && !text?.binary && !pdf && (
             <button
               className={blameOn ? "diff-toggle on" : "diff-toggle"}
               aria-pressed={blameOn}
@@ -657,7 +661,7 @@ export default function FileViewer(props: Props) {
         </div>
         {props.stepNote && <div className="fv-note warn">{props.stepNote}</div>}
         {entry.kind === "link" && text && <div className="fv-note">A symbolic link: its content is the path it points to.</div>}
-        {text && (text.leftOut > 0 || text.longLines > 0) && (
+        {text && !pdf && (text.leftOut > 0 || text.longLines > 0) && (
           <div className="fv-note warn">
             {text.leftOut > 0 && `The first ${size(text.size - text.leftOut)} of ${size(text.size)} are shown. `}
             {text.longLines > 0 && `${text.longLines.toLocaleString("en-US")} ${text.longLines === 1 ? "line is" : "lines are"} cut to 10,000 characters. `}

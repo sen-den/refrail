@@ -39,3 +39,5 @@ export function encodingLabel(name: string): string {
   if (name === "utf-8-bom") return "UTF-8 BOM";
   return ENCODINGS.find(([n]) => n === name)?.[1] ?? name;
 }
+
+export const isPdf = (path: string) => /\.pdf$/i.test(path);

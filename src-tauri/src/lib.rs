@@ -1,4 +1,5 @@
 pub mod blame;
+pub mod blob;
 pub mod cilog;
 pub mod claude;
 pub mod code;
@@ -719,6 +720,32 @@ async fn ignored_picture(path: String, file: String) -> Result<tauri::ipc::Respo
             picture::Picture::Absent => Ok(tauri::ipc::Response::new(Vec::new())),
             picture::Picture::TooBig(size) => Err(picture::too_big(size)),
         }
+    })
+    .await
+}
+
+/// What a refusal of refrail's own says, without the "`refrail`:" a git error starts with.
+fn said(e: git::GitError) -> String {
+    match e {
+        git::GitError::Output { command, message } if command == "refrail" => message,
+        e => e.to_string(),
+    }
+}
+
+/// A file's bytes for a viewer that is not text (a PDF, `kind`): at `commit`, or from disk when
+/// `commit` is None and git ignores the file.
+#[tauri::command]
+async fn file_bytes(
+    path: String,
+    commit: Option<String>,
+    file: String,
+    kind: String,
+) -> Result<tauri::ipc::Response, String> {
+    let kind = blob::Kind::named(&kind).ok_or_else(|| format!("not a kind of file: {kind}"))?;
+    blocking(move || {
+        blob::read(Path::new(&path), commit.as_deref(), &file, kind)
+            .map(tauri::ipc::Response::new)
+            .map_err(said)
     })
     .await
 }
@@ -1579,6 +1606,7 @@ pub fn run() {
             ignored_folder,
             ignored_text,
             ignored_picture,
+            file_bytes,
             files_grep,
             file_blame,
             blame_previous,

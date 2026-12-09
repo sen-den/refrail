@@ -1069,6 +1069,10 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
   - **The view** (`src/files/Notebook.tsx`) reads nbformat 4 (`cells`) and 3 (`worksheets[0].cells`, `input`, `prompt_number`, heading cells). Markdown cells go through phase 47's renderer with their `attachment:` pictures; code cells show `In [n]:` and phase 38's colors for the kernel's language (`kernelspec.language`, else `language_info.name`, else Python); raw cells as plain text. Outputs: streams (stderr shaded), pictures before anything else through `<img>` from a data URL, then `text/markdown`, `text/plain` and `application/json`, with `Out [n]:` for a result; errors as their traceback in the error color; terminal colors stripped. `text/html` is drawn only through the `text/plain` beside it, or a note "HTML output, not drawn in refrail."
   - A notebook is read whole (up to 64 MB) from the start. One that is no JSON says why, and Text shows it as it is. Its cases run from a check build's console (`__refrailChecks.notebook()`).
   - Checked in the sandbox build on `sigma`, screenshots in `output/phase48/`: `notebooks/analysis.ipynb` drew its Markdown cell with the attached logo (64 × 40 px), `In [1]` to `In [6]` with 13 colored spans, the stream "mean 85.33…", `Out [2]: 91`, the logo as a display picture, a DataFrame's `text/plain` beside HTML holding a `<script>` (no script or table drawn), the note for HTML alone, the ValueError traceback without its escape codes, and the raw cell. Text showed the JSON and was remembered; `broken.ipynb` said "Not a notebook refrail can read (Unexpected end of JSON input). Text shows the file as it is."
+- [x] Phase 49: PDF (see Files beyond text).
+  - **The core** (`src-tauri/src/blob.rs`): `file_bytes` reads a PDF's bytes: the blob at the revision (`git cat-file -s` first, so one over 64 MB is refused unread) or, for a file git ignores, the file on disk after `ignored`'s checks. Anything but a `.pdf` is refused.
+  - **The view** (`src/files/PdfView.tsx`) gives them to WebView2's own viewer in a frame as a blob URL, the frame's address set two animation frames after it is laid out, so pages, zoom, find and print are the viewer's. Blame, the encoding menu, the line count and refrail's own Ctrl+F and Ctrl+G are left out for a PDF.
+  - Checked in the sandbox build on `sigma`, screenshots in `output/phase49/`: `docs/spec.pdf` (704 B, committed) drew its page "Retakes spec" in the viewer with its toolbar; the ignored `out/report.pdf` drew from disk; the ignored `out/huge.pdf` (70.0 MB) said "Too big to show here (70.0 MB; the viewer shows up to 64 MB)".
 
 ## From daily use after M2 (2026-12-01)
 
@@ -1679,7 +1683,7 @@ Built in this order, each its own commit, by the routine of "How each phase is b
 - **Size**: a notebook is read whole (up to 64 MB) as its pictures are inside it.
 - **Check.** A sandbox notebook with each kind of cell and output, a broken one shown as Text with the parse error.
 
-### 49. PDF (1 hour)
+### 49. PDF (1 hour; done, see Progress)
 
 - **What.** A `.pdf` (up to 64 MB) is read as pictures are (the blob at the revision, or from disk when ignored) and given to WebView2's own viewer in a frame, as a blob URL: pages, zoom, find, print, its own toolbar and colors.
 - **Check.** A sandbox PDF at a revision and an ignored one; a 70 MB file says it is too big.

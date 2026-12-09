@@ -34,7 +34,7 @@ const NONE: Ignored = Ignored {
     cut: false,
 };
 
-fn refused(message: String) -> GitError {
+pub(crate) fn refused(message: String) -> GitError {
     GitError::Output {
         command: "refrail".into(),
         message,
@@ -42,7 +42,7 @@ fn refused(message: String) -> GitError {
 }
 
 /// The checkout's top folder.
-fn top(repo: &Path) -> Result<PathBuf, GitError> {
+pub(crate) fn top(repo: &Path) -> Result<PathBuf, GitError> {
     let out = git(["rev-parse", "--show-toplevel"]).cwd(repo).text()?;
     Ok(PathBuf::from(out.trim_end_matches(['\r', '\n'])))
 }
@@ -159,7 +159,7 @@ pub fn picture(repo: &Path, file: &str) -> Result<Picture, GitError> {
         .map_err(|e| refused(format!("cannot read {file}: {e}")))
 }
 
-fn file_size(path: &Path, file: &str) -> Result<u64, GitError> {
+pub(crate) fn file_size(path: &Path, file: &str) -> Result<u64, GitError> {
     let meta = fs::metadata(path).map_err(|e| refused(format!("cannot read {file}: {e}")))?;
     if !meta.is_file() {
         return Err(refused(format!("not a file: {file}")));
@@ -184,7 +184,7 @@ fn entry_of(top: &Path, rel: &str) -> TreeEntry {
 
 /// `rel` (a path from the top, with `/`) on disk, once it is plainly inside the checkout: no
 /// `..`, no `.git`, no drive or stream, and where links lead still inside.
-fn inside(top: &Path, rel: &str) -> Result<PathBuf, GitError> {
+pub(crate) fn inside(top: &Path, rel: &str) -> Result<PathBuf, GitError> {
     let plain = !rel.is_empty()
         && !rel.contains(['\0', '\n', '\\', ':'])
         && rel
@@ -203,7 +203,7 @@ fn inside(top: &Path, rel: &str) -> Result<PathBuf, GitError> {
 
 /// git ignores `rel` (a tracked file never is): `git check-ignore`, which also says so for a
 /// path inside an ignored folder.
-fn ignored_by_git(top: &Path, rel: &str) -> Result<(), GitError> {
+pub(crate) fn ignored_by_git(top: &Path, rel: &str) -> Result<(), GitError> {
     match git(["check-ignore", "-q", "--", rel]).cwd(top).run() {
         Ok(_) => Ok(()),
         Err(GitError::Failed { code: Some(1), .. }) => {

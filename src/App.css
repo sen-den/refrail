@@ -5831,3 +5831,13 @@ textarea {
   color: var(--faint);
   font-size: 12px;
 }
+
+/* A PDF in WebView2's own viewer */
+
+.fv-pdf {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border: 0;
+  background: var(--panel);
+}
