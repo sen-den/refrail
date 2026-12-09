@@ -437,7 +437,8 @@ All three run the headless `claude -p` CLI in the repo with the user's own Claud
   - Builds between releases share the version, so the commit the build was made from comes next to it: `v0.1.3 · 677ef77`, with a `+` when the tree had changes not committed. Vite asks git once when it starts and writes the answer into the UI. A build without git shows the version alone.
 - `v0.1.4` (2026-12-07), with phases 17 and 19 to 34 and the blame column's dragged width.
 - `v0.1.5` (2026-12-08), with phases 35 to 44, "From the editors".
-- `v0.1.6` (2026-12-09), with phase 45, phases 46 to 51, "Files beyond text", and one arrow for a folder in the trees, is the latest.
+- `v0.1.6` (2026-12-09), with phase 45, phases 46 to 51, "Files beyond text", and one arrow for a folder in the trees.
+- `v0.1.7` (2026-12-09), the same day, for the team: the app's own words no longer selectable as page text, and sliders drawn by refrail (a teammate's showed a glyph in the thumb). It is the latest.
 
 ## Stack
 
