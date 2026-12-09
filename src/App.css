@@ -28,6 +28,77 @@ textarea {
   color: inherit;
 }
 
+/* The app's own words (labels, rows, buttons, menus) are not page text: a drag, a shift-click or
+   a right-click selected them, and a selection left there stopped Ctrl+C copying picked lines.
+   What people copy opts back in; a part inside that must stay out (line numbers) says none. */
+body {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+input,
+textarea,
+[contenteditable="true"],
+.details .message,
+.details .meta,
+.dl .code,
+.sr:not(.fold),
+.fv-code,
+.grid-cell,
+.db-schema,
+.db-error,
+.md,
+.nb-src,
+.nb-text,
+.centry-text,
+.centry-output,
+.op-message,
+.op-command,
+.op-output,
+.op-error,
+.digest,
+.op-review,
+.cl-text,
+.rv-body,
+.placeholder.error {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* Sliders (the Appearance size, the map's replay) drawn by refrail, not the system: WebKit on
+   macOS and Linux kept its own thumb under accent-color, and a teammate's showed a glyph in it. */
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 16px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  /* Not --border: a dialog is painted in it. */
+  background: var(--raised-hover);
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border: none;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+input[type="range"]:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .app {
   display: grid;
   grid-template-rows: 1fr 24px;
