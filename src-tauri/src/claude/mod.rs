@@ -1,5 +1,6 @@
 //! Claude Code, run headless (`claude -p`) with the user's own login: the catch-up digest of
-//! new commits ([`digest`]) and the pre-finalize review ([`review`]); and opened in a terminal
+//! new commits ([`digest`]), summaries of commits picked in the Log ([`summary`], which keeps every
+//! summary on its commits) and the pre-finalize review ([`review`]); and opened in a terminal
 //! window for a hand-off.
 //!
 //! A headless run is read only: `--restricted` (no tool that runs commands or code, no user or
@@ -10,6 +11,7 @@
 
 pub mod digest;
 pub mod review;
+pub mod summary;
 
 use std::path::Path;
 use std::time::{Duration, Instant};

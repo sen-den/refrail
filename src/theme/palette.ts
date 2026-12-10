@@ -188,6 +188,11 @@ const RULES: Record<string, Rule> = {
   "moved-text": ["bf", (c) => readableOn(c.dark ? mix(c.tones.purple, c.fg, 0.3) : c.tones.purple, c.get("moved-sign"), 4.5)],
   "moved-tag-text": ["bf", (c) => mix(c.get("moved-text"), c.get("text"), 0.4)],
 
+  // Claude's summaries kept on their commits: the AI mark, and the rows a summary covers while it is hovered or open
+  ai: ["b", (c) => ink(c, mix(c.tones.orange, c.tones.red, 0.35), 4.5)],
+  "ai-bg": ["b", (c) => alpha(c.get("ai"), 0.16)],
+  "ai-row": ["bf", (c) => under(c, (t) => mix(c.bg, mix(c.tones.orange, c.tones.red, 0.35), t), dl(c, 0.16, 0.12), "text", 4.5)],
+
   // The unified diff
   "add-bg": ["b", (c) => tone(c, "green", 0.12)],
   "add-sign-bg": ["b", (c) => tone(c, "green", 0.2)],

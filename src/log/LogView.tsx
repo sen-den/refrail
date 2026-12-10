@@ -11,9 +11,13 @@ import { CiMark } from "../github";
 import { useTheme } from "../theme/store";
 import { useCommands } from "../commands";
 import { useBookmarks } from "../bookmarks";
+import SummaryPopup from "../claude/SummaryPopup";
+import { coverage, summarize, useFinished, useRuns, useSummariesVersion } from "../claude/summaries";
 import {
   NO_FILTER,
   type Ci,
+  type ClaudeStatus,
+  type SummaryMark,
   type Gap,
   type GithubRepo,
   type GraphRow,
@@ -74,7 +78,12 @@ type Props = {
   onClearHighlight: () => void;
   /** The branch menu of a right-clicked ref label. */
   actions: Omit<BranchActions, "onOperation">;
+  /** Claude Code here: "Summarize with Claude" in the row menu. Kept summaries show without it. */
+  claude: ClaudeStatus | null;
 };
+
+/** Commits a pick may have at most (claude::summary::MAX_PICK). */
+const MAX_PICK = 1000;
 
 /** `step`: the selection moved by stepping (↑ ↓, j k, pages, ← →), not by a jump or a click. */
 type Selection = { rows: Set<number>; lead: number; anchor: number; step?: boolean };
@@ -102,6 +111,7 @@ export default function LogView({
   highlight,
   onClearHighlight,
   actions,
+  claude,
 }: Props) {
   /** The branch under the pointer (a color id): highlighted while it stays there. */
   const [hover, setHover] = useState<number | null>(null);
@@ -489,10 +499,11 @@ export default function LogView({
 
   // A row's context menu: operations on its commit.
   /**
-   * The row menu; `pair` holds two selected commits, older first, to compare, and `picks` the
-   * commits a cherry-pick takes (null while a selected row is not loaded).
+   * The row menu; `pair` holds two selected commits, older first, to compare, `picks` the
+   * commits a cherry-pick takes (null while a selected row is not loaded), and `rows` the rows
+   * a summary takes, top first (loaded or not: the core reads them from the view).
    */
-  const [menu, setMenu] = useState<{ x: number; y: number; oid: string; pair: [string, string] | null; picks: string[] | null } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; oid: string; pair: [string, string] | null; picks: string[] | null; rows: number[] } | null>(null);
   useEffect(() => {
     if (!menu) return;
     const close = () => setMenu(null);
@@ -518,7 +529,8 @@ export default function LogView({
       const pair: [string, string] | null = two.length === 2 && two[0] && two[1] ? [two[0], two[1]] : null;
       const picked = rows.has(i) ? [...rows].sort((a, b) => a - b).map((r) => rowAt(r)?.oid) : [row.oid];
       const picks = picked.every((o): o is string => !!o) ? picked : null;
-      setMenu({ x: e.clientX, y: e.clientY, oid: row.oid, pair, picks });
+      const summed = rows.has(i) ? [...rows].sort((a, b) => a - b) : [i];
+      setMenu({ x: e.clientX, y: e.clientY, oid: row.oid, pair, picks, rows: summed });
     },
     [rowAt],
   );
@@ -526,6 +538,127 @@ export default function LogView({
   const onRefMenu = useCallback((e: React.MouseEvent, labels: RefLabel[]) => {
     setRefMenu({ x: e.clientX, y: e.clientY, refs: labels });
   }, []);
+
+  // Claude's summaries kept on their commits: an AI mark on the row each sits on, its commits
+  // tinted while it is hovered or open, and its popup.
+  const [aiMarks, setAiMarks] = useState<SummaryMark[]>([]);
+  const [aiHover, setAiHover] = useState<SummaryMark | null>(null);
+  /** The open popup: the summaries on the row it opened from, and where. */
+  const [popup, setPopup] = useState<{ ids: number[]; x: number; y: number } | null>(null);
+  /** The summary the popup shows, whose commits stay tinted. */
+  const [shown, setShown] = useState<SummaryMark | null>(null);
+  const summariesVersion = useSummariesVersion(repo.id);
+  useEffect(() => {
+    setAiHover(null);
+    if (!summary || !summary.key.startsWith(`${repo.path}\n`)) {
+      setAiMarks([]);
+      return;
+    }
+    let cancelled = false;
+    invoke<SummaryMark[]>("claude_summaries", { id: repo.id, key: summary.key })
+      .then((m) => !cancelled && setAiMarks(m))
+      .catch(() => !cancelled && setAiMarks([]));
+    return () => {
+      cancelled = true;
+    };
+    // Every load of the view (a reload moves rows) and every change to the kept summaries.
+  }, [summary, repo.id, repo.path, summariesVersion]);
+  useEffect(() => {
+    setPopup(null);
+    setShown(null);
+  }, [repo.id]);
+  /** The marks of each row, newest first. */
+  const aiByRow = useMemo(() => {
+    const by = new Map<number, SummaryMark[]>();
+    for (const m of aiMarks) by.set(m.row, [...(by.get(m.row) ?? []), m]);
+    return by;
+  }, [aiMarks]);
+  const popupMarks = useMemo(
+    () => (popup ? popup.ids.map((id) => aiMarks.find((m) => m.id === id)).filter((m): m is SummaryMark => !!m) : []),
+    [popup, aiMarks],
+  );
+  // Its summaries deleted, or no longer in the view: the popup closes.
+  useEffect(() => {
+    if (popup && popupMarks.length === 0 && !loading) {
+      setPopup(null);
+      setShown(null);
+    }
+  }, [popup, popupMarks.length, loading]);
+  const closePopup = useCallback(() => {
+    setPopup(null);
+    setShown(null);
+  }, []);
+  const tintedMark = aiHover ?? (popup ? shown : null);
+  const tinted = useMemo(() => new Set(tintedMark?.rows ?? []), [tintedMark]);
+
+  // Summaries being asked for, by the commit their mark will sit on; and the last one finished.
+  const runs = useRuns();
+  const running = useMemo(() => new Set(runs.filter((r) => r.repoId === repo.id).map((r) => r.anchor)), [runs, repo.id]);
+  const runningCount = runs.filter((r) => r.repoId === repo.id).reduce((n, r) => n + r.count, 0);
+  const finished = useFinished();
+  const finishedSeen = useRef(finished?.seq ?? 0);
+  const openWhenMarked = useRef<number | null>(null);
+
+  /** Opens the popup of the summaries on `row`, below its AI mark (scrolled into view first). */
+  const openPopupAt = useCallback(
+    (row: number, ids: number[]) => {
+      const el = scroller.current;
+      if (!el) return;
+      reveal(row, row * ROW_H < el.scrollTop || (row + 1) * ROW_H > el.scrollTop + el.clientHeight);
+      const rect = el.getBoundingClientRect();
+      const shownRow = rowAt(row);
+      const x = rect.left + (shownRow ? graphWidth(shownRow) : 40);
+      const y = rect.top + row * ROW_H - el.scrollTop + ROW_H + 2;
+      setPopup({ ids, x, y });
+    },
+    [reveal, rowAt],
+  );
+  useEffect(() => {
+    if (!finished || finished.seq === finishedSeen.current) return;
+    finishedSeen.current = finished.seq;
+    // Only in the repo it was asked in, while the Log shows it.
+    if (finished.repoId !== repo.id) return;
+    if (finished.error) setNotice(finished.error);
+    else if (finished.summary) openWhenMarked.current = finished.summary.id;
+  }, [finished, repo.id]);
+  useEffect(() => {
+    const want = openWhenMarked.current;
+    if (want === null) return;
+    const mark = aiMarks.find((m) => m.id === want);
+    if (!mark) return;
+    openWhenMarked.current = null;
+    openPopupAt(mark.row, (aiByRow.get(mark.row) ?? [mark]).map((m) => m.id));
+  }, [aiMarks, aiByRow, openPopupAt]);
+
+  const onAi = useCallback(
+    (e: React.MouseEvent<HTMLSpanElement>, row: number, how: "enter" | "leave" | "click") => {
+      const marks = aiByRow.get(row);
+      if (how === "leave") setAiHover(null);
+      if (!marks) return;
+      if (how === "enter") setAiHover(marks[0]);
+      if (how === "click") {
+        const r = e.currentTarget.getBoundingClientRect();
+        setAiHover(null);
+        setPopup((p) => (p && p.ids[0] === marks[0].id ? null : { ids: marks.map((m) => m.id), x: r.left, y: r.bottom + 4 }));
+      }
+    },
+    [aiByRow],
+  );
+
+  /** A commit a summary cites: selected in this view, or a note that the view does not show it. */
+  const jumpTo = useCallback(
+    (oid: string, short: string) => {
+      const s = summaryRef.current;
+      if (!s) return;
+      invoke<(number | null)[]>("graph_find", { key: s.key, oids: [oid] })
+        .then(([row]) => {
+          if (row === null || row === undefined) setNotice(`${short} is not in this view.`);
+          else selectOnly(row, true);
+        })
+        .catch((e) => setNotice(String(e)));
+    },
+    [selectOnly],
+  );
 
   const onRowMove = useCallback(
     (e: React.MouseEvent<HTMLDivElement>, i: number) => {
@@ -720,8 +853,25 @@ export default function LogView({
     g.clearRect(0, 0, w, h);
     // The head commit's ring is cut in the row's own background.
     const { bg, current, selected } = theme.vars;
-    paintGraph(g, windowRows, 0, (row) => (sel.rows.has(row.row) ? selected : row.inHead && view.tintCurrent ? current : bg), hover ?? highlight?.color ?? null);
+    const aiRow = theme.vars["ai-row"];
+    paintGraph(
+      g,
+      windowRows,
+      0,
+      (row) => (sel.rows.has(row.row) ? selected : tinted.has(row.row) ? aiRow : row.inHead && view.tintCurrent ? current : bg),
+      hover ?? highlight?.color ?? null,
+    );
   });
+
+  // While a summary's commits are tinted, ticks along the scrollbar's edge show where those out of
+  // view are, one per quarter percent of the track at most.
+  const scrolls = total * ROW_H > viewport.height;
+  const ticks = useMemo(() => {
+    if (!tinted.size || !total || !scrolls) return [];
+    const at = new Set<number>();
+    for (const r of tinted) at.add(Math.round((r / total) * 400) / 4);
+    return [...at];
+  }, [tinted, total, scrolls]);
 
   const isMine = (row: GraphRow) =>
     view.boldMine && !!me && (me.emails.includes(row.email.toLowerCase()) || me.names.includes(row.author));
@@ -763,6 +913,9 @@ export default function LogView({
                   mine={row ? isMine(row) : false}
                   ci={row ? ci.current.get(row.oid) : undefined}
                   bookmark={row ? bookmarked.get(row.oid) : undefined}
+                  ai={aiByRow.get(i)}
+                  aiRunning={!!row && running.has(row.oid)}
+                  tinted={tinted.has(i)}
                   github={github}
                   view={view}
                   columns={columns}
@@ -770,11 +923,46 @@ export default function LogView({
                   onDown={onRowDown}
                   onMove={onRowMove}
                   onMenu={onRowMenu}
+                  onAi={onAi}
                 />
               );
             })}
           </div>
         </div>
+        {ticks.length > 0 && (
+          <div className="ai-ticks" aria-hidden>
+            {ticks.map((t) => (
+              <div key={t} style={{ top: `${t}%` }} />
+            ))}
+          </div>
+        )}
+        {runningCount > 0 && (
+          <div className="log-notice ai-running">
+            <span className="fetching" aria-hidden />
+            Claude is reading {runningCount === 1 ? "1 commit" : `${runningCount.toLocaleString("en-US")} commits`}…
+          </div>
+        )}
+        {popup && popupMarks.length > 0 && (
+          <SummaryPopup
+            repo={repo}
+            marks={popupMarks}
+            x={popup.x}
+            y={popup.y}
+            claude={claude}
+            running={running}
+            onShow={setShown}
+            onClose={closePopup}
+            onJump={jumpTo}
+            onSelect={(m) => {
+              setSel({ rows: new Set(m.rows), lead: m.row, anchor: m.row });
+              reveal(m.row, true);
+              setPopup(null);
+              setShown(null);
+              scroller.current?.focus();
+            }}
+            onAgain={(s) => summarize(repo, { oids: s.oids }, s.anchor, true)}
+          />
+        )}
         {error && <div className="log-message warn">{error}</div>}
         {!error && summary && total === 0 && (
           <div className="log-message">{JSON.stringify({ ...filter, dateOrder: false }) === JSON.stringify(NO_FILTER) ? "No commits yet." : "No commits match the filters."}</div>
@@ -799,6 +987,31 @@ export default function LogView({
           })()}
         {menu && (
           <div className="context-menu" style={{ left: menu.x, top: menu.y }} onMouseDown={(e) => e.stopPropagation()}>
+            {claude?.installed && (
+              <>
+                <button
+                  className="menu-item"
+                  disabled={!claude.loggedIn || menu.rows.length > MAX_PICK || !summary}
+                  title={
+                    !claude.loggedIn
+                      ? "Sign in to Claude Code first: click Claude in the status bar"
+                      : menu.rows.length > MAX_PICK
+                        ? `Pick at most ${MAX_PICK.toLocaleString("en-US")} commits to summarize`
+                        : "Claude Code reads their messages and the files they changed (read only, nothing runs) and writes a summary, kept on the topmost of them"
+                  }
+                  onClick={() => {
+                    const s = summaryRef.current;
+                    setMenu(null);
+                    if (!s) return;
+                    summarize(repo, { key: s.key, rows: menu.rows }, rowAt(menu.rows[0])?.oid ?? "", false);
+                  }}
+                >
+                  {menu.rows.length > 1 ? `Summarize these ${menu.rows.length.toLocaleString("en-US")} with Claude` : "Summarize with Claude"}
+                  {menu.rows.length > MAX_PICK && <span className="menu-command">at most {MAX_PICK.toLocaleString("en-US")}</span>}
+                </button>
+                <div className="menu-separator" />
+              </>
+            )}
             {menu.pair && (
               <>
                 <button
@@ -906,6 +1119,12 @@ type RowProps = {
   ci: Ci | null | undefined;
   /** The row's bookmark: its letter or digit, null for one without, undefined for none. */
   bookmark: string | null | undefined;
+  /** Claude's summaries whose AI mark sits on this row, newest first. */
+  ai: SummaryMark[] | undefined;
+  /** A summary to be marked here is being asked for. */
+  aiRunning: boolean;
+  /** One of the commits of the summary hovered or open. */
+  tinted: boolean;
   github: GithubRepo | null;
   view: ViewOptions;
   columns: string;
@@ -913,11 +1132,13 @@ type RowProps = {
   onDown: (e: React.MouseEvent<HTMLDivElement>, index: number) => void;
   onMove: (e: React.MouseEvent<HTMLDivElement>, index: number) => void;
   onMenu: (e: React.MouseEvent<HTMLDivElement>, index: number) => void;
+  onAi: (e: React.MouseEvent<HTMLSpanElement>, index: number, how: "enter" | "leave" | "click") => void;
 };
 
-const LogRow = memo(function LogRow({ index, row, selected, mine, ci, bookmark, github, view, columns, onRefMenu, onDown, onMove, onMenu }: RowProps) {
+const LogRow = memo(function LogRow({ index, row, selected, mine, ci, bookmark, ai, aiRunning, tinted, github, view, columns, onRefMenu, onDown, onMove, onMenu, onAi }: RowProps) {
   const base = selected ? "lrow selected" : row?.inHead && view.tintCurrent ? "lrow current" : "lrow";
-  const cls = view.dimMerges && row && row.parents > 1 ? `${base} merge-dim` : base;
+  const dimmed = view.dimMerges && row && row.parents > 1 ? `${base} merge-dim` : base;
+  const cls = tinted ? `${dimmed} ai-covered` : dimmed;
   return (
     <div
       className={cls}
@@ -936,6 +1157,24 @@ const LogRow = memo(function LogRow({ index, row, selected, mine, ci, bookmark, 
         {bookmark !== undefined && (
           <span className="bm" title={bookmark ? `Bookmark ${bookmark}: Ctrl+${bookmark} or ' then ${bookmark} comes back here` : "Bookmarked (F11)"}>
             {bookmark ?? "★"}
+          </span>
+        )}
+        {row && (ai || aiRunning) && (
+          <span
+            className={aiRunning ? "ai-mark running" : "ai-mark"}
+            title={
+              aiRunning
+                ? "Claude is reading these commits…"
+                : ai
+                  ? `${ai[0].headline}\n${coverage(ai[0])}${ai.length > 1 ? `, and ${ai.length - 1} more ${ai.length === 2 ? "summary" : "summaries"}` : ""}. Click to read it.`
+                  : ""
+            }
+            onMouseDown={(e) => e.stopPropagation()}
+            onMouseEnter={(e) => onAi(e, index, "enter")}
+            onMouseLeave={(e) => onAi(e, index, "leave")}
+            onClick={(e) => ai && onAi(e, index, "click")}
+          >
+            {aiRunning ? "AI …" : ai && ai.length > 1 ? `AI ${ai.length}` : "AI"}
           </span>
         )}
         <span className="subject-text">{row?.subject}</span>

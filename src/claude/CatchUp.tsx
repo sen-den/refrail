@@ -2,10 +2,13 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { ClaudeStatus, Digest, DigestState, Repo } from "../types";
 import { claudeMeta } from "./meta";
+import SummaryBody from "./SummaryBody";
+import { bumpSummaries } from "./summaries";
 
 /**
  * Above the log: how many commits arrived since the repo was last opened (the "new" dots), and
- * Claude's digest of them, asked for by a click and cached per set of commits.
+ * Claude's digest of them, asked for by a click and kept per set of commits: the Log marks it on
+ * the newest of them, where it stays after they stop being new.
  */
 export default function CatchUp({
   repo,
@@ -31,7 +34,12 @@ export default function CatchUp({
     if (!claude?.installed) return;
     let cancelled = false;
     invoke<DigestState>("claude_digest", { id: repo.id, path: repo.path, name: repo.name, run: false })
-      .then((s) => !cancelled && setState(s))
+      .then((s) => {
+        if (cancelled) return;
+        setState(s);
+        // A digest from before phase 53 was just kept as a summary: the Log marks it.
+        if (s.digest) bumpSummaries(repo.id);
+      })
       .catch(() => {});
     return () => {
       cancelled = true;
@@ -47,6 +55,7 @@ export default function CatchUp({
       .then((s) => {
         setState(s);
         setOpen(true);
+        bumpSummaries(repo.id);
       })
       .catch((e) => setError(String(e)))
       .finally(() => setRunning(false));
@@ -87,43 +96,7 @@ export default function CatchUp({
       </div>
       {digest && open && (
         <div className="digest">
-          <p className="digest-headline">{digest.headline}</p>
-          {digest.sections.map((s, i) => (
-            <div key={i} className="digest-section">
-              <h4>{s.title}</h4>
-              <ul>
-                {s.points.map((p, j) => (
-                  <li key={j}>{p}</li>
-                ))}
-              </ul>
-              {s.commits && s.commits.length > 0 && (
-                <div className="digest-commits">
-                  {s.commits.map((c) => {
-                    const oid = full(c);
-                    return oid ? (
-                      <button key={c} className="link mono" title="Show it in the log" onClick={() => onJump(oid, c)}>
-                        {c}
-                      </button>
-                    ) : (
-                      <span key={c} className="mono muted">
-                        {c}
-                      </span>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          ))}
-          {digest.attention && digest.attention.length > 0 && (
-            <div className="digest-attention">
-              <h4>⚠ Worth your attention</h4>
-              <ul>
-                {digest.attention.map((a, i) => (
-                  <li key={i}>{a}</li>
-                ))}
-              </ul>
-            </div>
-          )}
+          <SummaryBody digest={digest} resolve={full} onJump={onJump} />
         </div>
       )}
     </div>

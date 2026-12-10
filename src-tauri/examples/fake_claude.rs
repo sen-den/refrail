@@ -1,8 +1,9 @@
 //! A stand-in for Claude Code in sandbox checks: point `REFRAIL_CLAUDE` at the built exe. It
 //! answers `--version`, `auth status` and headless `-p` runs with canned structured answers
-//! (a digest citing the prompt's commits, a review with two risks), and logs every call (the
-//! arguments, the folder, the prompt) to the file `FAKE_CLAUDE_LOG` names. Nothing is sent
-//! anywhere. A call with just a prompt (a hand-off) is logged and stays open a few seconds.
+//! (a digest or a summary of picked commits, citing the prompt's commits; a review with two
+//! risks), and logs every call (the arguments, the folder, the prompt's size, its commit lines
+//! and its start) to the file `FAKE_CLAUDE_LOG` names. Nothing is sent anywhere. A call with
+//! just a prompt (a hand-off) is logged and stays open a few seconds.
 //!
 //! cargo build --release --manifest-path src-tauri/Cargo.toml --example fake_claude
 
@@ -54,8 +55,9 @@ fn main() {
     let mut prompt = String::new();
     let _ = std::io::stdin().read_to_string(&mut prompt);
     log(&format!(
-        "    prompt ({} chars): {}",
+        "    prompt ({} chars, {} commit lines): {}",
         prompt.len(),
+        prompt.lines().filter(|l| l.starts_with("- ")).count(),
         prompt
             .chars()
             .take(300)
@@ -63,8 +65,9 @@ fn main() {
             .replace('\n', " / ")
     ));
     std::thread::sleep(Duration::from_secs(2));
-    let structured = if prompt.contains("catch up") {
-        // Cite the first commits the prompt lists ("- <short> <date> ...").
+    let structured = if prompt.contains("catch up") || prompt.contains("they picked") {
+        // A digest or a summary of picked commits. Cite the first commits the prompt lists
+        // ("- <short> <date> ...").
         let shorts: Vec<&str> = prompt
             .lines()
             .filter_map(|l| l.strip_prefix("- "))

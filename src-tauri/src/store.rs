@@ -1,6 +1,6 @@
 //! The SQLite store in the app data directory: the unread snapshots and the background-fetch
 //! state (phase 4), the per-commit stats cache (phase 6), the CI cache (phase 7), and Claude's
-//! digests and reviews (phase 8).
+//! digests and reviews (phase 8), and the summaries kept on their commits (phase 53).
 //!
 //! A failure to write is reported and otherwise ignored: losing a snapshot only makes a badge
 //! count from an older one.
@@ -36,7 +36,7 @@ pub struct FetchRecord {
     pub auth_failed: bool,
 }
 
-const SCHEMA_VERSION: i32 = 8;
+const SCHEMA_VERSION: i32 = 9;
 
 /// Version 7 gave `stat_commit` the author's time zone and the commit a revert reverts. The
 /// stats cache is only a cache, so an older one is dropped and read again from git.
@@ -103,6 +103,17 @@ CREATE TABLE IF NOT EXISTS claude_answer (
     answer TEXT NOT NULL,
     PRIMARY KEY (repo, kind, key)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS claude_summary (
+    id     INTEGER PRIMARY KEY,
+    repo   TEXT NOT NULL,
+    key    TEXT NOT NULL,
+    anchor TEXT NOT NULL,
+    kind   TEXT NOT NULL,
+    oids   TEXT NOT NULL,
+    answer TEXT NOT NULL,
+    at     INTEGER NOT NULL,
+    UNIQUE (repo, key)
+);
 CREATE TABLE IF NOT EXISTS repo_pref (
     repo  TEXT NOT NULL,
     key   TEXT NOT NULL,
@@ -130,6 +141,25 @@ CREATE TABLE IF NOT EXISTS stat_lines (
     PRIMARY KEY (repo, oid)
 ) WITHOUT ROWID;
 ";
+
+/// A Claude summary kept with the commits it covered (phase 53).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredSummary {
+    /// Given by the store; ignored when saving.
+    pub id: i64,
+    /// The hash of the covered set's sorted ids (`claude::key`): one summary per set.
+    pub key: String,
+    /// The commit its mark sits on: the newest it covered when it was asked for.
+    pub anchor: String,
+    /// "new" (the catch-up) or "picked".
+    pub kind: String,
+    /// The commits it covered, one id per line, the anchor first.
+    pub oids: String,
+    /// `claude::Answered` as JSON.
+    pub answer: String,
+    /// When it was asked, milliseconds since the epoch.
+    pub at: i64,
+}
 
 /// A commit's CI as GitHub last told it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -471,6 +501,73 @@ impl Store {
         Ok(())
     }
 
+    /// Keeps a summary, replacing the repo's summary of the same set; returns its id, which a
+    /// replaced one keeps.
+    pub fn save_summary(&self, repo: &str, s: &StoredSummary) -> rusqlite::Result<i64> {
+        self.conn().query_row(
+            "INSERT INTO claude_summary (repo, key, anchor, kind, oids, answer, at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT (repo, key) DO UPDATE SET anchor = excluded.anchor,
+                 kind = excluded.kind, oids = excluded.oids, answer = excluded.answer,
+                 at = excluded.at
+             RETURNING id",
+            params![repo, s.key, s.anchor, s.kind, s.oids, s.answer, s.at],
+            |r| r.get(0),
+        )
+    }
+
+    /// The repo's summary of the set whose key is `key`.
+    pub fn summary_by_key(&self, repo: &str, key: &str) -> rusqlite::Result<Option<StoredSummary>> {
+        self.summaries_where(repo, "key = ?2", key)
+            .map(|mut v| v.pop())
+    }
+
+    /// One of the repo's summaries by its id.
+    pub fn summary(&self, repo: &str, id: i64) -> rusqlite::Result<Option<StoredSummary>> {
+        self.summaries_where(repo, "id = ?2", id)
+            .map(|mut v| v.pop())
+    }
+
+    /// Every summary the repo has, newest first.
+    pub fn summaries(&self, repo: &str) -> rusqlite::Result<Vec<StoredSummary>> {
+        self.summaries_where(repo, "?2 = 1", 1)
+    }
+
+    fn summaries_where(
+        &self,
+        repo: &str,
+        condition: &str,
+        value: impl rusqlite::ToSql,
+    ) -> rusqlite::Result<Vec<StoredSummary>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT id, key, anchor, kind, oids, answer, at FROM claude_summary
+             WHERE repo = ?1 AND {condition} ORDER BY at DESC, id DESC"
+        ))?;
+        stmt.query_map(params![repo, value], |r| {
+            Ok(StoredSummary {
+                id: r.get(0)?,
+                key: r.get(1)?,
+                anchor: r.get(2)?,
+                kind: r.get(3)?,
+                oids: r.get(4)?,
+                answer: r.get(5)?,
+                at: r.get(6)?,
+            })
+        })?
+        .collect()
+    }
+
+    /// Deletes one of the repo's summaries; false when it had none of that id.
+    pub fn delete_summary(&self, repo: &str, id: i64) -> rusqlite::Result<bool> {
+        self.conn()
+            .execute(
+                "DELETE FROM claude_summary WHERE repo = ?1 AND id = ?2",
+                params![repo, id],
+            )
+            .map(|n| n > 0)
+    }
+
     /// A per-repo preference (the notification level, hidden) of every repo that has one.
     pub fn prefs(&self, key: &str) -> rusqlite::Result<HashMap<String, String>> {
         let conn = self.conn();
@@ -733,6 +830,71 @@ mod tests {
             done
         );
         assert!(store.ci_checks("o/other", &[oid]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn keeps_summaries_one_per_set_until_deleted() {
+        let store = Store::in_memory();
+        let summary = |key: &str, at: i64, answer: &str| StoredSummary {
+            id: 0,
+            key: key.into(),
+            anchor: "a".repeat(40),
+            kind: "picked".into(),
+            oids: format!("{}\n{}", "a".repeat(40), "b".repeat(40)),
+            answer: answer.into(),
+            at,
+        };
+        let first = store.save_summary("r", &summary("k1", 1, "{}")).unwrap();
+        let second = store.save_summary("r", &summary("k2", 2, "{}")).unwrap();
+        store
+            .save_summary("other", &summary("k1", 3, "{}"))
+            .unwrap();
+        assert_ne!(first, second);
+        let again = store
+            .save_summary("r", &summary("k1", 4, "{\"again\":1}"))
+            .unwrap();
+        assert_eq!(again, first, "the same set is replaced, keeping its id");
+
+        let all = store.summaries("r").unwrap();
+        assert_eq!(
+            all.iter()
+                .map(|s| (s.key.as_str(), s.at))
+                .collect::<Vec<_>>(),
+            [("k1", 4), ("k2", 2)],
+            "newest first, this repo's only"
+        );
+        assert_eq!(all[0].answer, "{\"again\":1}");
+        assert_eq!(store.summary_by_key("r", "k2").unwrap().unwrap().id, second);
+        assert_eq!(store.summary("r", second).unwrap().unwrap().key, "k2");
+        assert!(store.summary("other", second).unwrap().is_none());
+
+        assert!(store.delete_summary("r", second).unwrap());
+        assert!(!store.delete_summary("r", second).unwrap());
+        assert!(store.summary_by_key("r", "k2").unwrap().is_none());
+        assert_eq!(store.summaries("other").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_upgrade_from_8_keeps_the_reviews() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("refrail.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE claude_answer (repo TEXT NOT NULL, kind TEXT NOT NULL,
+                     key TEXT NOT NULL, answer TEXT NOT NULL,
+                     PRIMARY KEY (repo, kind, key)) WITHOUT ROWID;
+                 INSERT INTO claude_answer VALUES ('r', 'review', 'k', '{\"risks\":[]}');
+                 PRAGMA user_version = 8;",
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            store.claude_answer("r", "review", "k").unwrap().as_deref(),
+            Some("{\"risks\":[]}")
+        );
+        assert!(store.summaries("r").unwrap().is_empty());
     }
 
     #[test]

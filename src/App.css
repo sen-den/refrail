@@ -6201,3 +6201,157 @@ input[type="range"]:focus-visible {
   gap: 8px;
   margin-top: 12px;
 }
+
+/* Phase 53: Claude's summaries kept on their commits. The AI mark on the row a summary sits on,
+   its commits tinted while it is hovered or open (and ticks over the scrollbar for those out of
+   view), and the popup it opens. */
+
+.ai-mark {
+  flex: none;
+  margin-right: 6px;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 14px;
+  letter-spacing: 0.02em;
+  color: var(--ai);
+  background: var(--ai-bg);
+  box-shadow: inset 0 0 0 1px var(--ai-bg);
+  cursor: pointer;
+}
+
+.ai-mark:hover {
+  box-shadow: inset 0 0 0 1px var(--ai);
+}
+
+.ai-mark.running {
+  cursor: progress;
+  animation: ai-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes ai-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.lrow.ai-covered,
+.lrow.ai-covered:hover {
+  background: var(--ai-row);
+  box-shadow: inset 2px 0 0 var(--ai);
+}
+
+.lrow.selected.ai-covered,
+.lrow.selected.ai-covered:hover {
+  background: var(--selected);
+}
+
+.ai-ticks {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: 4px;
+  opacity: 0.85;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.ai-ticks > div {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--ai);
+}
+
+.log-notice.ai-running {
+  top: auto;
+  bottom: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: default;
+}
+
+.summary-popup {
+  position: fixed;
+  z-index: 60;
+  width: min(600px, 92vw);
+  display: flex;
+  flex-direction: column;
+  background: var(--popup);
+  border: 1px solid var(--popup-border);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px var(--shadow);
+  font-size: 12px;
+}
+
+.summary-popup-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 12px;
+  border-bottom: 1px solid var(--popup-line);
+  white-space: nowrap;
+}
+
+.summary-popup-head .ai-mark {
+  cursor: default;
+}
+
+.summary-popup-what {
+  font-weight: 600;
+}
+
+.summary-popup-spacer {
+  flex: 1;
+}
+
+.summary-popup-steps {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.summary-popup .muted {
+  color: var(--muted);
+}
+
+.summary-popup .digest {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 6px 14px 8px;
+  max-width: none;
+}
+
+.summary-popup .digest button.link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--link);
+  cursor: pointer;
+}
+
+.summary-popup-meta {
+  flex: none;
+  padding: 0 14px 6px;
+}
+
+.summary-popup-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--popup-line);
+}
+
+.summary-popup-actions .apply {
+  margin-top: 0;
+  padding: 3px 10px;
+}

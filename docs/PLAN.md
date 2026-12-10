@@ -381,6 +381,7 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
 All three run the headless `claude -p` CLI in the repo with the user's own Claude Code login and a read-only tool allowlist. They are hidden when `claude` is not installed.
 
 - **Catch-up digest** of the unseen commits when a repo is opened, cached per (repo, range).
+- **Summaries kept on their commits** (phase 53): every digest, and every summary of commits picked in the Log ("Summarize with Claude" in the row menu), is kept with the commits it covered and marked "AI" on the newest of them, to be read again after a restart or a repo switch.
 - **Hand-off:** copy a ready prompt (repo, branch, base, range) or launch `claude` in that repo with it.
 - **Pre-finalize review** of the branch vs `origin/dev`, listing risks before the button is pressed.
 - How phase 8 settled it:
@@ -401,6 +402,12 @@ All three run the headless `claude -p` CLI in the repo with the user's own Claud
     - What Claude gets: the newest 150 new commits, found by walking origin's branches with `--source` so each is listed under the branch it came in on, with up to six message lines each (trailers dropped).
     - Sonnet answers with a headline, sections with points and the commits they cite (a click shows the commit in the log), and what needs attention.
     - Cached per set of new commits: the same set shows its digest at once.
+    - Since phase 53 it is kept as a summary (below), marked on the newest new commit, so it stays after the commits stop being new.
+  - **Summaries kept, and of commits picked** (phase 53).
+    - "Summarize with Claude" (or "Summarize these 12 with Claude") in the Log's row menu takes the selected rows, any number up to 1,000 anywhere in the graph; the core reads them from the loaded view, so rows not yet scrolled to count too.
+    - What Claude gets for a pick: every commit's subject line with its date, author and refs, then, newest first while the prompt stays under 200,000 characters, up to six body lines and up to ten files changed with their line counts. No diffs. Sonnet; a cost cap of $1.50 up to 150 commits and $3 beyond; 5 minutes.
+    - Every summary is kept in the store (`claude_summary`, one per repo and set of commits) until deleted. Picking the same commits again opens it at once.
+    - The Log marks each with "AI" on its anchor (the topmost picked row, or the newest new commit), or on the topmost of its commits the view shows when a filter hides the anchor. Hovering the mark tints its commits and puts ticks over the scrollbar for those out of view; a click opens the popup: the summary, its cost, and Select its commits, Copy as Markdown, Summarize again (a pick) and Delete.
   - **Pre-finalize review.**
     - In the finalize dialog, unless the plan is blocked for a reason a review cannot change (behind the trunk, nothing to finalize).
     - Claude Code's default model reads what would land: the branch's commits, the files changed, and the diff from the merge-base (cut at 120,000 characters, saying so).
@@ -1098,6 +1105,22 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
     - **The run** gave the planned tip `0f81578c`. Origin got `adm3_backup_…` at the old tip `2788ab06`, and each copy had its author as committer, author dates in +0200 and +0300 kept. The repo's `user.name` stayed Den.
     - **Afterwards** the note copied to the clipboard. Finalize was then ready with no warning. The Log's details said "committed on 2026-12-10 at 02:51" with no "by". The board listed adm3 and den-feat but not the backup.
     - **den-feat**, Den's own, 2 commits: "Every commit on it is yours." The plain button planned no phrase and no backup, pushed with a lease, and moved the local `den-feat` from `a678946c` to `330a9c6`.
+- [x] Phase 53: Claude summaries kept on their commits, and of any commits picked (see Claude summaries kept, and of any commits picked).
+  - **The store** (`src-tauri/src/store.rs`), schema 9: `claude_summary (repo, key, anchor, kind, oids, answer, at)`, one row per set of commits, kept until deleted. The reviews stay in `claude_answer`.
+  - **The core** (`src-tauri/src/claude/summary.rs`): `collect` reads the picked commits in one `git log --no-walk=sorted --stdin --numstat`; `prompt` lists every subject, then six body lines (trailers left out) and up to 10 files newest first while it stays under 200,000 characters, and says how many it cut. Sonnet, $1.50 up to 150 commits and $3 beyond, 5 minutes, at most 1,000. `marks` puts each summary on its anchor, or on the topmost covered row the view shows, or nowhere. The catch-up's digest (`digest.rs`) now saves into the table with the newest new commit as anchor, and moves the current digest from `claude_answer` the first time the bar reads it.
+  - **Commands** (`lib.rs`): `claude_summarize` (a view key and rows, or commit ids for "Summarize again"), `claude_summaries`, `claude_summary`, `claude_summary_delete`. A pick that ran Claude is logged as "summary of 3 picked commits".
+  - **The UI**: the row menu's "Summarize with Claude" / "Summarize these N with Claude" (`src/log/LogView.tsx`); the AI mark, "AI 2" for two on a row and "AI …" with a notice while one runs; the tint of covered rows on hover or while the popup is open, with ticks in a 4 px stripe at the scrollbar's edge when the log scrolls; `src/claude/SummaryPopup.tsx` (coverage, "N not in this view", ‹ 1 of 2 ›, Select its commits, Copy as Markdown, Summarize again, Delete… with a confirmation); `SummaryBody.tsx` is shared with the catch-up bar. Theme tokens `ai`, `ai-bg` and `ai-row` pass the contrast checks in both themes.
+  - **Tests**: the store keeps one summary per set until deleted, and an upgrade from 8 keeps the reviews; a pick reads its commits newest first with their files and no trailers; 300 big commits list every subject and cut details oldest first; a kept set answers without running Claude; a mark sits on its anchor, on the topmost commit shown, or nowhere; the catch-up answers from its kept summary and moves an old digest there.
+  - Checked in the sandbox build with the fake Claude on `alpha` (two branches with a bare origin) and `big` (400 commits), screenshots in `output/phase53/`:
+    - **A pick** of three commits on dev and topic with Ctrl: "Summarize these 3 with Claude", "AI …" and "Claude is reading 3 commits…", then the popup "3 commits picked" with its cited hashes; the fake Claude logged a 973-character prompt of 3 commit lines. Hover tinted the three rows and leaving cleared them.
+    - **Kept**: the check build quit and started again, big opened and alpha again: the mark on "fix(api): count hours up to the contract's end", and its popup read back.
+    - **The catch-up**: 3 commits pushed to dev and 2 to topic, fetched. The bar said "5 new commits on origin since you last opened alpha"; Summarize put the mark on "fix(ui): Ready keeps two decimals" (topic) and hover tinted all five across both branches. Opened again: the bar gone, the mark kept.
+    - **300 picked** with Shift in big: "Summarize these 300 with Claude", a 49,398-character prompt of 300 commit lines, a $3.00 cap, the popup "300 commits picked". Hover tinted the 71 rows in view and drew 300 ticks.
+    - **A filter** ("positions") hiding the anchor moved the mark to "fix(ui): Ready with no positions"; the popup said "1 not in this view".
+    - **Summarize again** replaced the summary (one mark, a new time) and the popup showed it; Copy as Markdown gave the headline, sections, cited commits and "3 commits picked · sonnet-5-5 · …". A cited hash selected its commit; Select its commits selected all three and closed the popup.
+    - **Two on a row**: a second pick whose top is the same commit gave "AI 2", the popup stepping "1 of 2" and "2 of 2" with the tint following. Delete… asked first; deleting the newer one left "AI" with the older summary.
+    - **Light theme**: the mark, the tint and the popup.
+    - The check found the popup not reloading after Summarize again (same summary, new time), and ticks drawn when the log does not scroll and covering the scrollbar's thumb; all three fixed before the commit.
 
 ## From daily use after M2 (2026-12-01)
 
@@ -1797,14 +1820,14 @@ The author's strategy: commit by commit, set the local git config to the commit'
 
 ## Claude summaries kept, and of any commits picked (2026-12-10)
 
-The author asked what it would take to (proposed below, not yet agreed):
+The author asked what it would take to (proposed below, and agreed as proposed the same day):
 
 1. Keep every "Summarize with Claude" result, bound to the commits it covered and marked on the Log, so it can be read again later and after moving between repos.
 2. Summarize any commits picked in the Log, not necessarily one run, anywhere in the graph. They expect to use this more often than the catch-up.
 
-Today a digest is saved already (`claude_answer`, keyed by a hash of the set of new commits), but nothing leads back to it: the next open makes another set new, and the old set's key is never asked for again.
+Before this phase a digest was saved already (`claude_answer`, keyed by a hash of the set of new commits), but nothing led back to it: the next open made another set new, and the old set's key was never asked for again.
 
-### 53. Claude summaries kept on their commits, and of any commits picked (4–5 hours; proposed)
+### 53. Claude summaries kept on their commits, and of any commits picked (4–5 hours; done, see Progress)
 
 - **What.** Every summary, of the new commits or of commits picked in the Log, is kept in the store with the commits it covered, and shown as a small **AI** mark on the newest of them. Hovering the mark highlights its commits; a click opens it in a popup. It is there after a restart, after switching repos, and in a linked worktree (the store keys repos by their shared git folder).
 - **Kept.** A new table, store schema 9: `claude_summary (repo, key, anchor, kind, oids, answer, at)`, unique on (repo, key).

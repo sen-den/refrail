@@ -815,6 +815,23 @@ export type Digest = {
 
 export type DigestState = { unseen: number; oids: string[]; digest: Answered<Digest> | null };
 
+/** A Claude summary kept on its commits (claude::summary::Summary): of the new commits or of a pick. */
+export type Summary = { id: number; kind: "new" | "picked"; anchor: string; oids: string[]; answer: Answered<Digest> };
+
+/** Where a kept summary shows in a view of the Log (claude::summary::Mark). */
+export type SummaryMark = {
+  id: number;
+  /** The row its AI mark sits on. */
+  row: number;
+  /** The rows of its commits the view shows, top first. */
+  rows: number[];
+  /** Its commits, shown or not. */
+  count: number;
+  kind: "new" | "picked";
+  headline: string;
+  at: number;
+};
+
 export type Risk = { severity: "high" | "medium" | "low"; title: string; detail: string; file?: string; line?: number };
 
 export type ReviewState = {

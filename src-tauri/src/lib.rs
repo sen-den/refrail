@@ -1607,6 +1607,110 @@ async fn claude_review(
     .await
 }
 
+/// Summarizes the commits picked in a loaded view (`key` and its `rows`, in any order; the
+/// topmost row is where its mark goes), or `oids` themselves, the first being where the mark
+/// goes (to summarize a kept summary again). A set kept before answers at once unless `again`.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn claude_summarize(
+    app: AppHandle,
+    id: String,
+    path: String,
+    name: String,
+    key: Option<String>,
+    rows: Option<Vec<u32>>,
+    oids: Option<Vec<String>>,
+    again: bool,
+) -> Result<claude::summary::Summary, String> {
+    blocking(move || {
+        let oids: Vec<String> = match (oids, key, rows) {
+            (Some(oids), _, _) => {
+                let hex = |o: &String| {
+                    matches!(o.len(), 40 | 64) && o.bytes().all(|b| b.is_ascii_hexdigit())
+                };
+                if !oids.iter().all(hex) {
+                    return Err("Not a commit id.".into());
+                }
+                oids
+            }
+            (None, Some(key), Some(mut rows)) => {
+                let graph = loaded(&app, &key)?;
+                rows.sort_unstable();
+                rows.dedup();
+                rows.iter()
+                    .filter(|&&r| (r as usize) < graph.commits.len())
+                    .map(|&r| graph.commits.oid(r as usize).to_string())
+                    .collect()
+            }
+            _ => return Err("Nothing to summarize.".into()),
+        };
+        let state = app.state::<AppState>();
+        let result =
+            claude::summary::summarize(&state.store, &id, Path::new(&path), &name, &oids, again);
+        let what = format!(
+            "summary of {} picked {}",
+            oids.len(),
+            if oids.len() == 1 { "commit" } else { "commits" }
+        );
+        match &result {
+            Ok((s, true)) => log_claude(&state.console, &name, &what, Ok(Some(&s.answer))),
+            Err(e) => log_claude(&state.console, &name, &what, Err(e)),
+            Ok((_, false)) => {}
+        }
+        result.map(|(s, _)| s)
+    })
+    .await
+}
+
+/// Where the repo's kept summaries show in a loaded view: a mark per summary with a commit in it.
+#[tauri::command]
+async fn claude_summaries(
+    app: AppHandle,
+    id: String,
+    key: String,
+) -> Result<Vec<claude::summary::Mark>, String> {
+    blocking(move || {
+        let graph = loaded(&app, &key)?;
+        let kept = app
+            .state::<AppState>()
+            .store
+            .summaries(&id)
+            .map_err(|e| e.to_string())?;
+        Ok(claude::summary::marks(kept, |oid| graph.commits.find(oid)))
+    })
+    .await
+}
+
+/// One kept summary, whole, for its popup.
+#[tauri::command]
+async fn claude_summary(
+    app: AppHandle,
+    id: String,
+    summary: i64,
+) -> Result<Option<claude::summary::Summary>, String> {
+    blocking(move || {
+        let kept = app
+            .state::<AppState>()
+            .store
+            .summary(&id, summary)
+            .map_err(|e| e.to_string())?;
+        kept.map(claude::summary::Summary::from_stored).transpose()
+    })
+    .await
+}
+
+/// Deletes a kept summary; false when it was gone already.
+#[tauri::command]
+async fn claude_summary_delete(app: AppHandle, id: String, summary: i64) -> Result<bool, String> {
+    blocking(move || {
+        app.state::<AppState>()
+            .store
+            .delete_summary(&id, summary)
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
 /// The folders scanned for repos, and whether the app may change them.
 #[tauri::command]
 async fn roots_info(app: AppHandle) -> Roots {
@@ -1815,6 +1919,10 @@ pub fn run() {
             claude_hand_off,
             claude_digest,
             claude_review,
+            claude_summarize,
+            claude_summaries,
+            claude_summary,
+            claude_summary_delete,
             roots_info,
             set_roots
         ])

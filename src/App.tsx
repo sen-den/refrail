@@ -1343,6 +1343,7 @@ export default function App() {
               github={github}
               highlight={highlight && { color: highlight.color, name: highlight.name }}
               onClearHighlight={() => setHighlight(null)}
+              claude={claudeStatus}
               actions={branchActions}
             />
           </div>

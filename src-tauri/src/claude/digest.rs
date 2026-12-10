@@ -1,6 +1,6 @@
 //! The catch-up digest: what arrived on origin since the repo was last opened (the commits with
-//! a "new" dot), summarized by Claude, and cached per repo and set of commits, so opening the
-//! repo again shows it at once.
+//! a "new" dot), summarized by Claude, and kept per repo and set of commits as a summary
+//! ([`summary`]), so opening the repo again shows it at once and the Log marks it on the newest.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -9,6 +9,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use super::summary::{self, NEW};
 use super::{Answered, Ask, ask, key};
 use crate::git::{self, git};
 use crate::refs;
@@ -41,6 +42,7 @@ pub struct DigestState {
 /// One new commit as the prompt shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
+    pub oid: String,
     pub short: String,
     /// The origin branch it came in on.
     pub branch: String,
@@ -122,6 +124,7 @@ pub fn collect(repo: &Path, unseen: &HashSet<String>) -> Result<Vec<Row>, String
                 .map(str::to_string)
                 .collect();
             rows.push(Row {
+                oid: oid.to_string(),
                 short: short.to_string(),
                 branch: source
                     .trim_start_matches("refs/remotes/")
@@ -198,11 +201,26 @@ pub fn digest(
     let mut oids: Vec<&str> = unseen.iter().map(String::as_str).collect();
     oids.sort_unstable();
     let k = key(&oids);
-    let cached: Option<Answered> = store
-        .claude_answer(id, KIND, &k)
+    let kept: Option<Answered> = store
+        .summary_by_key(id, &k)
         .ok()
         .flatten()
-        .and_then(|j| serde_json::from_str(&j).ok());
+        .and_then(|s| serde_json::from_str(&s.answer).ok());
+    let cached = kept.or_else(|| {
+        // A digest from before phase 53, in the old cache: kept as a summary now, while the set
+        // it covered is still known.
+        let old: Option<Answered> = store
+            .claude_answer(id, KIND, &k)
+            .ok()
+            .flatten()
+            .and_then(|j| serde_json::from_str(&j).ok());
+        if let Some(a) = &old
+            && let Ok(rows) = collect(repo, unseen)
+        {
+            keep(store, id, &k, &rows, a);
+        }
+        old
+    });
     if cached.is_some() || !run {
         return Ok(DigestState {
             unseen: unseen.len() as u32,
@@ -224,14 +242,21 @@ pub fn digest(
             timeout: TIMEOUT,
         },
     )?;
-    if let Ok(json) = serde_json::to_string(&answered) {
-        let _ = store.save_claude_answer(id, KIND, &k, &json);
-    }
+    keep(store, id, &k, &rows, &answered);
     Ok(DigestState {
         unseen: unseen.len() as u32,
         oids: oids.iter().map(|o| o.to_string()).collect(),
         digest: Some(answered),
     })
+}
+
+/// Keeps a digest as a summary of the commits it listed, marked on the newest of them. A
+/// failure to write only loses the mark.
+fn keep(store: &Store, id: &str, k: &str, rows: &[Row], answered: &Answered) {
+    if let Some(newest) = rows.first() {
+        let oids: Vec<String> = rows.iter().map(|r| r.oid.clone()).collect();
+        let _ = summary::keep(store, id, k, &newest.oid, NEW, &oids, answered);
+    }
 }
 
 #[cfg(test)]
@@ -282,12 +307,25 @@ mod tests {
     }
 
     #[test]
-    fn answers_from_the_cache_without_running() {
+    fn answers_from_the_kept_summary_and_moves_an_old_digest_there() {
+        let sb = Sandbox::new();
+        let origin = sb.bare("origin.git");
+        let repo = sb.repo("r");
+        git_ok(
+            &repo,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        let older = sb.commit(&repo, "a.txt", "feat: older");
+        let newest = sb.commit(&repo, "b.txt", "fix: newest");
+        git_ok(&repo, &["push", "-q", "origin", "main"]);
+
         let store = Store::in_memory();
-        let unseen: HashSet<String> = ["a".repeat(40)].into_iter().collect();
-        let none = digest(&store, "r", Path::new("."), "r", Some(&unseen), false).unwrap();
-        assert_eq!(none.unseen, 1);
+        let unseen: HashSet<String> = [older.clone(), newest.clone()].into_iter().collect();
+        let none = digest(&store, "r", &repo, "r", Some(&unseen), false).unwrap();
+        assert_eq!(none.unseen, 2);
         assert!(none.digest.is_none());
+
+        // A digest cached before phase 53 is moved into the summaries, marked on the newest.
         let answered = Answered {
             value: json!({ "headline": "One fix" }),
             cost_usd: Some(0.01),
@@ -295,17 +333,26 @@ mod tests {
             model: None,
             at: 1,
         };
-        let k = key(&[&"a".repeat(40)]);
+        let mut sorted = [older.as_str(), newest.as_str()];
+        sorted.sort_unstable();
+        let k = key(&sorted);
         store
             .save_claude_answer("r", KIND, &k, &serde_json::to_string(&answered).unwrap())
             .unwrap();
-        let cached = digest(&store, "r", Path::new("."), "r", Some(&unseen), true).unwrap();
-        assert_eq!(
-            cached.digest,
-            Some(answered),
-            "cached: Claude is not asked again"
-        );
-        let empty = digest(&store, "r", Path::new("."), "r", None, true).unwrap();
+        let cached = digest(&store, "r", &repo, "r", Some(&unseen), false).unwrap();
+        assert_eq!(cached.digest.as_ref(), Some(&answered));
+        let kept = store.summary_by_key("r", &k).unwrap().expect("kept");
+        assert_eq!(kept.anchor, newest);
+        assert_eq!(kept.kind, NEW);
+        assert_eq!(kept.oids, format!("{newest}\n{older}"));
+
+        // From then on the summary answers, and Claude is not asked again.
+        store
+            .save_claude_answer("r", KIND, &k, "not json any more")
+            .unwrap();
+        let again = digest(&store, "r", &repo, "r", Some(&unseen), true).unwrap();
+        assert_eq!(again.digest, Some(answered), "Claude is not asked again");
+        let empty = digest(&store, "r", &repo, "r", None, true).unwrap();
         assert_eq!(empty.unseen, 0);
     }
 }

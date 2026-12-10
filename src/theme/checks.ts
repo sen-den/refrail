@@ -44,6 +44,8 @@ const PAIRS: [string, string, number, number][] = [
   ["err-text", "bg", 4.5, 6.5],
   ["killed", "bg", 4.5, 6.5],
   ["notice", "bg", 4.5, 6.5],
+  ["ai", "bg", 4.5, 6.5],
+  ["text", "ai-row", 4.5, 6],
   ["ignored", "bg", 3.5, 4.5],
   ["star", "bg", 3, 4.5],
   ["remote", "bg", 3, 4.5],
