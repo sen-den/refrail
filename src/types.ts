@@ -420,6 +420,7 @@ export type ConsoleEntry = {
 export type OpRequest =
   | { kind: "finalize"; branch: string; ignoreCi?: boolean }
   | { kind: "rebase"; branch: string }
+  | { kind: "rebaseOrigin"; branch: string; asAuthors: boolean }
   | { kind: "sync" }
   | { kind: "delete"; refs: string[] }
   | { kind: "cleanup"; selected: string[] | null }
@@ -446,6 +447,12 @@ export type OpPlan = {
   followUp: OpFollowUp | null;
   /** Pages to look at first: finalize links the tip's unfinished checks and its commit. */
   links: OpLink[];
+  /** A phrase to type before it runs (rebase as its authors). */
+  confirm: string | null;
+  /** Text to copy once it ran: the note for the authors of a branch rebased as them. */
+  note: string | null;
+  /** Finalize blocked behind the trunk: the rebases it offers; `others` is whose commits are not yours. */
+  rebase: { branch: string; trunk: string; others: string | null } | null;
 };
 
 /** A page an operation points at; `ci` is a check's state, for its mark. */

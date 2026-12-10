@@ -10,9 +10,11 @@
 //! Writes keep to the refs-only invariant: `fetch`, `push` (fast-forward, or with a lease on
 //! the expected old value), `update-ref` with expected old values (`git replay` output piped
 //! into `update-ref --stdin`), and branch and tag create/delete. A branch checked out in any
-//! worktree is never moved or deleted.
+//! worktree is never moved or deleted. A rebase of a branch on origin also writes commit
+//! objects (`merge-tree --write-tree`, `commit-tree`), which change no ref until it is pushed.
 
 pub mod plans;
+pub mod rewrite;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -41,6 +43,15 @@ pub enum Request {
     },
     /// Replay the local branch's own commits onto origin's trunk and push with a lease.
     Rebase { branch: String },
+    /// Rebase `origin/<branch>` onto origin's trunk without a checkout, each copy committed by
+    /// its own author, and force-push it with a lease. Without `as_authors` every commit must
+    /// be the user's; with it (the danger zone) anyone's, after a typed confirmation, with the
+    /// old tip kept on origin as a backup branch in the same atomic push.
+    RebaseOrigin {
+        branch: String,
+        #[serde(default, rename = "asAuthors")]
+        as_authors: bool,
+    },
     /// Fast-forward local branches to their origin upstreams.
     Sync,
     /// Delete these refs: `refs/heads/…`, `refs/remotes/origin/…` (on origin), `refs/tags/…`.
@@ -84,6 +95,24 @@ pub struct Plan {
     pub follow_up: Option<FollowUp>,
     /// Pages to look at first: finalize links the tip's unfinished checks and its commit.
     pub links: Vec<Link>,
+    /// A phrase the user must type before it runs (the danger zone's rebase as its authors).
+    pub confirm: Option<String>,
+    /// Text to copy once it ran: the note for the authors of a branch rebased as them.
+    pub note: Option<String>,
+    /// Finalize blocked behind the trunk: the rebases it can offer instead.
+    pub rebase: Option<RebaseOffer>,
+}
+
+/// What Finalize offers for a branch behind the trunk: "Rebase onto dev and push" when every
+/// commit is the user's, otherwise that disabled and the danger zone's "Rebase as its authors".
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RebaseOffer {
+    pub branch: String,
+    pub trunk: String,
+    /// The commits by anyone else: "3 commits by Volodimir Kutishchev". None when all are the
+    /// user's own.
+    pub others: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -152,6 +181,8 @@ enum Action {
     Replay {
         args: Vec<String>,
     },
+    /// One commit copied onto a new parent: merge-tree, then commit-tree as its author.
+    Copy(Box<rewrite::Copy>),
 }
 
 #[derive(Debug, Clone)]
@@ -247,6 +278,9 @@ struct Draft {
     choices: Vec<Choice>,
     follow_up: Option<FollowUp>,
     links: Vec<Link>,
+    confirm: Option<String>,
+    note: Option<String>,
+    rebase: Option<RebaseOffer>,
 }
 
 impl Draft {
@@ -262,6 +296,9 @@ impl Draft {
             choices: Vec::new(),
             follow_up: None,
             links: Vec::new(),
+            confirm: None,
+            note: None,
+            rebase: None,
         }
     }
 
@@ -354,6 +391,9 @@ impl Ops {
             choices: draft.choices,
             follow_up: draft.follow_up,
             links: draft.links,
+            confirm: draft.confirm,
+            note: draft.note,
+            rebase: draft.rebase,
         };
         let mut stored = lock(&self.plans);
         if stored.len() >= KEPT_PLANS {
@@ -368,9 +408,12 @@ impl Ops {
     }
 
     /// Runs a plan made by [`Ops::plan`], once. `progress` hears each step start and end.
+    /// `typed` is what the user typed for a plan that asks for a phrase; a plan that does runs
+    /// only when it matches, whatever the dialog let through.
     pub fn run(
         &self,
         id: u64,
+        typed: Option<&str>,
         console: &Console,
         progress: impl Fn(StepEvent),
     ) -> Result<RunResult, String> {
@@ -380,6 +423,11 @@ impl Ops {
                 .iter()
                 .position(|s| s.plan.id == id)
                 .ok_or("This plan is gone; plan the operation again.")?;
+            if let Some(phrase) = &plans[index].plan.confirm
+                && typed != Some(phrase.as_str())
+            {
+                return Err(format!("Type \"{phrase}\" to confirm; nothing was run."));
+            }
             plans.remove(index)
         };
         if stored.plan.blocked.is_some() || stored.plan.steps.is_empty() {
@@ -509,6 +557,7 @@ fn execute(repo: &Path, action: &Action) -> Result<String, String> {
             .map(|out| format!("{}{out}", updates.trim_end()))
         }
         Action::Check(check) => run_check(repo, check),
+        Action::Copy(copy) => rewrite::write(repo, copy),
     }
 }
 

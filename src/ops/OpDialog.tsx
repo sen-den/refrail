@@ -132,6 +132,52 @@ function Links({ links, onClose }: { links: OpLink[]; onClose: () => void }) {
   );
 }
 
+/**
+ * What Finalize offers for a branch behind the trunk. Every commit yours: rebase it and push.
+ * Anyone else's: that is disabled (only they can rebase their commits as their own), and the
+ * danger zone, drawn as GitHub's, rebases it as its authors once they agreed.
+ */
+function RebaseOffer({ offer, onRequest }: { offer: NonNullable<OpPlan["rebase"]>; onRequest: (r: OpRequest) => void }) {
+  const mine = offer.others === null;
+  const request = (asAuthors: boolean): OpRequest => ({ kind: "rebaseOrigin", branch: offer.branch, asAuthors });
+  return (
+    <>
+      <div className="op-rebase">
+        <button
+          className="apply"
+          disabled={!mine}
+          title={mine ? `Rebase ${offer.branch} onto origin/${offer.trunk} and force-push it with a lease` : undefined}
+          onClick={() => onRequest(request(false))}
+        >
+          Rebase onto {offer.trunk} and push…
+        </button>
+        <span className="op-rebase-why">
+          {mine ? "Every commit on it is yours." : `It has ${offer.others}: only they can rebase their commits as their own.`}
+        </span>
+      </div>
+      {!mine && (
+        <section className="danger-zone" aria-label="Danger zone">
+          <header className="danger-zone-title">Danger zone</header>
+          <div className="danger-zone-box">
+            <div className="danger-zone-row">
+              <div className="danger-zone-text">
+                <strong>Rebase as its authors</strong>
+                <p>
+                  Rebases {offer.branch} onto origin/{offer.trunk} with each commit committed by its own author, keeps the old tip on
+                  origin as a backup branch and force-pushes it. Only once its authors agreed.
+                </p>
+              </div>
+              <button className="danger-zone-button" onClick={() => onRequest(request(true))}>
+                Rebase as its authors…
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+    </>
+  );
+}
+
 export default function OpDialog({ repo, request, onClose, onRequest, claude, refs, me }: Props) {
   const [handedOff, setHandedOff] = useState<string | null>(null);
   const handOff = (dir: string, prompt: string) =>
@@ -144,6 +190,8 @@ export default function OpDialog({ repo, request, onClose, onRequest, claude, re
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<OpResult | null>(null);
   const [copied, setCopied] = useState(false);
+  // The phrase a dangerous plan asks for, typed (never pasted).
+  const [typed, setTyped] = useState("");
   // A new plan is on its way: the one shown may not match the request any more.
   const [planning, setPlanning] = useState(true);
   const planRef = useRef<OpPlan | null>(null);
@@ -162,6 +210,7 @@ export default function OpDialog({ repo, request, onClose, onRequest, claude, re
     setResult(null);
     setSteps([]);
     setCopied(false);
+    setTyped("");
     setPlanning(true);
     const timer = setTimeout(
       () => {
@@ -213,7 +262,7 @@ export default function OpDialog({ repo, request, onClose, onRequest, claude, re
     if (!plan) return;
     setRunning(true);
     setSteps([]);
-    invoke<OpResult>("op_run", { id: repo.id, path: repo.path, plan: plan.id })
+    invoke<OpResult>("op_run", { id: repo.id, path: repo.path, plan: plan.id, typed: plan.confirm ? typed : null })
       .then(setResult)
       .catch((e) => setResult({ ok: false, message: String(e), followUp: null }))
       .finally(() => setRunning(false));
@@ -230,7 +279,9 @@ export default function OpDialog({ repo, request, onClose, onRequest, claude, re
   };
 
   const ran = result !== null;
-  const canRun = !!plan && !planning && !plan.blocked && plan.steps.length > 0 && !running && !ran;
+  const confirmed = !plan?.confirm || typed === plan.confirm;
+  const canRun = !!plan && !planning && !plan.blocked && plan.steps.length > 0 && !running && !ran && confirmed;
+  const refuse = (e: { preventDefault: () => void }) => e.preventDefault();
 
   return (
     <div className="modal-backdrop" onMouseDown={() => !running && onClose()}>
@@ -307,6 +358,7 @@ export default function OpDialog({ repo, request, onClose, onRequest, claude, re
                   )}
                 </div>
               )}
+              {plan.blocked && plan.rebase && !ran && !planning && <RebaseOffer offer={plan.rebase} onRequest={onRequest} />}
               {request.kind === "finalize" && claude?.installed && !ran && (!plan.blocked || plan.followUp?.request.kind === "finalize") && (
                 <Review repo={repo} branch={request.branch} claude={claude} />
               )}
@@ -336,7 +388,34 @@ export default function OpDialog({ repo, request, onClose, onRequest, claude, re
             </>
           )}
           {result && <p className={result.ok ? "op-result ok" : "op-result failed"}>{result.message}</p>}
+          {result?.ok && plan?.note && (
+            <div className="op-note">
+              <pre className="op-message">{plan.note}</pre>
+              <button className="apply" onClick={() => copy(plan.note!)}>
+                {copied ? "Copied" : "Copy the note for the authors"}
+              </button>
+            </div>
+          )}
         </div>
+        {plan?.confirm && !plan.blocked && !ran && (
+          <div className="op-confirm">
+            <label>
+              <span>
+                To confirm, type <code className="op-confirm-phrase">{plan.confirm}</code>. Pasting is off: type it.
+              </span>
+              <input
+                value={typed}
+                spellCheck={false}
+                autoComplete="off"
+                aria-label={`Type ${plan.confirm} to confirm`}
+                disabled={running || planning}
+                onChange={(e) => setTyped(e.target.value)}
+                onPaste={refuse}
+                onDrop={refuse}
+              />
+            </label>
+          </div>
+        )}
         <footer className="op-buttons">
           {!ran && !planning && plan?.blocked && plan.followUp && (
             <button className="apply secondary" onClick={() => onRequest(plan.followUp!.request)}>

@@ -17,6 +17,9 @@ pub(super) fn draft(repo: &Path, request: &Request, ci: &dyn CiSource) -> Result
     match request {
         Request::Finalize { branch, ignore_ci } => finalize(repo, branch, *ignore_ci, ci),
         Request::Rebase { branch } => rebase(repo, branch),
+        Request::RebaseOrigin { branch, as_authors } => {
+            super::rewrite::rebase_origin(repo, branch, *as_authors)
+        }
         Request::Sync => sync(repo),
         Request::Delete { refs } => delete(repo, refs),
         Request::Cleanup { selected } => cleanup(repo, selected.as_deref()),
@@ -74,11 +77,11 @@ pub fn is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> Result<bool
 }
 
 /// Commits `to` has that `from` does not.
-fn count(repo: &Path, from: &str, to: &str) -> Result<u32, GitError> {
+pub(super) fn count(repo: &Path, from: &str, to: &str) -> Result<u32, GitError> {
     count_with(repo, &[to, &format!("^{from}")], false)
 }
 
-fn count_with(repo: &Path, revs: &[&str], merges: bool) -> Result<u32, GitError> {
+pub(super) fn count_with(repo: &Path, revs: &[&str], merges: bool) -> Result<u32, GitError> {
     let mut args = vec!["rev-list", "--count"];
     if merges {
         args.push("--merges");
@@ -142,7 +145,7 @@ pub fn trunk(repo: &Path) -> Result<Option<(String, String)>, GitError> {
     Ok(None)
 }
 
-fn short(oid: &str) -> &str {
+pub(super) fn short(oid: &str) -> &str {
     &oid[..8.min(oid.len())]
 }
 
@@ -176,7 +179,7 @@ fn ci_links(found: &Ci, commit: Option<String>, tip: &str) -> Vec<Link> {
     links
 }
 
-fn plural(n: u32, one: &str, many: &str) -> String {
+pub(super) fn plural(n: u32, one: &str, many: &str) -> String {
     if n == 1 {
         format!("1 {one}")
     } else {
@@ -251,10 +254,13 @@ struct Own {
     oid: String,
     subject: String,
     timed: bool,
+    /// Its committer is not its author (by name or email, as stored): JetBrains marks the
+    /// author with `*`, GitHub says "authored by … committed by …".
+    starred: bool,
 }
 
 /// The first few (id, subject) as a1b2c3d4 "wip", then "and 3 more".
-fn named<'a>(commits: impl ExactSizeIterator<Item = (&'a str, &'a str)>) -> String {
+pub(super) fn named<'a>(commits: impl ExactSizeIterator<Item = (&'a str, &'a str)>) -> String {
     let total = commits.len();
     let shown: Vec<String> = commits
         .take(NAMED)
@@ -276,7 +282,7 @@ fn own_commits(repo: &Path, base: &str, tip: &str, max: usize) -> Result<Vec<Own
         "log",
         "--no-merges",
         &max,
-        "--format=%H%x00%s%x00%B%x01",
+        "--format=%H%x00%s%x00%an%x00%ae%x00%cn%x00%ce%x00%B%x01",
         "--end-of-options",
         tip,
     ];
@@ -288,17 +294,21 @@ fn own_commits(repo: &Path, base: &str, tip: &str, max: usize) -> Result<Vec<Own
     Ok(text
         .split('\x01')
         .filter_map(|record| {
-            let mut fields = record.trim_start_matches('\n').splitn(3, '\0');
+            let mut fields = record.trim_start_matches('\n').splitn(7, '\0');
             let oid = fields.next()?.trim();
             if oid.is_empty() {
                 return None;
             }
             let subject = fields.next().unwrap_or_default().to_string();
-            let timed = !spent::values(fields.next().unwrap_or_default()).is_empty();
+            let mut next = || fields.next().unwrap_or_default();
+            let (an, ae, cn, ce) = (next(), next(), next(), next());
+            let starred = an != cn || !ae.eq_ignore_ascii_case(ce);
+            let timed = !spent::values(next()).is_empty();
             Some(Own {
                 oid: oid.to_string(),
                 subject,
                 timed,
+                starred,
             })
         })
         .collect())
@@ -329,6 +339,17 @@ fn rules_warnings(
             of(untyped.len()),
             if untyped.len() == 1 { "does" } else { "do" },
             pairs(&untyped)
+        ));
+    }
+    let starred: Vec<&Own> = own.iter().filter(|c| c.starred).collect();
+    if !starred.is_empty() {
+        d.warnings.push(format!(
+            "{} {} a committer other than {} author (JetBrains marks {} with *): {}.",
+            of(starred.len()),
+            if starred.len() == 1 { "has" } else { "have" },
+            if starred.len() == 1 { "its" } else { "their" },
+            if starred.len() == 1 { "it" } else { "them" },
+            pairs(&starred)
         ));
     }
     let trunk_commits = own_commits(repo, "", dev, TIME_SAMPLE)?;
@@ -365,7 +386,7 @@ fn merge_fact(d: &mut Draft, repo: &Path, trunk: &str, dev: &str, tip: &str, aft
 }
 
 /// A prompt for a Claude session to do what refrail will not.
-fn handoff(place: &str, branch: &str, trunk: &str, why: &str) -> String {
+pub(super) fn handoff(place: &str, branch: &str, trunk: &str, why: &str) -> String {
     format!(
         "In {place}, rebase the branch {branch} onto origin/{trunk}. refrail could not do it: {why}. \
          Run `git fetch origin` and `git rebase origin/{trunk}`, resolve any conflicts keeping each commit's intent, \
@@ -457,7 +478,12 @@ fn run_order(picked: Vec<Picked>) -> Option<Vec<Picked>> {
 
 /// Commits of `base..to` whose change `onto` already has under another id (`git cherry`, by
 /// patch id).
-fn same_change(repo: &Path, onto: &str, base: &str, to: &str) -> Result<Vec<String>, GitError> {
+pub(super) fn same_change(
+    repo: &Path,
+    onto: &str,
+    base: &str,
+    to: &str,
+) -> Result<Vec<String>, GitError> {
     let text = git(["cherry", onto, to, base]).cwd(repo).text()?;
     Ok(text
         .lines()
@@ -560,6 +586,11 @@ fn finalize(
     }
     if behind > 0 {
         merge_fact(&mut d, repo, &trunk, &dev, &tip, "");
+        d.rebase = Some(super::RebaseOffer {
+            branch: branch.to_string(),
+            trunk: trunk.clone(),
+            others: super::rewrite::others(repo, &dev, &tip)?,
+        });
         let message = format!(
             "{branch} cannot be finalized yet: it is {} behind origin/{trunk}. Please rebase it onto origin/{trunk} \
              (git fetch origin && git rebase origin/{trunk}), push it with --force-with-lease, and ask again.",
@@ -1459,7 +1490,7 @@ mod tests {
         }
 
         fn run(&self, plan: &Plan) -> RunResult {
-            self.ops.run(plan.id, &self.console, |_| {}).unwrap()
+            self.ops.run(plan.id, None, &self.console, |_| {}).unwrap()
         }
 
         fn at(&self, repo: &Path, name: &str) -> Option<String> {
@@ -1507,7 +1538,16 @@ mod tests {
             ignore_ci: false,
         });
         assert!(plan.blocked.is_none(), "{:?}", plan.blocked);
-        assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+        // Olga's commits were rebased by the fixture's Test: each now has a committer other
+        // than its author, which the trunk's rules warn of.
+        assert_eq!(plan.warnings.len(), 1, "{:?}", plan.warnings);
+        assert!(
+            plan.warnings[0].starts_with(
+                "2 of 2 commits have a committer other than their author (JetBrains marks them with *): "
+            ),
+            "{}",
+            plan.warnings[0]
+        );
         assert_eq!(
             plan.steps.last().unwrap().command,
             format!("git push origin {tip}:refs/heads/dev")
@@ -2204,6 +2244,6 @@ mod tests {
             push: false,
         });
         assert!(s.run(&plan).ok);
-        assert!(s.ops.run(plan.id, &s.console, |_| {}).is_err());
+        assert!(s.ops.run(plan.id, None, &s.console, |_| {}).is_err());
     }
 }

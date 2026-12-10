@@ -32,11 +32,12 @@ const KEPT: usize = 2000;
 
 static FOLDERS: AtomicU64 = AtomicU64::new(0);
 
-/// A folder for merge-tree's objects, removed when dropped.
-struct Scratch(PathBuf);
+/// A folder for merge-tree's objects, removed when dropped. A rebase's dry run (`ops::rewrite`)
+/// writes its copies there too.
+pub(crate) struct Scratch(pub(crate) PathBuf);
 
 impl Scratch {
-    fn new() -> Result<Self, GitError> {
+    pub(crate) fn new() -> Result<Self, GitError> {
         let n = FOLDERS.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("refrail-merge-{}-{n}", std::process::id()));
         // A folder left by a crashed run of the same process id starts empty.
@@ -58,7 +59,7 @@ impl Drop for Scratch {
 }
 
 /// The repo's object folder, absolute (the common one for a linked worktree).
-fn objects(repo: &Path) -> Result<PathBuf, GitError> {
+pub(crate) fn objects(repo: &Path) -> Result<PathBuf, GitError> {
     let text = git([
         "rev-parse",
         "--path-format=absolute",
@@ -70,7 +71,7 @@ fn objects(repo: &Path) -> Result<PathBuf, GitError> {
     Ok(PathBuf::from(text.trim()))
 }
 
-fn is_oid(rev: &str) -> bool {
+pub(crate) fn is_oid(rev: &str) -> bool {
     matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit())
 }
 

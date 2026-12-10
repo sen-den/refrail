@@ -1139,14 +1139,23 @@ async fn op_plan(
 
 /// Runs a plan the user confirmed, step by step (`op-step` events), logging each command to
 /// the Console. `id` names the repo, so its own pushes do not come back as notifications.
+/// `typed` is what the user typed for a plan that asks for a phrase (rebase as its authors).
 #[tauri::command]
-async fn op_run(app: AppHandle, id: String, path: String, plan: u64) -> Result<RunResult, String> {
+async fn op_run(
+    app: AppHandle,
+    id: String,
+    path: String,
+    plan: u64,
+    typed: Option<String>,
+) -> Result<RunResult, String> {
     blocking(move || {
         let state = app.state::<AppState>();
         let emitter = app.clone();
-        let result = state.ops.run(plan, &state.console, |event| {
-            let _ = emitter.emit(OP_STEP, event);
-        });
+        let result = state
+            .ops
+            .run(plan, typed.as_deref(), &state.console, |event| {
+                let _ = emitter.emit(OP_STEP, event);
+            });
         // What the operation pushed is the user's own: no notification about it, and once it
         // succeeded, nothing on the badge either.
         state.schedule.absorb(&id, Path::new(&path));

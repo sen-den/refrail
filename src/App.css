@@ -2315,6 +2315,113 @@ input[type="range"]:focus-visible {
   color: var(--on-danger);
 }
 
+/* Finalize's offer for a branch behind the trunk, and under it the danger zone as GitHub draws
+   one: a red-edged box whose button turns red when pointed at. */
+.op-rebase {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 4px 0 12px;
+}
+
+.op-rebase .apply {
+  flex: none;
+  margin-top: 0;
+  padding: 4px 14px;
+}
+
+.op-rebase-why {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.danger-zone {
+  margin: 0 0 8px;
+}
+
+.danger-zone-title {
+  margin-bottom: 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.danger-zone-box {
+  border: 1px solid var(--danger);
+  border-radius: 6px;
+}
+
+.danger-zone-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 12px;
+}
+
+.danger-zone-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.danger-zone-text p {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.danger-zone-button {
+  flex: none;
+  padding: 4px 12px;
+  border: 1px solid var(--popup-border);
+  border-radius: 4px;
+  background: var(--raised);
+  color: var(--error);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.danger-zone-button:hover {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: var(--on-danger);
+}
+
+/* The phrase a dangerous plan asks for, typed above its button. */
+.op-confirm {
+  padding: 10px 16px 0;
+  border-top: 1px solid var(--popup-line);
+}
+
+.op-confirm label {
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.op-confirm-phrase {
+  color: var(--text);
+  font-family: var(--mono);
+  font-weight: 600;
+}
+
+.op-confirm input {
+  background: var(--bg);
+  border: 1px solid var(--popup-border);
+  border-radius: 4px;
+  color: var(--text);
+  padding: 5px 6px;
+  font-family: var(--mono);
+}
+
+.op-confirm input:focus {
+  outline: none;
+  border-color: var(--danger);
+}
+
+.op-note {
+  margin-top: 8px;
+}
+
 .menu-separator {
   height: 1px;
   margin: 4px 2px;

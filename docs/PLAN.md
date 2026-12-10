@@ -287,6 +287,7 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
 
 - **Review finalize (strict).** After a fresh fetch, if `origin/dev` is an ancestor of the branch tip, run `git push origin <tip>:refs/heads/dev`. That push can only fast-forward, and GitHub then marks the branch's PR as merged. Otherwise the button is blocked with "behind dev by N" and a copyable message for the author. Optional gates: green CI and the Claude pre-finalize review. Afterwards refrail offers to delete the branch.
 - **Rebase mine onto dev:** `git replay --onto origin/dev origin/dev..<branch>` piped into `git update-ref --stdin`, then `git push --force-with-lease=<branch>:<old tip>`. Blocked when the branch is checked out anywhere (invariant 2) or contains merge commits, which `git replay` does not handle.
+- **Rebase a branch on origin** since phase 52, from Finalize when the branch is behind the trunk: each commit copied with `merge-tree` and `commit-tree`, its author as committer through `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL`, then `git push --force-with-lease`. A branch that is all the user's goes with one button; anyone else's only through the danger zone, after a typed phrase, with the old tip kept on origin as `<branch>_backup_<UTC time>` in the same atomic push.
 - **Sync local branches:** fast-forward local branches to their upstream without a checkout (`git fetch origin b:b`). Checked-out branches are skipped and shown as "behind N".
 - **Branch cleanup:** delete local and remote branches; bulk-delete branches merged into `origin/dev` after a confirmation list.
 - **Create a branch or tag at a commit**, optionally pushed.
@@ -1084,6 +1085,19 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
   - **The query box** (`db_query`) runs one statement: SELECT, WITH, VALUES, EXPLAIN, or a PRAGMA from a list that only reads. Anything else is refused before SQLite sees it, because SQLite itself calls `BEGIN`, `ATTACH` and `PRAGMA query_only = 0` read-only; then `Statement::readonly()` is checked, and 10,000 rows come back at most. Values come typed: NULL, integers (past 2^53 as their digits), reals, text cut at 2,000 characters, blobs as their size and first 16 bytes. `FileText.database` marks a file that starts with SQLite's header, whatever its name.
   - **The view** (`src/files/SqliteView.tsx`): the tables and views on the left with their row counts, counted one after another; on the right Rows (phase 46's table, read 200 rows at a time as they come into view, before the count is in), Schema (the `CREATE` statement, colored) and Query (Ctrl+Enter). NULLs are faint italics, blobs and cut text muted, and a whole REAL keeps its ".0". A `-wal` file beside a database read as a copy is mentioned.
   - Checked in the sandbox build on `sigma`, screenshots in `output/phase51/`: `data/school.db` (3.8 MB, committed) listed mark 100,000, student 3 and the view good 1; mark's rows scrolled down to row 100,000; student showed "Іваненко Олена", a NULL score, an 18-byte blob "89 50 4E 47 …", a line break as ↵ and a 2,500-character note cut; Schema showed its CREATE TABLE; the query grouped the 100,000 marks into 4 rows in 23 ms; DELETE, `PRAGMA query_only = 0` and ATTACH were refused with the reason, and `PRAGMA table_info(student)` gave 6 rows. `data/cache.bin` opened as a database by its header. The ignored `dev.sqlite3`, in WAL mode, opened as a copy with the `-wal` note. The ignored `big.sqlite3` (286.5 MB) asked first: "Open the file itself, read only" showed its 300 rows of 1,000,000-byte blobs, and "Read a copy" took 418 ms. At `v0.2`, school.db was read from the blob.
+- [x] Phase 52: Rebase a stale branch, as its authors when they are not you (see Stale branches their authors cannot finish).
+  - **The core** (`src-tauri/src/ops/rewrite.rs`): `Request::RebaseOrigin { branch, asAuthors }` plans a rebase of `origin/<branch>` onto origin's trunk. The plan copies the branch's commits in a throwaway object folder (`merge::Scratch`, as phase 29's check does): `merge-tree --write-tree --merge-base=<parent>` for each, `commit-tree --no-gpg-sign` with `GIT_AUTHOR_*` and `GIT_COMMITTER_*` set to the commit's author and the plan's time in the author's zone, the message fed byte for byte, `-c i18n.commitEncoding` only for a message stored in another encoding. It then reads every copy back and refuses the branch if an author line, message or encoding header did not come out the same (git trims some characters off the ends of a name). Commits `git cherry` finds on the trunk, and commits that change nothing on top of it, are left out and named; merge commits block, and a conflict blocks naming the commit and its files, with Finalize's note for the author (or, for one's own, the Claude hand-off). Each copy is a step showing its two exact commands; the run repeats them in the repo and stops if a tree or id differs from the plan. The push has a lease on the old tip; for anyone else's branch it is `--atomic` with `<old tip>:refs/heads/<branch>_backup_<YYYYMMDDTHHMMSSZ>`. A local branch of that name at or behind the old tip, not checked out, moves too with `update-ref` and its old value.
+  - **The gate.** "Your own" is `refs::identity` (the repo's `user.name` and `user.email` and their `.mailmap` names), against each commit's author as stored and as mapped. Without `asAuthors` anyone else's commit blocks the plan. With it the plan carries `confirm: "rebase <branch> as its authors"`, and `Ops::run` refuses to run, and keeps the plan, unless `typed` matches it, whatever the dialog let through. Finalize behind the trunk carries `rebase: { branch, trunk, others }`.
+  - **The dialog** (`src/ops/OpDialog.tsx`): under Finalize's block, "Rebase onto dev and push…", disabled with "It has 3 commits by …: only they can rebase their commits as their own." when `others` is set, and then the danger zone. A plan with a phrase shows a field above its buttons that refuses paste and drop; the red button waits for an exact match. After the run, the note for the authors with "Copy the note for the authors", and "Finalize <branch>…".
+  - **Also:** Finalize's rules warn of commits whose committer is not their author ("… (JetBrains marks them with *)"); the board leaves out `*_backup_*` branches.
+  - **Tests** (`ops::rewrite`): two other authors (one Cyrillic) rebased after the phrase, with committer = author, author dates and messages unchanged, the backup on origin at the old tip, the config untouched and the plan writing no object or ref; a conflict at commit 2 of 3 and a merge commit block and write nothing; a commit already on dev is left out, and a push to the branch after the plan stops the run with origin unchanged and no backup; one's own branch needs no phrase and moves its local branch, and a checked-out one gets the hand-off.
+  - Checked in the sandbox build on `tau`, a repo with a bare origin, screenshots in `output/phase52/`:
+    - **adm3**, 3 commits by Volodimir Kutishchev and Misha Dynnik, 2 behind dev. Finalize showed "Rebase onto dev and push…" disabled, with "It has 3 commits by Misha Dynnik and Volodimir Kutishchev: only they can rebase their commits as their own.", and the danger zone below.
+    - **Its plan** named each author's count and the backup `adm3_backup_20261210T005133Z`, and listed three copy steps with their exact commands.
+    - **The phrase.** A real Ctrl+V into the phrase box left it empty, while the same paste filled the branch filter. A drop was refused too. The red button stayed disabled until the last letter was typed.
+    - **The run** gave the planned tip `0f81578c`. Origin got `adm3_backup_…` at the old tip `2788ab06`, and each copy had its author as committer, author dates in +0200 and +0300 kept. The repo's `user.name` stayed Den.
+    - **Afterwards** the note copied to the clipboard. Finalize was then ready with no warning. The Log's details said "committed on 2026-12-10 at 02:51" with no "by". The board listed adm3 and den-feat but not the backup.
+    - **den-feat**, Den's own, 2 commits: "Every commit on it is yours." The plain button planned no phrase and no backup, pushed with a lease, and moved the local `den-feat` from `a678946c` to `330a9c6`.
 
 ## From daily use after M2 (2026-12-01)
 
@@ -1726,6 +1740,123 @@ Weighed and left for use to ask for:
 - **Excel as a table**: `.xlsx` through phase 46's table (the `calamine` crate, about 1 MB); Open covers most of it.
 - **Table diffs**: two revisions of a CSV compared cell by cell, and of a SQLite database by tables, columns and row counts.
 - **Encodings in diffs and blame**, which still read UTF-8.
+
+## Stale branches their authors cannot finish (2026-12-10)
+
+The author asked for two buttons where Finalize stops at "Behind dev by N" (built as proposed below, which the author agreed to with "Yes, build it"):
+
+1. A branch whose commits are all the user's own: one button rebases it onto the trunk and force-pushes it.
+2. A branch with anyone else's commits: that button disabled, and a second one in a GitHub-style danger zone that rebases the branch as its authors. A maintainer can then land a stale branch, with its authors' agreement, without waiting for them to reach their machines, and without breaking the trunk's rules: fast-forward only, and no commit whose committer differs from its author (JetBrains marks one with `*`, GitHub says "authored by … committed by …").
+
+The author's strategy: commit by commit, set the local git config to the commit's author before writing it, remember the config before and restore it after, have the confirmation typed letter by letter, push a backup `<branch>_backup_<ISO datetime>` first, and force-push at the end. Proposed changes, each for a reason:
+
+- **No config is changed.** git takes the committer from `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL` before the config, per process, so each commit is written by a git run that has its author in those two variables (checked on git 2.56 in a throwaway repo: the copies had committer = author, and `user.name` was untouched). A changed config would be seen by every worktree of the repo, so an agent committing in one during the run would commit as someone else, and a crash or a kill midway would leave it changed. Remembering and restoring become unnecessary.
+- **The backup's name** uses ISO 8601's basic form in UTC, `adm3_backup_20261210T143000Z`: git refuses `:` in a branch name, so the extended form `2026-12-10T14:30:00` cannot be one.
+- **One atomic push** creates the backup and moves the branch: `git push --atomic --force-with-lease=refs/heads/adm3:<old tip> origin <old tip>:refs/heads/adm3_backup_… <new tip>:refs/heads/adm3`. Both land or neither does, so the branch never moves without its backup, and a refused lease (someone pushed in between) leaves no stray backup.
+- **Nothing is typed for a rewrite that would fail.** The plan does the whole rewrite first in a throwaway object folder, as phase 29's merge check does, so the dialog knows before the confirmation that it replays cleanly, or which commit conflicts in which files.
+
+### 52. Rebase a stale branch, as its authors when they are not you (4–5 hours; done, see Progress)
+
+- **Where.** The Finalize dialog when it is blocked by "Behind dev by N"; the board's "Behind N" opens the same dialog.
+- **The engine**, for both buttons. The branch's commits since it left the trunk are copied oldest first, each onto the previous copy:
+  - `git merge-tree --write-tree --merge-base=<its parent> <new parent> <commit>` gives its tree, or its conflicts.
+  - `git commit-tree <tree> -p <new parent>` writes the copy. Its message, author and author date are unchanged. `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL` are set to its author, so the committer equals the author. The committer date is the plan's time, as if the author had rebased then.
+  - A commit already on the trunk with the same change (by patch id) is left out, as `git rebase` does, and named. A branch with merge commits is blocked, as today's rebase is.
+  - The plan runs this in a throwaway object folder with that fixed committer date. It therefore lists every exact command and the new tip's id (invariant 4). The run repeats them in the repo and checks that it gets the same tip. No working tree or index is touched (invariant 1).
+- **Mine only.** Every commit's author is the user: that repo's `user.name` and `user.email`, plus what `.mailmap` maps them to (the same "me" the notifications use).
+  - The button is "Rebase onto dev and push", with no phrase and no backup: `git push --force-with-lease=refs/heads/<b>:<old tip> origin <new tip>:refs/heads/<b>`.
+  - A local branch of that name moves too, when it is at the old tip and not checked out.
+  - When the branch is checked out in a worktree, the button gives today's Claude hand-off instead (invariant 2). Rewriting origin under that checkout would leave it diverged.
+- **Not only mine.** That button is disabled and says whose commits are on the branch ("3 commits by Volodimir Kutishchev").
+  - Below it is a danger zone drawn as GitHub's: a red-bordered box with "Rebase as its authors", one line on what it does, and a red button.
+  - The button opens a confirmation listing each author with their commits and the backup's name.
+  - It has a box where `rebase adm3 as its authors` must be typed. Paste and drop are refused, and the button stays disabled until the text matches exactly.
+- **Afterwards.**
+  - The Console has every command.
+  - The dialog offers "Copy the note for the authors". The note says the branch was rebased onto dev as them and their old tip is on `adm3_backup_…`. It tells them what to run on their machine if they have nothing new there: `git fetch origin && git switch adm3 && git reset --hard origin/adm3`.
+  - Finalize then waits for CI on the new tip, as usual.
+- **Warned:** a signed commit's copy is unsigned.
+- **Finalize's rules** gain one warning, "2 of 5 commits have a committer other than their author", so a starred commit is seen before it lands.
+- **The board** leaves out branches named `*_backup_*`. Branch cleanup removes them later.
+- **Tests**, on throwaway repos with a bare origin and commits by two authors and the user:
+  - Each copy's committer equals its author, and author dates and messages match byte for byte.
+  - `user.name` and `user.email` are unchanged after the run.
+  - The backup is on origin at the old tip.
+  - A lease refused by a push in between leaves origin unchanged, with no backup.
+  - A conflict at commit 3 of 5 blocks, names its files and writes nothing.
+  - A merge commit blocks.
+  - A commit already on dev is left out.
+  - Mine only needs no phrase.
+  - A checked-out local branch gives the hand-off.
+- **Check.** In the sandbox with the fake GitHub:
+  - a stale branch by two other authors, and its danger zone;
+  - a pasted phrase refused, a typed one accepted;
+  - the run;
+  - the Log showing the copies with committer = author in the details;
+  - the backup branch on origin, and the note copied.
+
+## Claude summaries kept, and of any commits picked (2026-12-10)
+
+The author asked what it would take to (proposed below, not yet agreed):
+
+1. Keep every "Summarize with Claude" result, bound to the commits it covered and marked on the Log, so it can be read again later and after moving between repos.
+2. Summarize any commits picked in the Log, not necessarily one run, anywhere in the graph. They expect to use this more often than the catch-up.
+
+Today a digest is saved already (`claude_answer`, keyed by a hash of the set of new commits), but nothing leads back to it: the next open makes another set new, and the old set's key is never asked for again.
+
+### 53. Claude summaries kept on their commits, and of any commits picked (4–5 hours; proposed)
+
+- **What.** Every summary, of the new commits or of commits picked in the Log, is kept in the store with the commits it covered, and shown as a small **AI** mark on the newest of them. Hovering the mark highlights its commits; a click opens it in a popup. It is there after a restart, after switching repos, and in a linked worktree (the store keys repos by their shared git folder).
+- **Kept.** A new table, store schema 9: `claude_summary (repo, key, anchor, kind, oids, answer, at)`, unique on (repo, key).
+  - `key` is today's hash of the set's sorted ids, so a set is asked of Claude once: picking the same commits again opens their summary at once, and "Summarize again" replaces it.
+  - `anchor` is the commit the mark goes on; `kind` is `new` (the catch-up) or `picked`; `oids` lists every commit covered (300 are 12 KB); `answer` is today's `Answered` JSON.
+  - Kept until deleted from the popup. A summary is 2–5 KB, so a thousand are a few MB.
+  - The current new commits' digest, if `claude_answer` has it, moves to the new table the first time the bar reads it, while its set is still known. Older digests cannot be bound to commits and stay unread.
+- **Where the mark goes.**
+  - A pick: the topmost picked row in the Log at the click. The catch-up: the newest new commit (the first one `git log` walks from origin's tips), even when the new commits came in on several branches. One mark per summary; hovering finds the rest wherever they are.
+  - A view that does not show the anchor (a filter, a collapsed run, a branch since deleted or rebased) puts the mark on the topmost covered commit it does show. A view that shows none of them has no mark for it.
+  - Two summaries anchored on one row: one mark, "AI 2", whose popup steps between them, newest first.
+- **What Claude gets for a pick.** The catch-up keeps today's prompt.
+  - The picked commits, newest first (`git log --no-walk=sorted --stdin`), each with its short hash, date, author, refs and subject.
+  - Then, newest first while the prompt stays under 200,000 characters: up to six body lines (trailers dropped, as the digest does), and the files changed with their added and removed lines (up to 10 per commit, `--numstat`). The prompt says how many commits were cut.
+  - Measured on ksu24.fabs_v2's newest 300 commits: subject lines 31 KB, six body lines 83 KB, every file changed 125 KB. So a pick of 300 sends every message and the newest 200 or so file lists, about 60–80 thousand tokens.
+  - No diffs.
+  - At most 1,000 commits; beyond, the menu item is disabled and says so.
+  - Sonnet, as the digest. A cost cap of $1.50 up to 150 commits and $3 beyond, and a 5-minute timeout.
+  - The same schema as the digest (headline, sections citing commits, attention), so one component shows both.
+  - The selection goes to the core as rows of the loaded view and is resolved there, so a Shift-click over rows not loaded yet works. Cherry-pick still needs them loaded.
+- **Core.**
+  - `claude::summary`: the table's reads and writes, the pick's collect and prompt, and the marks of a view.
+  - Commands:
+    - `claude_summarize` (view key, rows, again);
+    - `claude_summaries` (a view key gives each mark's row, the rows of its commits in the view, its count, headline and date);
+    - `claude_summary_delete`.
+  - The catch-up's `claude_digest` saves into the table as well.
+  - Runs are logged in the Console as today ("summary of 12 picked commits").
+- **UI.**
+  - **The row menu** gets "Summarize with Claude", or "Summarize these 12 with Claude". It is hidden when Claude Code is not installed, and disabled with the sign-in hint when it is not signed in.
+  - **While it runs** (half a minute to two), the anchor row shows "AI …" and a notice says "Claude is reading 12 commits…". When done, the popup opens if the Log still shows that repo. A run outlives a repo switch, and its mark is there on return.
+  - **The mark** is a small "AI" pill after the "new" tag and the bookmark, in a color of its own in both themes. On hover, its commits' rows are tinted, and ticks beside the scrollbar show where those out of view are.
+  - **The popup** opens beside the mark and closes on Esc or a click outside; while it is open, its commits stay tinted.
+    - It has the headline, sections whose cited hashes jump to their commit (as today), and what needs attention.
+    - A line says "12 picked commits · sonnet · 34 s · $0.04 · 2026-12-10 10:48", and "3 not in this view" when a filter hides some.
+    - Buttons: Select its commits, Copy as Markdown, Summarize again, Delete.
+  - **The catch-up bar** is unchanged, and its digest still unfolds under it. Once summarized, its mark is on the Log too, and stays after the commits stop being new.
+  - **Without Claude Code**, marks and popups still show: reading a kept summary needs nothing from it.
+- **Tests.**
+  - The store keeps, lists and deletes summaries. An upgrade from schema 8 keeps the reviews in `claude_answer`.
+  - On sandbox repos:
+    - a pick's prompt lists every commit, fills bodies and files newest first, says what it cut, and leaves trailers out;
+    - rows resolve to commits, and the anchor is the top row;
+    - a filter hiding the anchor moves the mark to the next commit shown, and a view showing none has no mark;
+    - the same set answers from the store without running Claude;
+    - the catch-up saves its summary with the newest new commit as its anchor.
+- **Check.** In the sandbox with the fake Claude, which answers a pick as it answers a digest:
+  - three commits picked with Ctrl on two branches: the mark on the top one, hover tints all three, and the popup;
+  - the check build quit and started again, and another repo opened and this one again: the mark is still there;
+  - new commits from origin: the bar, Summarize, and its mark on the newest; the repo opened again: the bar gone, the mark kept;
+  - a Shift-pick of 300 from a 400-commit sandbox repo: the prompt the fake Claude logged lists all 300 and is under 200,000 characters;
+  - an author filter hiding the anchor moves the mark; Delete removes it.
 
 ## Targets
 

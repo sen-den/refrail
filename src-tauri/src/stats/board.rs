@@ -151,7 +151,11 @@ pub fn board(
         .map(|l| l.date * 1000);
     let (active, quiet): (Vec<Listed>, Vec<Listed>) = listed
         .into_iter()
-        .filter(|l| l.name != "HEAD" && !TRUNKS.contains(&l.name.as_str()))
+        // A branch's backup from a rebase as its authors (`adm3_backup_20261210T143000Z`) is
+        // not work in progress.
+        .filter(|l| {
+            l.name != "HEAD" && !TRUNKS.contains(&l.name.as_str()) && !l.name.contains("_backup_")
+        })
         .partition(|l| l.date >= since);
 
     let trunk_tip = trunk.as_ref().map(|(_, oid)| oid.clone());
@@ -334,10 +338,19 @@ mod tests {
         git_ok(&repo, &["checkout", "-q", "dev"]);
         sb.commit(&repo, "d.txt", "feat: dev moves");
         git_ok(&repo, &["branch", "-f", "merged", "dev"]);
+        // And the backup a rebase as its authors leaves, which the board does not list.
         git_ok(
             &repo,
             &[
-                "push", "-q", "origin", "dev", "old", "ready", "stale", "merged",
+                "push",
+                "-q",
+                "origin",
+                "dev",
+                "old",
+                "ready",
+                "stale",
+                "merged",
+                "stale:refs/heads/stale_backup_20261210T143000Z",
             ],
         );
         let ready_tip = git_ok(&repo, &["rev-parse", "ready"]).trim().to_string();
