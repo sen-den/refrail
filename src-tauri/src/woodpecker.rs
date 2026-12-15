@@ -1,11 +1,12 @@
-//! Woodpecker CI: a pipeline's workflows and steps, and a step's log, for the log tab. Read only.
+//! Woodpecker CI: a pipeline's workflows and steps, and a step's log, for the log tab (phase
+//! 33); a repo's pipelines, cron jobs and the actions on them, for the CI tab (phase 55).
 //!
 //! A pipeline is found from a commit status's target, `https://<host>/repos/<id>/pipeline/<n>`
 //! with an optional `/<pid>` (a workflow's or a step's number within the pipeline, as the
-//! Woodpecker UI numbers them). The API (Woodpecker 3) is
+//! Woodpecker UI numbers them). The API (Woodpecker 3, checked in the source of 3.18.1) is
 //! `GET /api/repos/<id>/pipelines/<n>` (its workflows, each with its steps and their ids) and
 //! `GET /api/repos/<id>/logs/<n>/<step id>` (the step's log lines, base64 in JSON), both with
-//! `Authorization: Bearer <token>`.
+//! `Authorization: Bearer <token>`. The writes are in `ci`, which names each request.
 //!
 //! Each server has its own token, which the author saves in a dialog; it is kept in the OS
 //! keychain, one entry per host. A token is sent only to the host it was saved for, only over
@@ -17,6 +18,7 @@ use std::io::Read;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::git::Limiter;
@@ -46,6 +48,53 @@ impl Target {
     /// `https://ci.example.org`: where its API is.
     pub fn base(&self) -> String {
         format!("{}://{}", self.scheme, self.host)
+    }
+
+    pub fn server(&self) -> Server {
+        Server {
+            scheme: self.scheme.clone(),
+            host: self.host.clone(),
+        }
+    }
+}
+
+/// A Woodpecker server: where its API is, and the key of its token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Server {
+    /// "https", or "http" for a server on this machine.
+    pub scheme: String,
+    /// `host` or `host:port`, lowercase.
+    pub host: String,
+}
+
+impl Server {
+    /// The server of an address (the server's own or any page on it).
+    pub fn parse(url: &str) -> Result<Server, String> {
+        match origin(url) {
+            None => Err(format!("{} is not a Woodpecker address.", url.trim())),
+            Some(Err(e)) => Err(e),
+            Some(Ok((scheme, host))) => Ok(Server { scheme, host }),
+        }
+    }
+
+    pub fn base(&self) -> String {
+        format!("{}://{}", self.scheme, self.host)
+    }
+}
+
+/// An HTTP method refrail sends to Woodpecker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    Get,
+    Post,
+}
+
+impl Method {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Method::Get => "GET",
+            Method::Post => "POST",
+        }
     }
 }
 
@@ -176,7 +225,8 @@ impl Tokens for Memory {
 // The pipeline
 
 /// A pipeline's step, as `GET /api/repos/<id>/pipelines/<n>` lists it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Step {
     /// Its id: what the logs route takes.
     pub id: u64,
@@ -188,6 +238,9 @@ pub struct Step {
     pub exit_code: i64,
     pub error: Option<String>,
     pub started: bool,
+    /// When it started and finished, in seconds since the epoch (0: not yet).
+    pub began: i64,
+    pub ended: i64,
 }
 
 impl Step {
@@ -200,11 +253,15 @@ impl Step {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Workflow {
     pub pid: u64,
     pub name: String,
     pub state: String,
+    pub error: Option<String>,
+    pub began: i64,
+    pub ended: i64,
     pub steps: Vec<Step>,
 }
 
@@ -214,6 +271,128 @@ pub struct Pipeline {
     /// The pipeline's state: "running" until every workflow is done.
     pub status: String,
     pub workflows: Vec<Workflow>,
+    /// What the list says of it: its event, commit, branch and times.
+    pub run: Run,
+}
+
+/// A pipeline as `GET /api/repos/<id>/pipelines` lists it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Run {
+    pub number: u64,
+    /// "push", "pull_request", "tag", "release", "deployment", "cron", "manual", ...
+    pub event: String,
+    /// "pending", "running", "success", "failure", "killed", "error", "blocked", "declined", ...
+    pub status: String,
+    pub branch: String,
+    /// The ref it ran for: `refs/heads/dev`, `refs/pull/12/head`, a tag.
+    pub reference: String,
+    /// A deployment's target.
+    pub deploy_to: String,
+    pub commit: String,
+    /// The commit message's first line.
+    pub subject: String,
+    pub author: String,
+    /// A cron pipeline's job.
+    pub cron: String,
+    /// Who approved or declined a held pipeline.
+    pub reviewed_by: String,
+    /// Seconds since the epoch; 0 for not yet.
+    pub created: i64,
+    pub started: i64,
+    pub finished: i64,
+    /// The pipeline's own errors (a config that does not parse, say), not its steps'.
+    pub errors: Vec<String>,
+    /// The variables it was started with.
+    pub variables: Vec<(String, String)>,
+}
+
+impl Run {
+    /// Not over yet: it runs, waits for an agent, or waits for approval.
+    pub fn live(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            "pending" | "running" | "created" | "blocked"
+        )
+    }
+}
+
+pub fn parse_run(v: &Value) -> Run {
+    let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let time = |k: &str| v.get(k).and_then(Value::as_i64).unwrap_or(0);
+    let message = text("message");
+    let mut variables: Vec<(String, String)> = v
+        .get("variables")
+        .and_then(Value::as_object)
+        .map(|m| {
+            m.iter()
+                .map(|(k, x)| (k.clone(), x.as_str().unwrap_or("").to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    variables.sort();
+    Run {
+        number: v.get("number").and_then(Value::as_u64).unwrap_or(0),
+        event: text("event"),
+        status: text("status"),
+        branch: text("branch"),
+        reference: text("ref"),
+        deploy_to: text("deploy_to"),
+        commit: text("commit"),
+        subject: message.lines().next().unwrap_or("").trim().to_string(),
+        author: text("author"),
+        cron: text("cron"),
+        reviewed_by: text("reviewed_by"),
+        created: time("created"),
+        started: time("started"),
+        finished: time("finished"),
+        errors: v
+            .get("errors")
+            .and_then(Value::as_array)
+            .map(|es| {
+                es.iter()
+                    .filter_map(|e| e.get("message").and_then(Value::as_str))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        variables,
+    }
+}
+
+/// A repo's cron job, as `GET /api/repos/<id>/cron` lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Cron {
+    pub id: u64,
+    pub name: String,
+    pub branch: String,
+    pub schedule: String,
+    /// Seconds since the epoch.
+    pub next: i64,
+    pub enabled: bool,
+}
+
+pub fn parse_cron(v: &Value) -> Cron {
+    let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    Cron {
+        id: v.get("id").and_then(Value::as_u64).unwrap_or(0),
+        name: text("name"),
+        branch: text("branch"),
+        schedule: text("schedule"),
+        next: v.get("next_exec").and_then(Value::as_i64).unwrap_or(0),
+        enabled: v.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+    }
+}
+
+/// A repo as Woodpecker knows it (`GET /api/repos/lookup/<owner>/<name>`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteRepo {
+    pub id: u64,
+    pub full_name: String,
+    pub allow_deploy: bool,
+    pub config_file: String,
 }
 
 impl Pipeline {
@@ -250,6 +429,13 @@ impl Pipeline {
 pub fn parse_pipeline(v: &Value) -> Pipeline {
     let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     let num = |v: &Value, k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
+    let time = |v: &Value, k: &str| v.get(k).and_then(Value::as_i64).unwrap_or(0);
+    let error = |v: &Value| {
+        v.get("error")
+            .and_then(Value::as_str)
+            .filter(|e| !e.is_empty())
+            .map(str::to_string)
+    };
     let workflows = v
         .get("workflows")
         .and_then(Value::as_array)
@@ -259,6 +445,9 @@ pub fn parse_pipeline(v: &Value) -> Pipeline {
                     pid: num(w, "pid"),
                     name: text(w, "name"),
                     state: text(w, "state"),
+                    error: error(w),
+                    began: time(w, "started"),
+                    ended: time(w, "finished"),
                     steps: w
                         .get("children")
                         .and_then(Value::as_array)
@@ -280,11 +469,9 @@ pub fn parse_pipeline(v: &Value) -> Pipeline {
                                             .get("exit_code")
                                             .and_then(Value::as_i64)
                                             .unwrap_or(0),
-                                        error: s
-                                            .get("error")
-                                            .and_then(Value::as_str)
-                                            .filter(|e| !e.is_empty())
-                                            .map(str::to_string),
+                                        error: error(s),
+                                        began: time(s, "started"),
+                                        ended: time(s, "finished"),
                                     }
                                 })
                                 .collect()
@@ -298,6 +485,7 @@ pub fn parse_pipeline(v: &Value) -> Pipeline {
         number: num(v, "number"),
         status: text(v, "status"),
         workflows,
+        run: parse_run(v),
     }
 }
 
@@ -356,13 +544,15 @@ pub fn base64(text: &str) -> Option<Vec<u8>> {
 // ---------------------------------------------------------------------------------------------
 // The client
 
-/// Why a pipeline or a log could not be read.
+/// Why a pipeline or a log could not be read, or an action not taken.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WoodpeckerError {
     /// No token is saved for this host.
     NoToken(String),
     /// The host turned its token down.
     Rejected(String),
+    /// The token is good but may not do this (a write's 403): the host, and what it said.
+    Forbidden(String, String),
     Other(String),
 }
 
@@ -376,9 +566,33 @@ impl std::fmt::Display for WoodpeckerError {
             WoodpeckerError::Rejected(h) => {
                 write!(f, "{h} turned the Woodpecker token down; save a new one.")
             }
+            WoodpeckerError::Forbidden(h, said) if said.is_empty() => write!(
+                f,
+                "{h} refused this token: it has no push rights on the repo (403)."
+            ),
+            WoodpeckerError::Forbidden(h, said) => write!(f, "{h} refused: {said} (403)."),
             WoodpeckerError::Other(e) => write!(f, "{e}"),
         }
     }
+}
+
+/// What a server said in an error's body, shortened: Woodpecker answers a refusal with the
+/// reason as text or as JSON's `message`.
+fn said(body: &[u8]) -> String {
+    let text = String::from_utf8_lossy(body);
+    let text = serde_json::from_str::<Value>(&text)
+        .ok()
+        .and_then(|v| v.get("message").and_then(Value::as_str).map(str::to_string))
+        .unwrap_or_else(|| text.to_string());
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.starts_with('{') || text.starts_with('<') {
+        return String::new();
+    }
+    let mut short: String = text.chars().take(200).collect();
+    if short.len() < text.len() {
+        short.push('…');
+    }
+    short
 }
 
 pub struct Woodpecker {
@@ -434,51 +648,119 @@ impl Woodpecker {
         path: &str,
         token: &str,
     ) -> Result<Vec<u8>, WoodpeckerError> {
+        self.request(scheme, host, Method::Get, path, None, token)
+            .map(|(_, body)| body)
+    }
+
+    /// One request with the token: its status (200 or 204) and body. A 401 is the token turned
+    /// down; a 403 is `Rejected` for a read and `Forbidden`, with the server's reason, for a
+    /// write. Redirects are refused, so the token goes nowhere else.
+    fn request(
+        &self,
+        scheme: &str,
+        host: &str,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        token: &str,
+    ) -> Result<(u16, Vec<u8>), WoodpeckerError> {
         let other = |e: String| WoodpeckerError::Other(e);
         let url = format!("{scheme}://{host}{path}");
+        let auth = format!("Bearer {token}");
         let _permit = LIMITER.acquire();
-        let mut resp = self
-            .agent
-            .get(&url)
-            .header("Authorization", &format!("Bearer {token}"))
-            .header("Accept", "application/json")
-            .call()
-            .map_err(|e| other(format!("{host} could not be reached: {e}")))?;
-        match resp.status().as_u16() {
-            200 => {}
-            401 | 403 => return Err(WoodpeckerError::Rejected(host.to_string())),
-            404 => return Err(other(format!("{host} has no such pipeline or step (404)."))),
-            s @ 300..=399 => {
-                return Err(other(format!(
-                    "{host} answered {s} with a redirect; refrail does not follow it with the token."
-                )));
+        let sent = match method {
+            Method::Get => self
+                .agent
+                .get(&url)
+                .header("Authorization", &auth)
+                .header("Accept", "application/json")
+                .call(),
+            Method::Post => {
+                let req = self
+                    .agent
+                    .post(&url)
+                    .header("Authorization", &auth)
+                    .header("Accept", "application/json");
+                match body {
+                    Some(b) => req
+                        .header("Content-Type", "application/json")
+                        .send(b.to_string()),
+                    None => req.send_empty(),
+                }
             }
-            s => return Err(other(format!("{host} answered HTTP {s}."))),
-        }
-        let mut body = Vec::new();
+        };
+        let mut resp = sent.map_err(|e| other(format!("{host} could not be reached: {e}")))?;
+        let status = resp.status().as_u16();
+        let mut bytes = Vec::new();
         resp.body_mut()
             .as_reader()
             .take(MAX_JSON)
-            .read_to_end(&mut body)
+            .read_to_end(&mut bytes)
             .map_err(|e| other(format!("{host}: {e}")))?;
-        Ok(body)
+        match status {
+            200 | 204 => Ok((status, bytes)),
+            401 => Err(WoodpeckerError::Rejected(host.to_string())),
+            403 if method == Method::Get => Err(WoodpeckerError::Rejected(host.to_string())),
+            403 => Err(WoodpeckerError::Forbidden(host.to_string(), said(&bytes))),
+            404 if method == Method::Get => Err(other(format!(
+                "{host} has no such pipeline, step or repo (404)."
+            ))),
+            s @ 300..=399 => Err(other(format!(
+                "{host} answered {s} with a redirect; refrail does not follow it with the token."
+            ))),
+            s => {
+                let said = said(&bytes);
+                Err(other(if said.is_empty() {
+                    format!("{host} answered HTTP {s}.")
+                } else {
+                    format!("{host} answered HTTP {s}: {said}")
+                }))
+            }
+        }
+    }
+
+    fn token_for(&self, host: &str) -> Result<String, WoodpeckerError> {
+        self.tokens
+            .get(host)
+            .ok_or_else(|| WoodpeckerError::NoToken(host.to_string()))
     }
 
     fn token(&self, t: &Target) -> Result<String, WoodpeckerError> {
-        self.tokens
-            .get(&t.host)
-            .ok_or_else(|| WoodpeckerError::NoToken(t.host.clone()))
+        self.token_for(&t.host)
+    }
+
+    fn parse_json(host: &str, body: &[u8]) -> Result<Value, WoodpeckerError> {
+        serde_json::from_slice(body).map_err(|e| {
+            WoodpeckerError::Other(format!("{host} answered something that is not JSON: {e}"))
+        })
     }
 
     fn json(&self, t: &Target, path: &str) -> Result<Value, WoodpeckerError> {
         let token = self.token(t)?;
         let body = self.get(&t.scheme, &t.host, path, &token)?;
-        serde_json::from_slice(&body).map_err(|e| {
-            WoodpeckerError::Other(format!(
-                "{} answered something that is not JSON: {e}",
-                t.host
-            ))
-        })
+        Self::parse_json(&t.host, &body)
+    }
+
+    /// A GET on a server, as JSON.
+    pub fn read(&self, s: &Server, path: &str) -> Result<Value, WoodpeckerError> {
+        let token = self.token_for(&s.host)?;
+        let body = self.get(&s.scheme, &s.host, path, &token)?;
+        Self::parse_json(&s.host, &body)
+    }
+
+    /// A POST on a server: its JSON answer, or None for 204 (No Content).
+    pub fn post(
+        &self,
+        s: &Server,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Option<Value>, WoodpeckerError> {
+        let token = self.token_for(&s.host)?;
+        let (status, bytes) = self.request(&s.scheme, &s.host, Method::Post, path, body, &token)?;
+        if status == 204 || bytes.iter().all(u8::is_ascii_whitespace) {
+            return Ok(None);
+        }
+        Self::parse_json(&s.host, &bytes).map(Some)
     }
 
     pub fn pipeline(&self, t: &Target) -> Result<Pipeline, WoodpeckerError> {
@@ -495,6 +777,45 @@ impl Woodpecker {
             &format!("/api/repos/{}/logs/{}/{step}", t.repo, t.pipeline),
         )?;
         Ok(parse_log(&v))
+    }
+
+    /// A page of a repo's pipelines, newest first; `query` is the filter's query string.
+    pub fn runs(&self, s: &Server, repo: u64, query: &str) -> Result<Vec<Run>, WoodpeckerError> {
+        let v = self.read(s, &format!("/api/repos/{repo}/pipelines?{query}"))?;
+        Ok(v.as_array()
+            .map(|a| a.iter().map(parse_run).collect())
+            .unwrap_or_default())
+    }
+
+    /// One pipeline with its workflows and steps.
+    pub fn pipeline_of(&self, s: &Server, repo: u64, n: u64) -> Result<Pipeline, WoodpeckerError> {
+        let v = self.read(s, &format!("/api/repos/{repo}/pipelines/{n}"))?;
+        Ok(parse_pipeline(&v))
+    }
+
+    pub fn crons(&self, s: &Server, repo: u64) -> Result<Vec<Cron>, WoodpeckerError> {
+        let v = self.read(s, &format!("/api/repos/{repo}/cron"))?;
+        Ok(v.as_array()
+            .map(|a| a.iter().map(parse_cron).collect())
+            .unwrap_or_default())
+    }
+
+    /// A repo by its forge name (`owner/name`).
+    pub fn lookup(&self, s: &Server, full_name: &str) -> Result<RemoteRepo, WoodpeckerError> {
+        let v = self.read(s, &format!("/api/repos/lookup/{full_name}"))?;
+        let id = v.get("id").and_then(Value::as_u64).ok_or_else(|| {
+            WoodpeckerError::Other(format!("{} did not give {full_name}'s id", s.host))
+        })?;
+        let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        Ok(RemoteRepo {
+            id,
+            full_name: text("full_name"),
+            allow_deploy: v
+                .get("allow_deploy")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            config_file: text("config_file"),
+        })
     }
 }
 

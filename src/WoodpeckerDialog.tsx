@@ -56,8 +56,9 @@ export default function WoodpeckerDialog({ server, onSaved, onClose }: { server:
         <div className="op-body">
           <p>{saved === null ? "Looking for a saved token…" : saved ? `A token is saved for ${server.host}.` : `No token is saved for ${server.host}.`}</p>
           <p className="muted">
-            refrail reads a pipeline's steps and their logs from {server.host} to show a failed or running check's log. It never writes to
-            Woodpecker. The token is sent only to {server.base}, and kept in {KEYCHAIN}.
+            refrail reads pipelines, their steps and their logs from {server.host}, for check logs and the CI tab. It runs, restarts, cancels,
+            approves or declines a pipeline only when you click and confirm, after showing the exact request. The token is sent only to{" "}
+            {server.base}, and kept in {KEYCHAIN}.
           </p>
           <label className="github-token">
             <span>Save a personal access token for {server.host}:</span>

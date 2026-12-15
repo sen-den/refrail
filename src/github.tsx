@@ -43,7 +43,15 @@ export type CiLogActions = {
   openLog: (log: LogRef) => void;
   /** Opens the Woodpecker token dialog for `host`; `then` runs once a token is saved. */
   addToken: (host: TokenHost, then?: () => void) => void;
+  /** Opens a Woodpecker pipeline in the CI tab (phase 55). */
+  openCi?: (pipeline: { host: string; repo: number; number: number }) => void;
 };
+
+/** The repo id and pipeline number of a Woodpecker pipeline's page. */
+function pipelineOf(url: string | null): { repo: number; number: number } | null {
+  const m = url?.match(/\/repos\/(\d+)\/pipeline\/(\d+)(?:\/\d+)?\/?(?:[?#].*)?$/);
+  return m ? { repo: Number(m[1]), number: Number(m[2]) } : null;
+}
 
 export const CiLogContext = createContext<CiLogActions | null>(null);
 
@@ -142,6 +150,18 @@ function CiPopover({ ci, repo, oid, x, y, onClose }: { ci: Ci; repo: GithubRepo;
               <span className="muted" title={s.refused}>
                 no log here
               </span>
+            )}
+            {s?.kind === "woodpecker" && s.host && actions?.openCi && pipelineOf(c.url) && (
+              <button
+                className="link"
+                title="Its workflows and steps, and Approve, Cancel or Restart, in the CI tab"
+                onClick={() => {
+                  actions.openCi!({ host: s.host!, ...pipelineOf(c.url)! });
+                  onClose();
+                }}
+              >
+                In CI tab
+              </button>
             )}
             {c.url && (
               <button className="link" title={c.url} onClick={() => open(c.url!)}>

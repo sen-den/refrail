@@ -450,6 +450,18 @@ impl Store {
         Ok(found)
     }
 
+    /// The cached CI (JSON) of a repo's most recently asked commits that have any, newest first:
+    /// what the CI tab looks at to find the repo's Woodpecker.
+    pub fn recent_ci(&self, repo: &str, limit: u32) -> rusqlite::Result<Vec<String>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT ci FROM ci_check WHERE repo = ?1 AND ci IS NOT NULL
+             ORDER BY fetched DESC LIMIT ?2",
+        )?;
+        stmt.query_map(params![repo, limit], |r| r.get(0))?
+            .collect()
+    }
+
     pub fn save_ci_checks(
         &self,
         repo: &str,

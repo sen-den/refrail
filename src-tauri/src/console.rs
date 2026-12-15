@@ -18,6 +18,8 @@ pub enum EntryKind {
     Command,
     /// A notification that was sent.
     Notice,
+    /// A request refrail sent to a CI server for the author (phase 55), and its answer.
+    Request,
     /// Anything else worth a line: a fetch round's summary, a store that could not open.
     Info,
 }

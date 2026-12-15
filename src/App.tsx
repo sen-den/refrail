@@ -16,6 +16,7 @@ import StatsView, { type StatsScope } from "./stats/StatsView";
 import GithubDialog from "./GithubDialog";
 import WoodpeckerDialog from "./WoodpeckerDialog";
 import CiLogView, { ciLogTabTitle, type CiLogTab } from "./ci/CiLogView";
+import CiView, { type CiRequest } from "./ci/CiView";
 import { CiLogContext, type CiLogActions } from "./github";
 import CatchUp from "./claude/CatchUp";
 import ClaudeDialog from "./claude/ClaudeDialog";
@@ -59,7 +60,7 @@ import {
   type Worktree,
 } from "./types";
 
-const TABS = ["Log", "Files", "Stats", "Console"] as const;
+const TABS = ["Log", "Files", "CI", "Stats", "Console"] as const;
 const TREE_FOLDED = "refrail.branches.folded";
 /** The project whose Stats were open last, if one was. */
 const LAST_PROJECT = "refrail.lastProject";
@@ -280,6 +281,14 @@ export default function App() {
   useEffect(() => {
     if (tab === "Files") setFilesSeen(true);
   }, [tab]);
+  /** The CI tab, likewise drawn once shown; a pipeline or its setup asked for from elsewhere. */
+  const [ciSeen, setCiSeen] = useState(false);
+  const [ciRequest, setCiRequest] = useState<CiRequest | null>(null);
+  const ciSeq = useRef(0);
+  useEffect(() => {
+    if (tab === "CI") setCiSeen(true);
+  }, [tab]);
+  const ciRequestDone = useCallback((seq: number) => setCiRequest((r) => (r?.seq === seq ? null : r)), []);
   /** The Woodpecker server whose token dialog is open, and what to do once a token is saved. */
   const [tokenFor, setTokenFor] = useState<{ server: TokenHost; then?: () => void } | null>(null);
   const diffTabId = useRef(0);
@@ -622,6 +631,8 @@ export default function App() {
     setLogTabs([]);
     setFilesRequest(null);
     setFilesSeen(false);
+    setCiRequest(null);
+    setCiSeen(false);
     setTab("Log");
   };
 
@@ -711,9 +722,13 @@ export default function App() {
       return [...tabs, { id, log }].slice(-MAX_DIFF_TABS);
     });
   }, []);
+  const openCi = useCallback((p: { host: string; repo: number; number: number }) => {
+    setCiRequest({ ...p, seq: ++ciSeq.current });
+    setTab("CI");
+  }, []);
   const ciActions: CiLogActions = useMemo(
-    () => ({ openLog, addToken: (server: TokenHost, then?: () => void) => setTokenFor({ server, then }) }),
-    [openLog],
+    () => ({ openLog, addToken: (server: TokenHost, then?: () => void) => setTokenFor({ server, then }), openCi }),
+    [openLog, openCi],
   );
 
   const closeLog = (id: number) => {
@@ -762,9 +777,9 @@ export default function App() {
     project && projectRepos.length > 0 ? { id: `project:${project.name}`, name: project.name, repos: projectRepos, project: true } : null;
 
   const diffActive = (tab.startsWith("diff:") || tab.startsWith("history:")) && !projectScope;
-  // A Diff tab, the Files tab and the Stats tab take the details column too: the details
+  // A Diff tab, the Files, CI and Stats tabs take the details column too: the details
   // describe the log's selection. A project has no log of its own.
-  const wide = diffActive || tab === "Files" || tab === "Stats" || projectScope !== null;
+  const wide = diffActive || tab === "Files" || tab === "CI" || tab === "Stats" || projectScope !== null;
 
   // The tabs in the bar's order. The diff, history and CI log tabs close; Log, Files, Stats and
   // Console stay.
@@ -1230,6 +1245,11 @@ export default function App() {
         onMarkRead={markRead}
         onChanges={openChanges}
         onHide={hideRepo}
+        onCi={(repo) => {
+          open(repo);
+          setCiRequest({ setup: true, seq: ++ciSeq.current });
+          setTab("CI");
+        }}
         onRoots={() => setRootsDialog(true)}
         projects={projects}
         selectedProject={projectScope ? projectScope.name : null}
@@ -1311,9 +1331,9 @@ export default function App() {
             </span>
           ))}
         </nav>
-        {projectScope && (tab === "Log" || tab === "Files") && (
+        {projectScope && (tab === "Log" || tab === "Files" || tab === "CI") && (
           <div className="placeholder">
-            The {tab === "Log" ? "Log" : "Files tab"} is per repo; open one of {projectScope.name}'s:{" "}
+            The {tab === "Log" ? "Log" : tab === "CI" ? "CI tab" : "Files tab"} is per repo; open one of {projectScope.name}'s:{" "}
             {projectScope.repos.map((r, i) => (
               <span key={r.id}>
                 {i > 0 && ", "}
@@ -1348,7 +1368,7 @@ export default function App() {
             />
           </div>
         ) : (
-          (tab === "Log" || tab === "Files") && !projectScope && <div className="placeholder">{selected?.error ?? "Select a repository."}</div>
+          (tab === "Log" || tab === "Files" || tab === "CI") && !projectScope && <div className="placeholder">{selected?.error ?? "Select a repository."}</div>
         )}
         {selected && !selected.error && filesSeen && (
           <div className="tab-body" hidden={tab !== "Files" || projectScope !== null}>
@@ -1367,6 +1387,21 @@ export default function App() {
               onLineHistory={openLineHistory}
               onShowPath={showPath}
               onCompare={onCompareFile}
+            />
+          </div>
+        )}
+        {selected && !selected.error && ciSeen && (
+          <div className="tab-body" hidden={tab !== "CI" || projectScope !== null}>
+            <CiView
+              key={selected.id}
+              repo={selected}
+              refs={refs}
+              active={tab === "CI" && projectScope === null}
+              request={ciRequest}
+              onRequestDone={ciRequestDone}
+              onJump={onJump}
+              onOpenLog={openLog}
+              onAddToken={ciActions.addToken}
             />
           </div>
         )}

@@ -17,6 +17,7 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
 2. **A branch checked out in any worktree is never moved.** Operations on it are blocked and offer "Hand off to Claude" instead. This covers rebasing your own checked-out branch and fast-forwarding a checked-out `dev` (git itself refuses the latter).
 3. **Background work never prompts.** `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`. An auth failure marks the repo with ⚠ until a manual fetch.
 4. **Every operation shows its exact git commands before it runs** and logs them in the Console tab.
+5. **Every CI action is the author's click, confirmed** (since phase 55). A run, restart, cancel, approval, decline or deploy happens only from a click and a confirmation that names the repo, the commit and, for a deploy, the target. Nothing runs on its own, on a schedule or in the background. The confirmation shows the exact request, and the Console logs it with the server's answer. The token goes only to its own host, over HTTPS (plain HTTP only to this machine), and never follows a redirect.
 
 ## Requirements
 
@@ -1121,6 +1122,27 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
     - **Two on a row**: a second pick whose top is the same commit gave "AI 2", the popup stepping "1 of 2" and "2 of 2" with the tint following. Delete… asked first; deleting the newer one left "AI" with the older summary.
     - **Light theme**: the mark, the tint and the popup.
     - The check found the popup not reloading after Summarize again (same summary, new time), and ticks drawn when the log does not scroll and covering the scrollbar's thumb; all three fixed before the commit.
+- [x] Phase 55: The CI tab: pipelines, their parts, and actions (see CI and deploys from refrail).
+  - **The core** (`src-tauri/src/ci.rs`, over `woodpecker.rs`): `RepoCi { provider, base, host, repo, name }` says where a repo's pipelines are. It is found in the commit statuses phase 7 already caches (`store::recent_ci`: the first check whose link `woodpecker::target` accepts), or set by hand from the rail's "CI settings…" (a Woodpecker server and `owner/name`, looked up with `GET /api/repos/lookup/…`), or turned off. `runs` (pages of 50 with branch, event and state filters), `detail` (the pipeline with its workflows, steps, times and errors) and `crons` read; `Action` is Run (branch and variables), Restart, Cancel, Approve, Decline and RunCron, each with `check()`, its exact `request()`, a `preview` (the request and body, and for Run the commit `origin/<branch>` names here) and `act`, which says what happened in words ("Pipeline 122 started on feature/retakes.", "No workflow of this repo runs on a manual event on docs-only: Woodpecker started nothing."). `woodpecker.rs` gained POST, 204, and a 403 on a write as "no push rights" with the server's reason; the token is looked up by the host parsed from the address it goes to.
+  - **Deviations from the plan.** No `Provider` trait yet: with one provider it would be a trait of one; `RepoCi.provider` is where a second one branches. The setting is kept in `repo_pref` (key `ci`), not a schema 10 table: one JSON per repo needs no table, and phase 56 adds its fields to that JSON. The Log's popover gains "In CI tab", not Approve: approving is one click further, in the tab, behind the same confirmation as everywhere.
+  - **Commands** (`lib.rs`): `ci_info`, `ci_set`, `ci_runs`, `ci_run`, `ci_crons`, `ci_preview`, `ci_act`. Every action goes to the Console as a new kind of entry, ⇄ Request: "POST <server><path>", the body, and the answer or the error, with its time.
+  - **The UI** (`src/ci/CiView.tsx`, `src/ci/CiDialogs.tsx`): the CI tab between Files and Stats, drawn once shown. Its head names the server and how it was found, with Change…, Run build…, Open ↗ and ⟳. Filters: branch (origin's branches offered), event and state; cron jobs with "Run now…" on the right. The list: state, number, event, branch (or "→ prod" for a deploy, the job for a cron run), commit (a click selects it in the Log), subject, author, time and duration; Load more; a row menu with the actions its state allows. The pipeline on the right: its facts and variables, its errors, "Held until someone with push rights approves it", and the tree of workflows and steps with states, durations and exit codes; a click opens the workflow's log in phase 33's log tab. It reads again every 5 s only while the tab is shown, the window visible and something in view runs or waits. Every action opens the confirmation: the repo, the pipeline or branch and commit, the variables, "refrail sends, with your token for <host>:" and the request; Cancel and Decline are red. The token dialog says refrail now writes, on confirmed clicks.
+  - **Tests** (`ci`), against a fake Woodpecker that records method, path, token and body: detection from cached checks; a setting by hand or off wins over detection and can be cleared; each action's exact request, and bad branches, variable names and numbers refused; the list with its filter and pages, a pipeline and its crons; every action sent with its token and told in words; 401, 403 and a missing token in words, with nothing sent without a token.
+  - Checked in the sandbox build on `theta` (a repo with a bare origin and the GitHub name `sandbox/theta`) against `p55-fake.mjs`, one local server answering both GitHub's check queries and the Woodpecker API, which logs every request; screenshots in `output/phase55/`:
+    - **Found, then a token.** The CI tab said "Woodpecker at 127.0.0.1:8795 · repo 7, found in its commits' checks" and "No Woodpecker token is saved for 127.0.0.1:8795"; Add a token… saved it ("the token is tester's") and the list came: 121 running, 120 failed, 119 and 113 held, 118 manual, 117 "→ prod", 116 by the nightly cron, then passed pushes, with nightly's "Run now…" above.
+    - **A pipeline.** 120's tree: build ✗, clone ✓, test ✗ "exit 1", push and sign skipped. A click on test opened "#120 build log" with the failed step open on its pytest lines.
+    - **Polling** every 5 s while 121 ran and the tab was shown; nothing at all for the 26 s the log tab was shown instead.
+    - **Approve** 119: the confirmation named the repo, the pipeline, the commit, the note on secrets and `POST …/pipelines/119/approve`; the fake got exactly that with the token, and the tab said "Pipeline 119 is approved and runs." with "approved by tester".
+    - **Run build…**: "1bad" refused as a variable name; feature/retakes with `SITE=staff` and `DEBUG=yes please` named commit fcf3a3da ("origin/feature/retakes here") and the JSON body, which the fake logged byte for byte. Pipeline 122 started and went pending, running, passed while the tab was open.
+    - **Cancel** 121 and **Decline** 113, both red: "Pipeline 121 was cancelled.", "Pipeline 113 was declined." **Restart** of 117 from its row menu warned "This pipeline is a deployment to prod: restarting it deploys this commit there again." and gave "Pipeline 117 runs again as 123."
+    - **Refused.** After Load more (64 rows, two pages), the fake turned down a restart of 60 with a 403: the confirmation stayed open with "127.0.0.1:8795 refused: user does not have push permission." and its Console entry was red.
+    - **Cron**: "The cron job nightly started pipeline 124." **Filters**: Deploy listed 123 and 117; the branch feature/retakes listed 122, 120, 119 and 113.
+    - **The Console** held seven ⇄ entries, each with its request, body and answer.
+    - **The Log's popover** on a4b628e5 had "In CI tab", which opened pipeline 119 selected.
+    - **CI settings…** on the rail: by hand with `http://127.0.0.1:8795` and `sandbox/theta` (one lookup) gave "Woodpecker at 127.0.0.1:8795 · sandbox/theta, set by hand"; None gave "CI is off for this repo"; detection came back.
+    - **Light theme**: the list, the tree and a confirmation.
+    - **The token forgotten** from its dialog took the tab back to "No Woodpecker token is saved…", and the entry left Windows Credential Manager.
+    - The check found the tab squeezed between the Log's side panes, its links drawn as grey buttons, and the subject column a few letters wide with the duration clipped; all fixed before the commit. Nothing was sent to a real Woodpecker server: the first real use of each action is the author's.
 
 ## From daily use after M2 (2026-12-01)
 
@@ -1880,6 +1902,167 @@ Before this phase a digest was saved already (`claude_answer`, keyed by a hash o
   - new commits from origin: the bar, Summarize, and its mark on the newest; the repo opened again: the bar gone, the mark kept;
   - a Shift-pick of 300 from a 400-commit sandbox repo: the prompt the fake Claude logged lists all 300 and is under 200,000 characters;
   - an author filter hiding the anchor moves the mark; Delete removes it.
+
+## CI and deploys from refrail (2026-12-15)
+
+The author asked for CI as a first-class part of the UI, as the TeamCity plugin for PyCharm had it on an earlier project: tabs of builds, the runnable pieces of each, and actions on them. Today refrail shows a commit's checks and their logs (phases 7 and 33) and sends everything else to the browser. The aim is to trigger builds and deploys from refrail.
+- **Woodpecker first**, as the team's CI.
+- **Azure DevOps is kept in mind**: the author's other job keeps its code in Azure Repos with Azure Pipelines, used there mostly to look at commits. So the provider is a setting per repo, not a constant.
+- **The deploy dialog.** The author sent Woodpecker's own: "Trigger a deployment for current pipeline #113", with a target environment, a deployment task and additional pipeline variables. Of the target they said: "I do only prod, but we have like a dozen other tenants".
+
+Proposed below, and agreed as proposed with "Yes, write it up".
+
+**What the repos do** (read from `origin/dev` on 2026-12-15):
+- **Build and deploy are separate pipelines** in `woodpecker/`. `build.yml` runs on `push` and `manual`; `deploy.yml` runs on `deployment`. ksu24.back, fabs_v2, front-new and reports have one pair each. front-angular has a pair per site (staff, student, chat, census), plus `deploy-which-site.yml`.
+- **The deploy target is the tenant.** It picks the build machine (`labels: instance: ${CI_PIPELINE_DEPLOY_TARGET}`) and the Vault path, which `deploy.yml` maps in a `case`:
+  - back and front-new know 8 targets: prod, staging, dev, demo, ifnmu, unu, bober, tdmu;
+  - fabs_v2 knows 3: prod, staging, dev;
+  - reports has no list.
+- **A mistyped target deploys nowhere.** Its workflow waits in the queue as pending, as back's `deploy.yml` notes.
+- **front-angular picks its site with a pipeline variable**, `SITE`, matched by `evaluate: 'SITE in ["staff", "all"]'`. Census deploys only to prod, staging and dev; chat only to prod.
+- **Nothing reads `CI_PIPELINE_DEPLOY_TASK`.**
+- **A deploy needs a passed build.** It pulls the signed image that the commit's build pushed, by digest (back's `deploy.yml`), so a commit with no passed build cannot be deployed.
+- **A rollback is a deploy of an older commit**, as the notices of fabs_v2 and reports say.
+- **The server** is `ci.ksu.ks.ua`, running Woodpecker 3.18.1. The author's token has been in the keychain since phase 33.
+
+**The API**, checked in the source of v3.18.1 (`server/router/api.go`, `server/api/pipeline.go`, `server/model`):
+
+| Action | Request |
+|---|---|
+| Repo id from its name | `GET /api/repos/lookup/<owner>/<name>`; the repo has `allow_deploy` and `config_file` |
+| List pipelines | `GET /api/repos/<id>/pipelines?branch=&event=&status=&page=&perPage=` (events comma-separated) |
+| Where each target is | The same, with `event=deployment&status=success`; each pipeline has `deploy_to`, `deploy_task`, `commit` and `branch` |
+| A pipeline, a step's log | As phase 33 |
+| Run a build on a branch | `POST /api/repos/<id>/pipelines` with `{"branch", "variables"}`: a `manual` pipeline at the branch's head |
+| Restart | `POST /api/repos/<id>/pipelines/<n>` |
+| Deploy | `POST /api/repos/<id>/pipelines/<n>?event=deployment&deploy_to=<target>&<NAME>=<value>`: pipeline n runs again as a deployment. Every other query parameter becomes a pipeline variable (`deploy_task` too, a quirk of 3.18.1). The answer is 403 when the repo does not allow deployments |
+| Cancel, approve, decline | `POST /api/repos/<id>/pipelines/<n>/cancel`, `/approve`, `/decline` |
+| Cron jobs | `GET /api/repos/<id>/cron` lists them; `POST /api/repos/<id>/cron/<cron id>` runs one now |
+
+Every write needs push rights on the repo (`MustPush`). A token carries its owner's rights.
+
+**A new invariant**, written into Invariants and `CLAUDE.md` when phase 55 lands. These are refrail's first writes outside git, and a deploy to prod is the most consequential click in the app:
+
+5. **Every CI action is the author's click, confirmed.**
+   - A run, restart, cancel, approval, decline or deploy happens only from a click and a confirmation. The confirmation names the repo, the commit and, for a deploy, the target.
+   - Nothing runs on its own, on a schedule or in the background.
+   - The confirmation shows the exact request, and the Console logs it with the server's answer, as invariant 4 does for git.
+   - The token goes only to its own host, over HTTPS, and never follows a redirect (as in phase 33).
+
+Built in this order, each its own commit, by the routine of "How each phase is built and checked":
+
+| # | Phase | Agent hours | Size |
+|---|---|---|---|
+| 55 | The CI tab: pipelines, their parts, and actions | 5–6 | none |
+| 56 | Deploys and environments | 6–8 | none |
+
+Phase 54 is held for ranked Find in files, which is not decided yet.
+
+### 55. The CI tab: pipelines, their parts, and actions (5–6 hours; done, see Progress)
+
+- **Providers.** A core module `ci` with a `Provider` trait, built over today's `woodpecker.rs`. It can list pipelines, read one, read a step's log, run on a branch, restart, cancel, approve, decline and deploy.
+  - Its words are refrail's, and map onto each CI:
+
+    | refrail | Woodpecker | GitHub Actions | Azure Pipelines |
+    |---|---|---|---|
+    | A run | pipeline | workflow run | run |
+    | Its parts | workflows → steps | jobs → steps | stages → jobs → steps |
+    | Run on a branch, with variables | `manual` event | `workflow_dispatch` inputs | queue-time parameters |
+    | Deploy to a target | `deploy_to` | environment | environment |
+    | Wait for approval | approve, decline | environment reviewers | approvals and checks |
+
+  - Only Woodpecker in this phase; the others come when they are needed.
+- **The repo's provider** is detected, then kept per repo:
+  - **Woodpecker** when the commit statuses of recent commits point at a Woodpecker pipeline (phase 7 reads them). The host is the token's key. The repo id comes from the status link, or from `lookup` by the repo's GitHub name.
+  - **A setting per repo** in its menu on the rail ("CI: Woodpecker at ci.ksu.ks.ua · repo 7", or None), for a repo whose detection is wrong.
+  - **Stored** in schema 10 of the store: `ci_repo (repo, provider, host, remote_id, settings)`, with `settings` as JSON. Phase 56 adds its fields.
+- **The CI tab**, beside Log and Files, for a repo that has a provider:
+  - **The pipeline list:**
+    - columns: number, event (push, manual, deployment, cron, pull request, tag), branch or target, short commit and subject, author, state, start and duration;
+    - a click on the commit selects it in the Log;
+    - filters by branch, event and state;
+    - pages of 50, as the server gives them.
+  - **A pipeline** opens on the right as a tree of workflows and steps, with their states and durations. A step opens its log in phase 33's log view. A held pipeline says "Waiting for approval".
+  - **Kept fresh:**
+    - read when the tab opens and on ⟳;
+    - while a pipeline in the list runs or waits, read again every 5 s, but only while the tab is shown;
+    - never polled from the tray or with the window closed.
+- **Actions.** Each is a button with invariant 5's confirmation:
+  - **Run build…** asks for a branch and variables:
+    - the branch list is the repo's branches on origin, the selected one first;
+    - variables are name and value rows, as in Woodpecker's dialog;
+    - "Run" posts a manual pipeline at origin's head of that branch, and the confirmation names that commit.
+  - **Restart**, **Cancel** (for a running or pending pipeline), **Approve** and **Decline** (for a held one), in the pipeline view and in its row menu.
+  - **Cron jobs** in a small list under the filters, each with "Run now".
+  - **The Log's CI popover** (phases 7 and 33) gains "Open in CI tab", and Approve for a held pipeline.
+- **Errors in words:**
+  - 401: "The token for ci.ksu.ks.ua was refused: renew it".
+  - 403: "This token has no push rights on ksu24.back".
+  - A 404 or a timeout is reported the same way.
+  - Nothing is retried by itself.
+- **Tests**, against a fake Woodpecker server:
+  - lookup, the pipeline list with filters and pages, and the tree;
+  - each action sends its exact request with the token, and only to its own host;
+  - a 401 and a 403 come out as their messages;
+  - polling stops when nothing runs.
+- **Check.** In the sandbox with the fake Woodpecker:
+  - the tab on `theta`, with a running, a failed, a held and a passed pipeline;
+  - Run build on a branch with a variable (the fake server's log shows the request body);
+  - Restart, Cancel, Approve and Decline;
+  - the Console's entries.
+- **Stop and ask:** nothing is sent to the real server while building. The first real use of each action is the author's, on a pipeline they choose.
+
+### 56. Deploys and environments (6–8 hours; proposed)
+
+- **A repo's targets** come from three places, merged:
+  1. **The deploy pipelines at that commit.** These are the files under the repo's `config_file` (`woodpecker/` here) whose `when` has `event: deployment`. The targets are the arms of a `case` on `CI_PIPELINE_DEPLOY_TARGET`: `prod)`, `staging)`, `prod|staging|dev)`. They're read with `git show`; finding those lines needs no YAML library.
+  2. **History:** every `deploy_to` of the repo's past deployments.
+  3. **The author's own list**, edited in the repo's CI settings: a default (prod), and targets hidden or added.
+
+  The default comes first, then the rest under "Other targets" in that order. They're never hidden unless the author hides them. A target named only in history, or only in the list, is marked as such.
+- **Variables** come from `evaluate:` lines of the form `NAME in ["a", "b"]` in deployment pipelines. So `SITE` becomes a choice of staff, student, chat, census and all. Any other variable can be added by name and value. The last values used are remembered per repo and target.
+- **Environments in the Log.**
+  - **The label:** for each target, the commit of its latest successful deployment gets a label beside the branch labels. It's a diamond and the target's name (`◆ prod`), in a color of its own in both themes. Several targets on one commit read `◆ prod & staging`.
+  - **Hover** shows when it was deployed, by whom, and the pipeline's number.
+  - **While a deployment runs,** its label is drawn hollow on its commit.
+  - **The view menu** sets Environments to all, the default target only, or off.
+  - **Read** with the pipeline list (`event=deployment&status=success`, newest first, until every known target is found or after 10 pages), when the repo opens and after a fetch. Kept in memory.
+- **Deploy from the Log.** A commit's row menu has "Deploy to prod" (the default target) and "Deploy…" (the dialog). The CI tab has both on a pipeline.
+- **The dialog** keeps Woodpecker's fields and makes them safe:
+  - **Target:** a list with the default first, not a text field.
+  - **Variables:** the choices found, with free rows below.
+  - **Deployment task:** under "More", empty.
+  - **The build to deploy:** the commit's newest successful `push` or `manual` pipeline, by number. With none, Deploy is disabled and says "No passed build of 46423a91: its image does not exist", with Run build… beside it.
+  - **The move**, which only a git client can show. The commits are listed; if the target's current commit isn't in the repo yet, refrail fetches it first:
+    - "prod is at 1a2b3c4 (deployed 2 days ago, pipeline 113); this moves it 7 commits forward";
+    - "back 3 commits: a rollback";
+    - "to another line: 4 commits not on prod, 2 on prod dropped".
+  - **The button names it all:** "Deploy 46423a91 to prod".
+  - **Two warning lines**, in the warning color, without blocking:
+    - a target other than the default: "Not your usual target";
+    - a deployment to the same target still running: "A deployment to prod is running (pipeline 118)".
+  - **Afterwards:** the request is sent, the CI tab opens on the new deployment pipeline, and the label moves once it passes.
+- **Settings per repo**, in the `settings` JSON from phase 55's table: the default target, hidden and added targets, and remembered variable values.
+- **Tests:**
+  - **Target parsing** on fixtures copied from the five repos' `deploy.yml`: 8, 3 and 0 targets, front-angular's `prod|staging|dev)` arms, and its `SITE` lists.
+  - **Merging** the three sources, and their order.
+  - **Environments** from a fake pipeline list, including a newer failed deployment that does not move the label.
+  - **The move summary** on a throwaway repo: forward, back and diverged.
+  - **The deploy request:** Deploy sends `event=deployment&deploy_to=…&SITE=…` to the number of the commit's build pipeline, and is disabled when there's no passed build.
+- **Check.** In the sandbox with the fake Woodpecker:
+  - labels for prod and staging on `theta`;
+  - "Deploy to prod" on a newer commit (7 forward) and on an older one (a rollback);
+  - the dialog with `SITE`;
+  - a commit with no build;
+  - the fake server's log of each request.
+- **Stop and ask:** no deploy goes to the real server during the build. The first real deploy is the author's, to a target they choose.
+- **Done when** the author deploys a commit to prod from the Log and sees the `◆ prod` label move to it.
+
+**Not in these phases:**
+- GitHub Actions and Azure Pipelines as providers.
+- TeamCity's remote run, which builds uncommitted changes. refrail can't offer it without touching working copies.
+- Editing pipelines, secrets or cron schedules.
+- Notices of pipeline results. Backlog: a toast when a pipeline the author started ends.
 
 ## Targets
 

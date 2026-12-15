@@ -8,6 +8,7 @@ A lightweight cross-platform git viewer in the spirit of the JetBrains Git log, 
 2. **A branch checked out in any worktree is never moved.** Block the operation and offer the Claude hand-off.
 3. **git is spawned only through `src-tauri/src/git.rs`, and so are `gh` (asked once for its token), headless `claude -p` runs, and the terminal window a Claude hand-off opens.** It sets `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never` and `GIT_OPTIONAL_LOCKS=0` (a `git status` must never take `index.lock` from an agent), turns askpass programs off (`GIT_ASKPASS` and `SSH_ASKPASS` removed, `SSH_ASKPASS_REQUIRE=never`), closes stdin or feeds it fixed bytes, hides the console window on Windows, applies a timeout and lets at most 4 local git processes run at once, plus at most 4 that talk to a remote (`Git::network`, used by fetch) so a slow remote never holds up the log. Background work never prompts.
 4. **Every operation shows its exact git commands before running** and logs them to the Console tab.
+5. **Every CI action is the author's click, confirmed.** A run, restart, cancel, approval, decline or deploy is sent only after a click and a confirmation naming the repo, the commit and (for a deploy) the target, showing the exact request; the Console logs it with the answer. Nothing CI-side runs on its own or in the background. A CI token goes only to its own host, over HTTPS (HTTP only to this machine), with no redirects.
 
 ## Commands
 

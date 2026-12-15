@@ -408,7 +408,7 @@ export type ScheduleInfo = {
 export type ConsoleEntry = {
   id: number;
   time: number;
-  kind: "command" | "notice" | "info";
+  kind: "command" | "notice" | "info" | "request";
   repo: string | null;
   text: string;
   ok: boolean;
@@ -847,3 +847,59 @@ export type ReviewState = {
 /** A line `git grep` found at a revision (the Files tab's find in files). */
 export type GrepLine = { path: string; line: number; text: string; skipped: number };
 export type GrepAnswer = { lines: GrepLine[]; files: number; more: boolean; flavour: "perl" | "extended" };
+
+// ---------------------------------------------------------------------------------------------
+// The CI tab (phase 55): src-tauri/src/ci.rs and woodpecker.rs
+
+/** Where a repo's pipelines are (ci::RepoCi). */
+export type RepoCi = { provider: "woodpecker"; base: string; host: string; repo: number; name: string | null };
+
+/** What the CI tab knows of a repo before asking its server (ci::CiInfo). */
+export type CiInfo = {
+  ci: RepoCi | null;
+  label: string | null;
+  /** detected: found in the commits' checks; set: by hand; off: turned off; none: nothing found. */
+  how: "detected" | "set" | "off" | "none";
+  token: boolean;
+  github: string | null;
+};
+
+/** A pipeline as the list shows it (woodpecker::Run). Times are seconds since the epoch, 0 for not yet. */
+export type CiRun = {
+  number: number;
+  event: string;
+  status: string;
+  branch: string;
+  reference: string;
+  deployTo: string;
+  commit: string;
+  subject: string;
+  author: string;
+  cron: string;
+  reviewedBy: string;
+  created: number;
+  started: number;
+  finished: number;
+  errors: string[];
+  variables: [string, string][];
+};
+
+export type CiStep = { id: number; pid: number; name: string; state: string; exitCode: number; error: string | null; started: boolean; began: number; ended: number };
+export type CiWorkflow = { pid: number; name: string; state: string; error: string | null; began: number; ended: number; steps: CiStep[] };
+export type CiRunDetail = { run: CiRun; workflows: CiWorkflow[]; url: string; live: boolean };
+export type CiRunPage = { runs: CiRun[]; more: boolean };
+export type CiCron = { id: number; name: string; branch: string; schedule: string; next: number; enabled: boolean };
+export type CiFilter = { branch: string | null; event: string | null; status: string | null; page: number };
+
+/** What the author can do to a repo's CI (ci::Action). */
+export type CiAction =
+  | { kind: "run"; branch: string; variables: { name: string; value: string }[] }
+  | { kind: "restart"; number: number }
+  | { kind: "cancel"; number: number }
+  | { kind: "approve"; number: number }
+  | { kind: "decline"; number: number }
+  | { kind: "runCron"; id: number; name: string };
+
+/** An action's confirmation, before anything is sent (ci::Preview). */
+export type CiPreview = { title: string; verb: string; request: string; body: string | null; commit: string | null; commitSubject: string | null; notes: string[] };
+export type CiOutcome = { message: string; number: number | null };

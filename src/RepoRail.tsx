@@ -40,6 +40,8 @@ type Props = {
   onChanges: (repo: Repo, wt: Worktree) => void;
   /** Hide a repo, or show it again. */
   onHide: (repo: Repo, hidden: boolean) => void;
+  /** Opens the repo's CI tab with its setup dialog. */
+  onCi: (repo: Repo) => void;
   /** Choose the folders scanned for repos. */
   onRoots: () => void;
   projects: Project[];
@@ -166,6 +168,7 @@ export default function RepoRail({
   onMarkRead,
   onChanges,
   onHide,
+  onCi,
   onRoots,
   projects,
   selectedProject,
@@ -449,6 +452,7 @@ export default function RepoRail({
           onMarkRead={onMarkRead}
           onPin={(on) => pin(menu.repo!.id, on)}
           onHide={() => onHide(menu.repo!, true)}
+          onCi={() => onCi(menu.repo!)}
           onChanges={(() => {
             const main = menu.repo!.worktrees.find((w) => w.main && !w.prunable);
             return main ? () => onChanges(menu.repo!, main) : null;
@@ -554,6 +558,7 @@ function RepoMenu({
   onMarkRead,
   onPin,
   onHide,
+  onCi,
   onMove,
   onNewProject,
   onChanges,
@@ -572,6 +577,7 @@ function RepoMenu({
   onMarkRead: (repo: Repo) => void;
   onPin: (on: boolean) => void;
   onHide: () => void;
+  onCi: () => void;
   /** The main checkout's Changes; null for a bare repo. */
   onChanges: (() => void) | null;
   /** Into another project, or out of its own with null. */
@@ -610,6 +616,7 @@ function RepoMenu({
       <div className="menu-separator" />
       {item(pinned ? "Unpin" : "Pin to top", () => onPin(!pinned))}
       {item("Hide", onHide, { title: HIDE_TITLE })}
+      {item("CI settings…", onCi, { title: "Where this repo's pipelines are: found in its commits' checks, a Woodpecker server, or none" })}
       <div className="menu-separator" />
       {project && item(`Remove from ${project.name}`, () => onMove(null), { title: "Back among the repos of no project; a project with no repo left goes" })}
       {projects

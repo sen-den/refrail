@@ -6355,3 +6355,373 @@ input[type="range"]:focus-visible {
   margin-top: 0;
   padding: 3px 10px;
 }
+
+/* The CI tab (phase 55): its head and filters, the pipeline list on the left, the open
+   pipeline's facts and its workflows and steps on the right, and its dialogs. */
+.ci-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ci-head,
+.ci-filters {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.ci-view button.link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--link);
+  cursor: pointer;
+  text-align: left;
+}
+
+.ci-view button.link:hover {
+  text-decoration: underline;
+}
+
+.ci-view button.link.ci-commit {
+  color: inherit;
+}
+
+.ci-view button.link.ci-commit:hover {
+  color: var(--link);
+}
+
+.ci-where {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ci-filters input,
+.ci-filters select,
+.ci-field input,
+.ci-var-row input {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 3px 6px;
+  color: inherit;
+  font: inherit;
+}
+
+.ci-filters input:focus,
+.ci-field input:focus,
+.ci-var-row input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.ci-branch {
+  width: 180px;
+  font-family: var(--mono);
+}
+
+.ci-crons {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  overflow: hidden;
+}
+
+.ci-cron {
+  color: var(--text);
+}
+
+.ci-cron .link {
+  margin-left: 4px;
+}
+
+.ci-notice {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  background: var(--ok-bg);
+  border-bottom: 1px solid var(--border);
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.ci-notice.bad {
+  background: none;
+  color: var(--warn);
+}
+
+.ci-split {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.ci-list {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  border-right: 1px solid var(--border);
+}
+
+.ci-pipeline {
+  flex: 0 0 min(440px, 40%);
+  min-width: 0;
+  overflow-y: auto;
+}
+
+.ci-row {
+  display: grid;
+  grid-template-columns: 16px 40px 62px minmax(60px, 130px) 66px minmax(120px, 1fr) minmax(40px, 90px) 104px 52px;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 10px;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.ci-row > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ci-row:hover {
+  background: var(--hover);
+}
+
+.ci-row.selected {
+  background: var(--sel-soft);
+  color: var(--sel-text);
+}
+
+.ci-state {
+  text-align: center;
+  font-size: 12px;
+}
+
+.ci-state.success {
+  color: var(--ci-ok);
+}
+
+.ci-state.failure {
+  color: var(--ci-fail);
+  font-weight: 700;
+}
+
+.ci-state.pending {
+  color: var(--ci-pending);
+}
+
+.ci-state.blocked {
+  color: var(--warn);
+}
+
+.ci-state.skipped {
+  color: var(--muted);
+}
+
+.ci-number,
+.ci-took,
+.ci-when {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ci-took {
+  text-align: right;
+}
+
+.ci-event {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.ci-event.deployment,
+.ci-event.manual {
+  color: var(--accent);
+}
+
+.ci-commit {
+  font-family: var(--mono);
+  font-size: 12px;
+  text-align: left;
+}
+
+.ci-branch-name {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.ci-author {
+  color: var(--muted);
+}
+
+.ci-more {
+  display: block;
+  margin: 6px 10px;
+}
+
+.ci-error {
+  margin: 8px 10px;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.ci-detail {
+  padding: 8px 12px;
+}
+
+.ci-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  white-space: nowrap;
+}
+
+.ci-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px 12px;
+  margin: 0 0 8px;
+}
+
+.ci-facts dt {
+  color: var(--muted);
+}
+
+.ci-facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.ci-vars {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.ci-held {
+  margin: 0 0 8px;
+  color: var(--warn);
+}
+
+.ci-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ci-workflow {
+  display: flex;
+  flex-direction: column;
+}
+
+.ci-node {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 6px;
+  background: none;
+  border: none;
+  border-radius: 4px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ci-node:hover {
+  background: var(--hover);
+}
+
+.ci-node-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ci-workflow > .ci-node:first-child .ci-node-name {
+  font-weight: 600;
+}
+
+.ci-step {
+  padding-left: 26px;
+}
+
+.ci-exit {
+  color: var(--ci-fail);
+  font-size: 11px;
+}
+
+.ci-step-error {
+  margin: 0 0 2px 26px;
+}
+
+.ci-request pre {
+  margin: 4px 0 0;
+  padding: 6px 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.ci-confirm,
+.ci-build,
+.ci-setup {
+  width: min(620px, 92vw);
+}
+
+.ci-field {
+  display: grid;
+  gap: 4px;
+  margin: 4px 0 10px;
+}
+
+.ci-field input {
+  font-family: var(--mono);
+}
+
+.ci-field p {
+  margin: 0;
+}
+
+.ci-var-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.ci-var-row input:first-child {
+  font-family: var(--mono);
+}
+
+.ci-choice {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 6px 0;
+}
+
+.ci-by-hand {
+  margin: 0 0 6px 24px;
+}

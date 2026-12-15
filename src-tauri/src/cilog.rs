@@ -469,6 +469,7 @@ impl CiLogs {
                     base: t.base(),
                 }),
             },
+            e @ WoodpeckerError::Forbidden(..) => LogError::plain(e.to_string()),
             WoodpeckerError::Other(m) => LogError::plain(m),
         };
         let pipeline = self.woodpecker.pipeline(t).map_err(error)?;

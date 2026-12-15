@@ -1,5 +1,6 @@
 pub mod blame;
 pub mod blob;
+pub mod ci;
 pub mod cilog;
 pub mod claude;
 pub mod code;
@@ -42,7 +43,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_notification::NotificationExt;
 
@@ -1485,6 +1486,132 @@ async fn woodpecker_forget_token(app: AppHandle, host: String) -> Result<(), Str
     .await
 }
 
+/// The CI tab's repo: its CI as set by hand, turned off, or found in its commits' cached checks.
+#[tauri::command]
+async fn ci_info(app: AppHandle, id: String, path: String) -> Result<ci::CiInfo, String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let github = state.github.repo(Path::new(&path)).map(|r| r.key());
+        Ok(ci::info(
+            &state.store,
+            state.ci_logs.woodpecker(),
+            &id,
+            github,
+        ))
+    })
+    .await
+}
+
+/// What the author chose for a repo's CI: `detect` again, `off`, or a Woodpecker server and the
+/// repo's name there (looked up with the saved token).
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum CiChoice {
+    Detect,
+    Off,
+    Woodpecker { base: String, name: String },
+}
+
+#[tauri::command]
+async fn ci_set(
+    app: AppHandle,
+    id: String,
+    path: String,
+    choice: CiChoice,
+) -> Result<ci::CiInfo, String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let setting = match choice {
+            CiChoice::Detect => None,
+            CiChoice::Off => Some(ci::Setting::Off),
+            CiChoice::Woodpecker { base, name } => Some(ci::Setting::Set(ci::set_by_hand(
+                state.ci_logs.woodpecker(),
+                &base,
+                &name,
+            )?)),
+        };
+        ci::save_setting(&state.store, &id, setting.as_ref())?;
+        let github = state.github.repo(Path::new(&path)).map(|r| r.key());
+        Ok(ci::info(
+            &state.store,
+            state.ci_logs.woodpecker(),
+            &id,
+            github,
+        ))
+    })
+    .await
+}
+
+/// A page of the repo's pipelines, newest first.
+#[tauri::command]
+async fn ci_runs(
+    app: AppHandle,
+    ci: ci::RepoCi,
+    filter: ci::Filter,
+) -> Result<ci::RunPage, String> {
+    blocking(move || ci::runs(app.state::<AppState>().ci_logs.woodpecker(), &ci, &filter)).await
+}
+
+/// One pipeline with its workflows and steps.
+#[tauri::command]
+async fn ci_run(app: AppHandle, ci: ci::RepoCi, number: u64) -> Result<ci::RunDetail, String> {
+    blocking(move || ci::detail(app.state::<AppState>().ci_logs.woodpecker(), &ci, number)).await
+}
+
+#[tauri::command]
+async fn ci_crons(app: AppHandle, ci: ci::RepoCi) -> Result<Vec<woodpecker::Cron>, String> {
+    blocking(move || ci::crons(app.state::<AppState>().ci_logs.woodpecker(), &ci)).await
+}
+
+/// An action's confirmation: its exact request, and for a build the commit it should take.
+/// Nothing is sent.
+#[tauri::command]
+async fn ci_preview(
+    path: String,
+    ci: ci::RepoCi,
+    action: ci::Action,
+) -> Result<ci::Preview, String> {
+    blocking(move || ci::preview(&ci, &action, Path::new(&path))).await
+}
+
+/// Sends a confirmed action (invariant 5) and logs it to the Console with the answer.
+#[tauri::command]
+async fn ci_act(
+    app: AppHandle,
+    name: String,
+    ci: ci::RepoCi,
+    action: ci::Action,
+) -> Result<ci::Outcome, String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let req = action.request(ci.repo);
+        let started = Instant::now();
+        let result = ci::act(state.ci_logs.woodpecker(), &ci, &action);
+        let mut output = action.title();
+        if let Some(body) = &req.body {
+            output.push('\n');
+            output.push_str(&body.to_string());
+        }
+        output.push_str("\n→ ");
+        output.push_str(match &result {
+            Ok(o) => &o.message,
+            Err(e) => e,
+        });
+        state.console.push(
+            ConsoleEntry::new(
+                EntryKind::Request,
+                Some(&name),
+                format!("POST {}{}", ci.base, req.path),
+            )
+            .failed(result.is_err())
+            .took(started.elapsed().as_millis() as u64)
+            .output(output),
+        );
+        result
+    })
+    .await
+}
+
 /// Whether Claude Code is installed and signed in (`claude --version`, `claude auth status`).
 #[tauri::command]
 async fn claude_status() -> Result<ClaudeStatus, String> {
@@ -1914,6 +2041,13 @@ pub fn run() {
             woodpecker_save_token,
             woodpecker_token_saved,
             woodpecker_forget_token,
+            ci_info,
+            ci_set,
+            ci_runs,
+            ci_run,
+            ci_crons,
+            ci_preview,
+            ci_act,
             claude_status,
             claude_sign_in,
             claude_hand_off,

@@ -14,7 +14,7 @@ function seconds(ms: number) {
   return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
 }
 
-const KIND_MARK: Record<ConsoleEntry["kind"], string> = { command: "$", notice: "🔔", info: "·" };
+const KIND_MARK: Record<ConsoleEntry["kind"], string> = { command: "$", notice: "🔔", info: "·", request: "⇄" };
 
 export default function Console() {
   const [entries, setEntries] = useState<ConsoleEntry[]>([]);
