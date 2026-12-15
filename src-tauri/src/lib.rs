@@ -7,6 +7,7 @@ pub mod code;
 pub mod commit;
 pub mod console;
 pub mod dbview;
+pub mod deploy;
 pub mod diff;
 pub mod discovery;
 pub mod encoding;
@@ -1612,6 +1613,176 @@ async fn ci_act(
     .await
 }
 
+/// The repo's CI and its token, for the deploy commands: None when it has no Woodpecker or no
+/// token, so the Log draws no labels and offers no deploy.
+fn deploy_ci(state: &AppState, id: &str, path: &str) -> Option<ci::RepoCi> {
+    let github = state.github.repo(Path::new(path)).map(|r| r.key());
+    let info = ci::info(&state.store, state.ci_logs.woodpecker(), id, github);
+    info.ci.filter(|_| info.token)
+}
+
+/// Where each deploy target is, for the Log's labels; None without a Woodpecker and a token.
+/// `known` (the targets from an earlier read) skips reading the repo and its pipelines.
+#[tauri::command]
+async fn deploy_labels(
+    app: AppHandle,
+    id: String,
+    path: String,
+    known: Option<Vec<String>>,
+) -> Result<Option<deploy::Labels>, String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let Some(ci) = deploy_ci(&state, &id, &path) else {
+            return Ok(None);
+        };
+        deploy::labels(
+            &state.store,
+            state.ci_logs.woodpecker(),
+            &ci,
+            &id,
+            Path::new(&path),
+            known,
+        )
+        .map(Some)
+    })
+    .await
+}
+
+/// What the deploy dialog shows for a commit: targets, variables, its passed build, where each
+/// target is, and whether the repo allows deployments.
+#[tauri::command]
+async fn deploy_plan(
+    app: AppHandle,
+    id: String,
+    path: String,
+    ci: ci::RepoCi,
+    commit: String,
+) -> Result<deploy::Plan, String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        deploy::plan(
+            &state.store,
+            state.ci_logs.woodpecker(),
+            &ci,
+            &id,
+            Path::new(&path),
+            &commit,
+        )
+    })
+    .await
+}
+
+/// What deploying `to` moves a target at `from`. When `from` is not here, origin is fetched
+/// first (`git fetch --prune origin`, logged in the Console).
+#[tauri::command]
+async fn deploy_move(
+    app: AppHandle,
+    name: String,
+    path: String,
+    from: String,
+    to: String,
+) -> Result<deploy::Move, String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let fetch = || {
+            let command = git::git(["fetch", "--prune", "origin"])
+                .cwd(&path)
+                .network();
+            let line = command.describe();
+            let started = Instant::now();
+            let result = command.output();
+            let (ok, output) = match &result {
+                Ok(out) => (
+                    out.status.success(),
+                    String::from_utf8_lossy(&out.stderr).trim().to_string(),
+                ),
+                Err(e) => (false, e.to_string()),
+            };
+            state.console.push(
+                ConsoleEntry::new(EntryKind::Command, Some(&name), line)
+                    .failed(!ok)
+                    .took(started.elapsed().as_millis() as u64)
+                    .output(format!(
+                        "To find the commit a deploy target is at.\n{output}"
+                    )),
+            );
+            if ok {
+                Ok(())
+            } else {
+                Err(format!("git fetch failed: {output}"))
+            }
+        };
+        deploy::movement(Path::new(&path), &from, &to, fetch)
+    })
+    .await
+}
+
+/// The exact request a deploy sends, or why it cannot be sent.
+#[tauri::command]
+async fn deploy_request(ci: ci::RepoCi, deploy: deploy::Deploy) -> Result<String, String> {
+    deploy.check()?;
+    let server = ci.server()?;
+    Ok(format!("POST {}{}", server.base(), deploy.path(ci.repo)))
+}
+
+/// Sends a deploy the author confirmed, logs it to the Console, and keeps its variables for the
+/// next deploy to the same target.
+#[tauri::command]
+async fn ci_deploy(
+    app: AppHandle,
+    id: String,
+    name: String,
+    ci: ci::RepoCi,
+    deploy: deploy::Deploy,
+) -> Result<ci::Outcome, String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let started = Instant::now();
+        let result = deploy::deploy(state.ci_logs.woodpecker(), &ci, &deploy);
+        let base = ci
+            .server()
+            .map(|s| s.base())
+            .unwrap_or_else(|_| ci.base.clone());
+        state.console.push(
+            ConsoleEntry::new(
+                EntryKind::Request,
+                Some(&name),
+                format!("POST {base}{}", deploy.path(ci.repo)),
+            )
+            .failed(result.is_err())
+            .took(started.elapsed().as_millis() as u64)
+            .output(format!(
+                "{}\n→ {}",
+                deploy.title(),
+                match &result {
+                    Ok(o) => o.message.clone(),
+                    Err(e) => e.clone(),
+                }
+            )),
+        );
+        if result.is_ok() {
+            let _ = deploy::remember(&state.store, &id, &deploy);
+        }
+        result
+    })
+    .await
+}
+
+/// The repo's deploy settings: the usual target, hidden and added targets.
+#[tauri::command]
+async fn deploy_settings(app: AppHandle, id: String) -> deploy::Settings {
+    deploy::settings(&app.state::<AppState>().store, &id)
+}
+
+#[tauri::command]
+async fn deploy_settings_set(
+    app: AppHandle,
+    id: String,
+    settings: deploy::Settings,
+) -> Result<(), String> {
+    deploy::save_settings(&app.state::<AppState>().store, &id, &settings)
+}
+
 /// Whether Claude Code is installed and signed in (`claude --version`, `claude auth status`).
 #[tauri::command]
 async fn claude_status() -> Result<ClaudeStatus, String> {
@@ -2048,6 +2219,13 @@ pub fn run() {
             ci_crons,
             ci_preview,
             ci_act,
+            deploy_labels,
+            deploy_plan,
+            deploy_move,
+            deploy_request,
+            ci_deploy,
+            deploy_settings,
+            deploy_settings_set,
             claude_status,
             claude_sign_in,
             claude_hand_off,

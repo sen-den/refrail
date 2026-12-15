@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import type { CiAction, CiInfo, CiOutcome, CiPreview, CiRun, Repo, RepoCi } from "../types";
+import type { CiAction, CiInfo, CiOutcome, CiPreview, CiRun, DeployLabels, DeploySettings, Repo, RepoCi } from "../types";
 
 // The CI tab's dialogs: an action's confirmation (invariant 5: the repo, the commit and the
 // exact request, and nothing sent before the click), Run build's branch and variables, and the
@@ -197,11 +197,38 @@ export function CiSetup({ repo, info, onDone, onClose }: { repo: Repo; info: CiI
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Deploy targets (phase 56): the usual one, the ones offered, and the author's own.
+  const [deploy, setDeploy] = useState<DeploySettings | null>(null);
+  const [found, setFound] = useState<{ pipelines: string[]; history: string[] } | null>(null);
+  const [added, setAdded] = useState("");
+  const canDeploy = !!info.ci && info.token;
+  useEffect(() => {
+    invoke<DeploySettings>("deploy_settings", { id: repo.id })
+      .then((d) => {
+        setDeploy(d);
+        setAdded(d.added.join(", "));
+      })
+      .catch(() => {});
+    if (!canDeploy) return;
+    invoke<DeployLabels | null>("deploy_labels", { id: repo.id, path: repo.path, known: null })
+      .then((l) => setFound({ pipelines: l?.known ?? [], history: l?.environments.history ?? [] }))
+      .catch(() => setFound({ pipelines: [], history: [] }));
+  }, [repo.id, repo.path, canDeploy]);
+  const addedList = added
+    .split(/[\s,]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+  const badTarget = addedList.find((t) => !/^[A-Za-z0-9._][A-Za-z0-9._-]*$/.test(t));
+  const targets = [...new Set([...(found?.pipelines ?? []), ...(found?.history ?? []), ...addedList])];
+  const usual = deploy?.default ?? (targets.includes("prod") ? "prod" : (targets.find((t) => !deploy?.hidden.includes(t)) ?? null));
+
   const save = () => {
     setBusy(true);
     setError(null);
     const c = choice === "woodpecker" ? { kind: "woodpecker", base: base.trim(), name: name.trim() } : { kind: choice };
-    invoke<CiInfo>("ci_set", { id: repo.id, path: repo.path, choice: c })
+    const settings = deploy && { ...deploy, added: addedList };
+    (settings ? invoke("deploy_settings_set", { id: repo.id, settings }) : Promise.resolve())
+      .then(() => invoke<CiInfo>("ci_set", { id: repo.id, path: repo.path, choice: c }))
       .then(onDone)
       .catch((e) => setError(String(e)))
       .finally(() => setBusy(false));
@@ -240,6 +267,58 @@ export function CiSetup({ repo, info, onDone, onClose }: { repo: Repo; info: CiI
             <input type="radio" checked={choice === "off"} onChange={() => setChoice("off")} />
             <span>None: show no CI for this repo</span>
           </label>
+          {canDeploy && choice !== "off" && deploy && (
+            <div className="deploy-setup">
+              <div className="menu-heading">Deploy targets</div>
+              {!found ? (
+                <p className="muted">Reading the deploy pipelines and the deployments…</p>
+              ) : targets.length === 0 ? (
+                <p className="muted">No deploy pipeline names a target, and nothing was deployed yet: add your own below.</p>
+              ) : (
+                <table className="deploy-targets">
+                  <thead>
+                    <tr>
+                      <th>Usual</th>
+                      <th>Offered</th>
+                      <th>Target</th>
+                      <th>Found in</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {targets.map((t) => {
+                      const hidden = deploy.hidden.includes(t);
+                      const where = [found.pipelines.includes(t) && "the pipelines", found.history.includes(t) && "past deployments", addedList.includes(t) && "your list"].filter(Boolean).join(", ");
+                      return (
+                        <tr key={t}>
+                          <td>
+                            <input type="radio" name="usual-target" checked={usual === t} onChange={() => setDeploy({ ...deploy, default: t, hidden: deploy.hidden.filter((h) => h !== t) })} />
+                          </td>
+                          <td>
+                            <input
+                              type="checkbox"
+                              checked={!hidden}
+                              disabled={usual === t}
+                              onChange={() => setDeploy({ ...deploy, hidden: hidden ? deploy.hidden.filter((h) => h !== t) : [...deploy.hidden, t] })}
+                            />
+                          </td>
+                          <td>
+                            <code>{t}</code>
+                          </td>
+                          <td className="muted">{where}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+              <label className="ci-field">
+                <span>Your own targets</span>
+                <input value={added} spellCheck={false} placeholder="names, comma-separated" onChange={(e) => setAdded(e.target.value)} />
+              </label>
+              {badTarget && <p className="op-error">{badTarget} is not a target name: letters, digits, ., _ and -.</p>}
+              <p className="muted">The deploy dialog offers the usual target first and the others under it; the Log labels where each one is.</p>
+            </div>
+          )}
           {error && <p className="op-error">{error}</p>}
         </div>
         <footer className="op-buttons">
@@ -247,7 +326,7 @@ export function CiSetup({ repo, info, onDone, onClose }: { repo: Repo; info: CiI
           <button className="apply secondary" disabled={busy} onClick={onClose}>
             Close
           </button>
-          <button className="apply" disabled={busy || (choice === "woodpecker" && (!base.trim() || !name.trim()))} onClick={save}>
+          <button className="apply" disabled={busy || !!badTarget || (choice === "woodpecker" && (!base.trim() || !name.trim()))} onClick={save}>
             {busy ? "Looking it up…" : "Save"}
           </button>
         </footer>

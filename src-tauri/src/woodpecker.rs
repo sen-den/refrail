@@ -803,8 +803,18 @@ impl Woodpecker {
     /// A repo by its forge name (`owner/name`).
     pub fn lookup(&self, s: &Server, full_name: &str) -> Result<RemoteRepo, WoodpeckerError> {
         let v = self.read(s, &format!("/api/repos/lookup/{full_name}"))?;
+        Self::remote_repo(s, &v, full_name)
+    }
+
+    /// A repo by its id there: where its pipelines are, and whether it allows deployments.
+    pub fn repo_by_id(&self, s: &Server, id: u64) -> Result<RemoteRepo, WoodpeckerError> {
+        let v = self.read(s, &format!("/api/repos/{id}"))?;
+        Self::remote_repo(s, &v, &format!("repo {id}"))
+    }
+
+    fn remote_repo(s: &Server, v: &Value, what: &str) -> Result<RemoteRepo, WoodpeckerError> {
         let id = v.get("id").and_then(Value::as_u64).ok_or_else(|| {
-            WoodpeckerError::Other(format!("{} did not give {full_name}'s id", s.host))
+            WoodpeckerError::Other(format!("{} did not give {what}'s id", s.host))
         })?;
         let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         Ok(RemoteRepo {

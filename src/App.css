@@ -6584,8 +6584,9 @@ input[type="range"]:focus-visible {
 
 .ci-detail-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
   margin-bottom: 6px;
   white-space: nowrap;
 }
@@ -6724,4 +6725,122 @@ input[type="range"]:focus-visible {
 
 .ci-by-hand {
   margin: 0 0 6px 24px;
+}
+
+/* Deploys and environments (phase 56) */
+
+.ref.env {
+  color: var(--env);
+  font-weight: 600;
+  flex: 0 1 auto;
+}
+
+.ref.env .env-mark {
+  flex: none;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.ref.env.running {
+  font-weight: 400;
+  font-style: italic;
+}
+
+.lrow.selected .ref.env {
+  color: var(--on-selected);
+}
+
+.ci-deploy {
+  width: min(680px, 94vw);
+}
+
+.ci-field select,
+.ci-var-row select {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 3px 6px;
+  color: inherit;
+  font: inherit;
+}
+
+.ci-field select:focus,
+.ci-var-row select:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.ci-field select {
+  justify-self: start;
+  min-width: 220px;
+}
+
+.ci-var-row + .ci-var-row {
+  margin-top: 4px;
+}
+
+.deploy-var-name {
+  align-self: center;
+  font-family: var(--mono);
+}
+
+.deploy-move {
+  margin: 0 0 8px;
+}
+
+.deploy-move p {
+  margin: 0 0 4px;
+}
+
+.deploy-lines summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.deploy-lines ul {
+  margin: 4px 0 4px;
+  padding-left: 18px;
+  max-height: 160px;
+  overflow: auto;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.deploy-lines li {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.deploy-nobuild {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  align-items: baseline;
+}
+
+.deploy-more {
+  margin: 0 0 8px;
+}
+
+.deploy-setup {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.deploy-targets {
+  border-collapse: collapse;
+  margin: 4px 0 8px;
+}
+
+.deploy-targets th {
+  font-weight: 400;
+  color: var(--muted);
+  text-align: left;
+  padding: 0 12px 2px 0;
+}
+
+.deploy-targets td {
+  padding: 1px 12px 1px 0;
 }

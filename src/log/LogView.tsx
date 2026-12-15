@@ -1,13 +1,14 @@
-import { memo, useMemo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useContext, useMemo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import Toolbar from "./Toolbar";
 import RefLabels from "./RefLabels";
+import { envMarks, mergeEnv, type EnvMark } from "./EnvLabels";
 import { loadView, rowColumns, saveView, type ViewOptions } from "./ViewMenu";
 import { ROW_H, arrowAt, colorAt, graphWidth, laneX, paintGraph } from "./paint";
 import { BranchMenu, loadFavorites, pickTargets, type BranchActions } from "../branches";
 import { logDate } from "../format";
-import { CiMark } from "../github";
+import { CiLogContext, CiMark } from "../github";
 import { useTheme } from "../theme/store";
 import { useCommands } from "../commands";
 import { useBookmarks } from "../bookmarks";
@@ -17,6 +18,8 @@ import {
   NO_FILTER,
   type Ci,
   type ClaudeStatus,
+  type CiInfo,
+  type DeployLabels,
   type SummaryMark,
   type Gap,
   type GithubRepo,
@@ -80,6 +83,12 @@ type Props = {
   actions: Omit<BranchActions, "onOperation">;
   /** Claude Code here: "Summarize with Claude" in the row menu. Kept summaries show without it. */
   claude: ClaudeStatus | null;
+  /** The Log is the tab shown: only then are running deployments read again. */
+  active: boolean;
+  /** Bumped when a deploy was sent from refrail: read the deploy targets again. */
+  deploys: number;
+  /** The repo's usual deploy target as read here, for the CI tab's "Deploy to …". */
+  onDeployTarget: (repo: string, target: string | null) => void;
 };
 
 /** Commits a pick may have at most (claude::summary::MAX_PICK). */
@@ -112,6 +121,9 @@ export default function LogView({
   onClearHighlight,
   actions,
   claude,
+  active,
+  deploys,
+  onDeployTarget,
 }: Props) {
   /** The branch under the pointer (a color id): highlighted while it stays there. */
   const [hover, setHover] = useState<number | null>(null);
@@ -301,10 +313,64 @@ export default function LogView({
   const refresh = useCallback(() => setManual((m) => m + 1), []);
   const bookmarkList = useBookmarks(repo.id);
   const bookmarked = useMemo(() => new Map(bookmarkList.map((b) => [b.oid, b.mark])), [bookmarkList]);
+  // Deploy targets (phase 56): where each one is, read from the repo's Woodpecker when the repo
+  // opens, when its refs move (at most every 5 minutes: agents move refs all day), and after a
+  // deploy from refrail; while a deployment runs and the Log is shown, the newest page again every
+  // 10 s, merged into what is shown. Nothing is read with the labels off.
+  const ciActions = useContext(CiLogContext);
+  const [ciInfo, setCiInfo] = useState<CiInfo | null>(null);
+  const [envLabels, setEnvLabels] = useState<DeployLabels | null>(null);
+  const envRead = useRef<{ repo: string; at: number; deploys: number } | null>(null);
+  const envOn = view.environments !== "off";
+  useEffect(() => {
+    setCiInfo(null);
+    setEnvLabels(null);
+    envRead.current = null;
+  }, [repo.id]);
+  // Read whenever the Log is shown (it is local), so a token added in the CI tab counts.
+  useEffect(() => {
+    if (!active) return;
+    let cancelled = false;
+    invoke<CiInfo>("ci_info", { id: repo.id, path: repo.path })
+      .then((i) => !cancelled && setCiInfo(i))
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [repo.id, repo.path, active]);
+  const deployable = !!ciInfo?.ci && ciInfo.token;
+  useEffect(() => {
+    if (!deployable || !envOn) return;
+    const last = envRead.current;
+    if (last && last.repo === repo.id && last.deploys === deploys && Date.now() - last.at < 300_000) return;
+    const id = repo.id;
+    envRead.current = { repo: id, at: Date.now(), deploys };
+    // Not cancelled when the refs move again: a later read may be skipped, so this one lands.
+    const mine = () => envRead.current?.repo === id;
+    invoke<DeployLabels | null>("deploy_labels", { id, path: repo.path, known: null })
+      .then((l) => mine() && setEnvLabels(l))
+      .catch(() => mine() && setEnvLabels(null));
+  }, [deployable, envOn, repo.id, repo.path, version, deploys]);
+  const deploying = (envLabels?.environments.running.length ?? 0) > 0;
+  useEffect(() => {
+    if (!deploying || !active || !envOn) return;
+    const known = envLabels?.known ?? null;
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      const id = repo.id;
+      invoke<DeployLabels | null>("deploy_labels", { id, path: repo.path, known })
+        .then((l) => l && envRead.current?.repo === id && setEnvLabels((old) => (old ? mergeEnv(old, l) : l)))
+        .catch(() => {});
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [deploying, active, envOn, repo.id, repo.path, envLabels?.known]);
+  useEffect(() => onDeployTarget(repo.id, envLabels?.default ?? null), [repo.id, envLabels?.default, onDeployTarget]);
+  const envByOid = useMemo(() => envMarks(envLabels, view.environments), [envLabels, view.environments]);
+
   // The palette's view commands: "log.view.hash" turns the hash column on or off.
   useCommands((id) => {
     const k = id.startsWith("log.view.") ? (id.slice(9) as keyof ViewOptions) : null;
-    if (k && k in view) changeView({ ...view, [k]: !view[k] });
+    if (k && k in view && typeof view[k] === "boolean") changeView({ ...view, [k]: !view[k] });
   });
 
   // The repo was opened again: the same view, its rows with fresh "new" marks.
@@ -912,6 +978,7 @@ export default function LogView({
                   selected={sel.rows.has(i)}
                   mine={row ? isMine(row) : false}
                   ci={row ? ci.current.get(row.oid) : undefined}
+                  env={row ? envByOid.get(row.oid.toLowerCase()) : undefined}
                   bookmark={row ? bookmarked.get(row.oid) : undefined}
                   ai={aiByRow.get(i)}
                   aiRunning={!!row && running.has(row.oid)}
@@ -1027,6 +1094,33 @@ export default function LogView({
                 <div className="menu-separator" />
               </>
             )}
+            {deployable && ciActions?.deploy && (
+              <>
+                {envLabels?.default && (
+                  <button
+                    className="menu-item"
+                    title="Opens the deploy dialog for this commit: nothing is sent before you confirm there"
+                    onClick={() => {
+                      ciActions.deploy?.(menu.oid, envLabels.default);
+                      setMenu(null);
+                    }}
+                  >
+                    Deploy to {envLabels.default}…
+                  </button>
+                )}
+                <button
+                  className="menu-item"
+                  title="Deploy this commit to a target you choose"
+                  onClick={() => {
+                    ciActions.deploy?.(menu.oid, null);
+                    setMenu(null);
+                  }}
+                >
+                  Deploy…
+                </button>
+                <div className="menu-separator" />
+              </>
+            )}
             <button
               className="menu-item"
               onClick={() => {
@@ -1125,6 +1219,8 @@ type RowProps = {
   aiRunning: boolean;
   /** One of the commits of the summary hovered or open. */
   tinted: boolean;
+  /** Deploy targets on this commit. */
+  env: EnvMark[] | undefined;
   github: GithubRepo | null;
   view: ViewOptions;
   columns: string;
@@ -1135,7 +1231,7 @@ type RowProps = {
   onAi: (e: React.MouseEvent<HTMLSpanElement>, index: number, how: "enter" | "leave" | "click") => void;
 };
 
-const LogRow = memo(function LogRow({ index, row, selected, mine, ci, bookmark, ai, aiRunning, tinted, github, view, columns, onRefMenu, onDown, onMove, onMenu, onAi }: RowProps) {
+const LogRow = memo(function LogRow({ index, row, selected, mine, ci, env, bookmark, ai, aiRunning, tinted, github, view, columns, onRefMenu, onDown, onMove, onMenu, onAi }: RowProps) {
   const base = selected ? "lrow selected" : row?.inHead && view.tintCurrent ? "lrow current" : "lrow";
   const dimmed = view.dimMerges && row && row.parents > 1 ? `${base} merge-dim` : base;
   const cls = tinted ? `${dimmed} ai-covered` : dimmed;
@@ -1178,7 +1274,7 @@ const LogRow = memo(function LogRow({ index, row, selected, mine, ci, bookmark, 
           </span>
         )}
         <span className="subject-text">{row?.subject}</span>
-        {row && <RefLabels refs={row.refs} onMenu={onRefMenu} tagNames={view.tagNames} compact={view.compactRefs} />}
+        {row && <RefLabels refs={row.refs} onMenu={onRefMenu} tagNames={view.tagNames} compact={view.compactRefs} env={env} />}
       </div>
       {view.author && <div className={mine ? "c-author mine" : "c-author"}>{row?.author}</div>}
       {view.date && <div className="c-date">{row && logDate(row.time)}</div>}

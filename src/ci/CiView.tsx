@@ -116,8 +116,14 @@ export function originBranches(refs: Refs | null): string[] {
     .map((r) => r.name.slice(7));
 }
 
-/** A pipeline to show, asked for from elsewhere (the Log's CI popover), or the setup dialog. */
-export type CiRequest = { seq: number; host?: string; repo?: number; number?: number; setup?: boolean };
+/** A pipeline to show, asked for from elsewhere (the Log's CI popover, a deploy), the setup dialog,
+ *  or Run build on a branch (a deploy with no passed build); `notice` is said above the list. */
+export type CiRequest = { seq: number; host?: string; repo?: number; number?: number; setup?: boolean; build?: string; notice?: { text: string; ok: boolean } };
+
+/** Whether a pipeline is a passed build a deployment can run again. */
+export function deployable(run: CiRun): boolean {
+  return run.status === "success" && (run.event === "push" || run.event === "manual");
+}
 
 type Props = {
   repo: Repo;
@@ -128,11 +134,15 @@ type Props = {
   onJump: (oid: string, name: string) => void;
   onOpenLog: (log: LogRef) => void;
   onAddToken: (server: TokenHost, then?: () => void) => void;
+  /** The repo's usual deploy target, when the Log has read it. */
+  deployTarget: string | null;
+  /** Opens the deploy dialog for a commit, at a target or the usual one (null). */
+  onDeploy: (commit: string, target: string | null) => void;
 };
 
 type Menu = { x: number; y: number; run: CiRun };
 
-export default function CiView({ repo, refs, active, request, onRequestDone, onJump, onOpenLog, onAddToken }: Props) {
+export default function CiView({ repo, refs, active, request, onRequestDone, onJump, onOpenLog, onAddToken, deployTarget, onDeploy }: Props) {
   const [info, setInfo] = useState<CiInfo | null>(null);
   const [infoError, setInfoError] = useState<string | null>(null);
   const [filter, setFilter] = useState<Omit<CiFilter, "page">>({ branch: null, event: null, status: null });
@@ -147,7 +157,7 @@ export default function CiView({ repo, refs, active, request, onRequestDone, onJ
   const [detailError, setDetailError] = useState<string | null>(null);
   const [crons, setCrons] = useState<CiCron[] | null>(null);
   const [confirm, setConfirm] = useState<{ action: CiAction; run: CiRun | null } | null>(null);
-  const [building, setBuilding] = useState(false);
+  const [building, setBuilding] = useState<string | false>(false);
   const [setup, setSetup] = useState(false);
   const [notice, setNotice] = useState<{ text: string; ok: boolean } | null>(null);
   const [menu, setMenu] = useState<Menu | null>(null);
@@ -236,16 +246,20 @@ export default function CiView({ repo, refs, active, request, onRequestDone, onJ
   useEffect(() => {
     if (!request || !info) return;
     if (request.setup) setSetup(true);
+    if (request.build !== undefined) setBuilding(request.build);
+    if (request.notice) setNotice(request.notice);
     if (request.number) {
       if (ci && request.host === ci.host && request.repo === ci.repo) {
         setDetail(null);
         setSelected(request.number);
+        // A pipeline just started (a deploy) is not in the list read before it.
+        if (active && ready) loadRuns(pages, true);
       } else {
         setNotice({ text: `Pipeline ${request.number} is on ${request.host}, repo ${request.repo}, not this repo's CI as set.`, ok: false });
       }
     }
     onRequestDone(request.seq);
-  }, [request, info, ci, onRequestDone]);
+  }, [request, info, ci, onRequestDone, active, ready, pages, loadRuns]);
 
   // Polled while shown, and only while something in view is not over.
   const anyLive = runs.some((r) => live(r.status)) || !!detail?.live;
@@ -325,7 +339,7 @@ export default function CiView({ repo, refs, active, request, onRequestDone, onJ
       </button>
       <span className="toolbar-gap" />
       {ready && (
-        <button className="apply" onClick={() => setBuilding(true)} title="A manual pipeline at the head of a branch on origin, with variables">
+        <button className="apply" onClick={() => setBuilding("")} title="A manual pipeline at the head of a branch on origin, with variables">
           Run build…
         </button>
       )}
@@ -356,10 +370,10 @@ export default function CiView({ repo, refs, active, request, onRequestDone, onJ
           onClose={() => setSetup(false)}
         />
       )}
-      {building && ci && (
+      {building !== false && ci && (
         <RunBuild
           branches={branches}
-          initial={selectedRun?.branch && branches.includes(selectedRun.branch) ? selectedRun.branch : branches[0] ?? ""}
+          initial={building || (selectedRun?.branch && branches.includes(selectedRun.branch) ? selectedRun.branch : branches[0] ?? "")}
           onNext={(action) => {
             setBuilding(false);
             setConfirm({ action, run: null });
@@ -549,6 +563,8 @@ export default function CiView({ repo, refs, active, request, onRequestDone, onJ
               d={detail}
               now={now}
               onAction={(action) => setConfirm({ action, run: detail.run })}
+              deployTarget={deployTarget}
+              onDeploy={onDeploy}
               onJump={onJump}
               onLog={openStepLog}
             />
@@ -570,6 +586,31 @@ export default function CiView({ repo, refs, active, request, onRequestDone, onJ
                 {LABEL[a.kind]}
               </button>
             ))}
+            {deployable(menu.run) && (
+              <>
+                <div className="menu-separator" />
+                {deployTarget && (
+                  <button
+                    className="menu-item"
+                    onClick={() => {
+                      onDeploy(menu.run.commit, deployTarget);
+                      setMenu(null);
+                    }}
+                  >
+                    Deploy to {deployTarget}…
+                  </button>
+                )}
+                <button
+                  className="menu-item"
+                  onClick={() => {
+                    onDeploy(menu.run.commit, null);
+                    setMenu(null);
+                  }}
+                >
+                  Deploy…
+                </button>
+              </>
+            )}
             <div className="menu-separator" />
             <button
               className="menu-item"
@@ -602,12 +643,16 @@ function PipelineView({
   d,
   now,
   onAction,
+  deployTarget,
+  onDeploy,
   onJump,
   onLog,
 }: {
   d: CiRunDetail;
   now: number;
   onAction: (a: CiAction) => void;
+  deployTarget: string | null;
+  onDeploy: (commit: string, target: string | null) => void;
   onJump: (oid: string, name: string) => void;
   onLog: (d: CiRunDetail, name: string, pid: number, state: string) => void;
 }) {
@@ -625,6 +670,11 @@ function PipelineView({
             {LABEL[a.kind]}
           </button>
         ))}
+        {deployable(r) && (
+          <button className="apply secondary" title="Deploy this commit: the dialog shows the target, the move and the request first" onClick={() => onDeploy(r.commit, deployTarget)}>
+            {deployTarget ? `Deploy to ${deployTarget}…` : "Deploy…"}
+          </button>
+        )}
         <button className="link" title={d.url} onClick={() => open(d.url)}>
           Open ↗
         </button>

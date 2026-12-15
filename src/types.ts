@@ -903,3 +903,34 @@ export type CiAction =
 /** An action's confirmation, before anything is sent (ci::Preview). */
 export type CiPreview = { title: string; verb: string; request: string; body: string | null; commit: string | null; commitSubject: string | null; notes: string[] };
 export type CiOutcome = { message: string; number: number | null };
+
+/** A deployment: where it went, which commit, by whom, when (deploy::Deployed). */
+export type Deployed = { target: string; commit: string; number: number; author: string; when: number; status: string };
+/** Where each deploy target is: its newest successful deployment, and those running (deploy::Environments). */
+export type Environments = { deployed: Deployed[]; running: Deployed[]; history: string[] };
+/** What the Log labels: the usual target, the known ones, and where each is (deploy::Labels). */
+export type DeployLabels = { default: string | null; known: string[]; environments: Environments };
+/** A target as the deploy dialog offers it (deploy::Target). */
+export type DeployTarget = { name: string; inPipelines: boolean; inHistory: boolean; added: boolean; hidden: boolean; default: boolean };
+/** A variable the deploy pipelines choose by, and its values (deploy::Choice). */
+export type DeployChoice = { name: string; values: string[]; files: string[] };
+export type DeployVariable = { name: string; value: string };
+/** Everything the deploy dialog shows for a commit (deploy::Plan). */
+export type DeployPlan = {
+  commit: string;
+  subject: string;
+  targets: DeployTarget[];
+  variables: DeployChoice[];
+  remembered: Record<string, DeployVariable[]>;
+  build: CiRun | null;
+  environments: Environments;
+  allowDeploy: boolean;
+  files: string[];
+};
+export type DeployLine = { oid: string; subject: string; author: string };
+/** How a target would move (deploy::Move). */
+export type DeployMove = { kind: "same" | "forward" | "back" | "diverged" | "unknown"; ahead: number; behind: number; adds: DeployLine[]; drops: DeployLine[]; fetched: boolean };
+/** A deploy as sent (deploy::Deploy). */
+export type Deploy = { build: number; commit: string; target: string; variables: DeployVariable[]; task: string };
+/** The author's deploy settings for a repo (deploy::Settings). */
+export type DeploySettings = { default: string | null; hidden: string[]; added: string[]; values: Record<string, DeployVariable[]> };

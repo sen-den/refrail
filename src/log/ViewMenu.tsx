@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { EnvMode } from "./EnvLabels";
 
 // The JetBrains log's eye menu: how the log is ordered and drawn, and which columns it shows.
 // The order changes what git reads (it is part of the filter); the rest only changes drawing
@@ -23,6 +24,8 @@ export type ViewOptions = {
   date: boolean;
   hash: boolean;
   ci: boolean;
+  /** Deploy targets' labels: every target, the usual one only, or none (phase 56). */
+  environments: EnvMode;
 };
 
 const KEY = "refrail.view";
@@ -40,6 +43,7 @@ const DEFAULTS: ViewOptions = {
   date: true,
   hash: false,
   ci: true,
+  environments: "all",
 };
 
 export function loadView(): ViewOptions {
@@ -121,6 +125,12 @@ export default function ViewMenu({ view, onView, graph, onGraph }: Props) {
       {label}
     </button>
   );
+  const env = (mode: EnvMode, label: string, title: string) => (
+    <button className="menu-item check" title={title} onClick={() => onView({ ...view, environments: mode })}>
+      <span className="check-mark">{view.environments === mode ? "●" : ""}</span>
+      {label}
+    </button>
+  );
   const sort = (on: boolean, label: string, title: string) => (
     <button className="menu-item check" title={title} onClick={() => onGraph({ dateOrder: on })}>
       <span className="check-mark">{graph.dateOrder === on ? "●" : ""}</span>
@@ -166,6 +176,11 @@ export default function ViewMenu({ view, onView, graph, onGraph }: Props) {
           {toggle("date", "Date")}
           {toggle("hash", "Hash")}
           {toggle("ci", "CI", "The check column, for repositories on GitHub")}
+          <div className="menu-separator" />
+          <div className="menu-heading">Environments</div>
+          {env("all", "All targets", "Label the commit each deploy target is at (◆ prod), for a repo with a Woodpecker")}
+          {env("default", "Usual target only", "Only the repo's usual target, prod unless set otherwise in its CI settings")}
+          {env("off", "Off", "No deploy labels")}
         </div>
       )}
     </div>

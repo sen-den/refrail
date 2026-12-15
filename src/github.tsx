@@ -45,6 +45,8 @@ export type CiLogActions = {
   addToken: (host: TokenHost, then?: () => void) => void;
   /** Opens a Woodpecker pipeline in the CI tab (phase 55). */
   openCi?: (pipeline: { host: string; repo: number; number: number }) => void;
+  /** Opens the deploy dialog for a commit, at a target or the usual one (null) (phase 56). */
+  deploy?: (commit: string, target: string | null) => void;
 };
 
 /** The repo id and pipeline number of a Woodpecker pipeline's page. */

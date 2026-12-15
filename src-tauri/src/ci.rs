@@ -207,7 +207,7 @@ pub struct Filter {
 }
 
 /// A query string's value, percent-encoded but for unreserved characters and the comma.
-fn encode(text: &str) -> String {
+pub(crate) fn encode(text: &str) -> String {
     let mut out = String::new();
     for b in text.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b',' | b'/') {
@@ -350,7 +350,7 @@ fn valid_branch(name: &str) -> bool {
 }
 
 /// A variable's name: a letter or `_`, then letters, digits and `_`, as environment variables.
-fn valid_variable(name: &str) -> bool {
+pub(crate) fn valid_variable(name: &str) -> bool {
     let mut chars = name.chars();
     chars
         .next()
@@ -585,7 +585,7 @@ pub fn act(woodpecker: &Woodpecker, ci: &RepoCi, action: &Action) -> Result<Outc
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::woodpecker::Memory;
     use crate::woodpecker::Tokens;
@@ -595,16 +595,16 @@ mod tests {
 
     /// One request as the fake server saw it.
     #[derive(Debug, Clone)]
-    struct Seen {
-        method: String,
-        path: String,
-        auth: Option<String>,
-        body: String,
+    pub(crate) struct Seen {
+        pub(crate) method: String,
+        pub(crate) path: String,
+        pub(crate) auth: Option<String>,
+        pub(crate) body: String,
     }
 
     /// A Woodpecker on localhost: each (method, path) answers with a status and a body; any
     /// other request is a 404. Returns its address and what it was asked.
-    fn fake(routes: Vec<(&str, &str, u16, &str)>) -> (String, Arc<Mutex<Vec<Seen>>>) {
+    pub(crate) fn fake(routes: Vec<(&str, &str, u16, &str)>) -> (String, Arc<Mutex<Vec<Seen>>>) {
         let routes: Vec<(String, String, u16, String)> = routes
             .into_iter()
             .map(|(m, p, s, b)| (m.to_string(), p.to_string(), s, b.to_string()))
@@ -674,14 +674,14 @@ mod tests {
         (base, seen)
     }
 
-    fn client(base: &str) -> Woodpecker {
+    pub(crate) fn client(base: &str) -> Woodpecker {
         let tokens = Memory::default();
         let host = base.trim_start_matches("http://");
         tokens.set(host, "wp-token").unwrap();
         Woodpecker::new(Box::new(tokens))
     }
 
-    fn repo_ci(base: &str) -> RepoCi {
+    pub(crate) fn repo_ci(base: &str) -> RepoCi {
         RepoCi {
             provider: "woodpecker".into(),
             base: base.into(),

@@ -17,6 +17,7 @@ import GithubDialog from "./GithubDialog";
 import WoodpeckerDialog from "./WoodpeckerDialog";
 import CiLogView, { ciLogTabTitle, type CiLogTab } from "./ci/CiLogView";
 import CiView, { type CiRequest } from "./ci/CiView";
+import DeployDialog, { type DeployAsk } from "./ci/DeployDialog";
 import { CiLogContext, type CiLogActions } from "./github";
 import CatchUp from "./claude/CatchUp";
 import ClaudeDialog from "./claude/ClaudeDialog";
@@ -289,6 +290,13 @@ export default function App() {
     if (tab === "CI") setCiSeen(true);
   }, [tab]);
   const ciRequestDone = useCallback((seq: number) => setCiRequest((r) => (r?.seq === seq ? null : r)), []);
+  /** The deploy dialog (phase 56), and how many deploys were sent, so the Log reads its targets again. */
+  const [deployAsk, setDeployAsk] = useState<DeployAsk | null>(null);
+  const deploySeq = useRef(0);
+  const [deploys, setDeploys] = useState(0);
+  /** The selected repo's usual deploy target, as the Log read it. */
+  const [deployTarget, setDeployTarget] = useState<{ repo: string; target: string | null } | null>(null);
+  const deploy = useCallback((commit: string, target: string | null) => setDeployAsk({ seq: ++deploySeq.current, commit, target }), []);
   /** The Woodpecker server whose token dialog is open, and what to do once a token is saved. */
   const [tokenFor, setTokenFor] = useState<{ server: TokenHost; then?: () => void } | null>(null);
   const diffTabId = useRef(0);
@@ -722,13 +730,16 @@ export default function App() {
       return [...tabs, { id, log }].slice(-MAX_DIFF_TABS);
     });
   }, []);
+  const onDeployTarget = useCallback((repo: string, target: string | null) => setDeployTarget({ repo, target }), []);
+  // A deploy dialog belongs to the repo it was opened on.
+  useEffect(() => setDeployAsk(null), [selectedId]);
   const openCi = useCallback((p: { host: string; repo: number; number: number }) => {
     setCiRequest({ ...p, seq: ++ciSeq.current });
     setTab("CI");
   }, []);
   const ciActions: CiLogActions = useMemo(
-    () => ({ openLog, addToken: (server: TokenHost, then?: () => void) => setTokenFor({ server, then }), openCi }),
-    [openLog, openCi],
+    () => ({ openLog, addToken: (server: TokenHost, then?: () => void) => setTokenFor({ server, then }), openCi, deploy }),
+    [openLog, openCi, deploy],
   );
 
   const closeLog = (id: number) => {
@@ -1365,6 +1376,9 @@ export default function App() {
               onClearHighlight={() => setHighlight(null)}
               claude={claudeStatus}
               actions={branchActions}
+              active={tab === "Log" && projectScope === null}
+              deploys={deploys}
+              onDeployTarget={onDeployTarget}
             />
           </div>
         ) : (
@@ -1402,8 +1416,30 @@ export default function App() {
               onJump={onJump}
               onOpenLog={openLog}
               onAddToken={ciActions.addToken}
+              deployTarget={deployTarget?.repo === selected.id ? deployTarget.target : null}
+              onDeploy={deploy}
             />
           </div>
+        )}
+        {selected && !selected.error && deployAsk && (
+          <DeployDialog
+            key={deployAsk.seq}
+            repo={selected}
+            refs={refs}
+            ask={deployAsk}
+            onDone={(started, message) => {
+              setDeployAsk(null);
+              setDeploys((d) => d + 1);
+              setCiRequest({ ...(started ?? {}), notice: { text: message, ok: !!started }, seq: ++ciSeq.current });
+              setTab("CI");
+            }}
+            onRunBuild={(branch) => {
+              setDeployAsk(null);
+              setCiRequest({ build: branch, seq: ++ciSeq.current });
+              setTab("CI");
+            }}
+            onClose={() => setDeployAsk(null)}
+          />
         )}
         {tab === "Stats" &&
           (projectScope ? (

@@ -1,6 +1,7 @@
 import type React from "react";
 import { refColor } from "../branches";
 import type { RefKind, RefLabel } from "../types";
+import EnvLabels, { type EnvMark } from "./EnvLabels";
 
 // Ref labels at the right end of a row's subject, grouped as JetBrains groups them: a local
 // branch and its remote copies on the same commit read "origin & dev".
@@ -56,6 +57,7 @@ export default function RefLabels({
   onMenu,
   tagNames = true,
   compact = false,
+  env,
 }: {
   refs: RefLabel[];
   /** A right-click on a label: its refs, the branch first. */
@@ -64,8 +66,10 @@ export default function RefLabels({
   tagNames?: boolean;
   /** Only the first label with its name, the others as icons. */
   compact?: boolean;
+  /** Deploy targets on this commit (phase 56), drawn before the branches. */
+  env?: EnvMark[];
 }) {
-  if (refs.length === 0) return null;
+  if (refs.length === 0 && !env?.length) return null;
   const groups = groupRefs(refs);
   const most = compact ? MAX_COMPACT : MAX_GROUPS;
   const shown = groups.length > most ? groups.slice(0, most - 1) : groups;
@@ -73,6 +77,7 @@ export default function RefLabels({
   const hidden = groups.slice(shown.length);
   return (
     <span className="refs">
+      {env && env.length > 0 && <EnvLabels marks={env} />}
       {shown.map((g, i) => (
         <span
           key={g.title}
