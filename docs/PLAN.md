@@ -1176,6 +1176,17 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
     - **Light theme**: the labels and the dialog.
     - **The token forgotten** from a step log's token dialog; the entry left Windows Credential Manager.
     - The check found three things, fixed before the commit: the variable note named every deploy file, not the ones that test it (now "SITE: the values woodpecker/deploy-site.yml tests.", each variable with its own files); the button said only "Deploy" for a commit with no build (now "Deploy 8fb34d5e to prod", off); and the CI pipeline header, with "Deploy to prod…" in it, ran past the pane (it wraps now).
+- [x] Phase 57: The rail and the tabs keep the author's arrangement (see From use after 0.1.8).
+  - **Worktrees** (`src/RepoRail.tsx`): the set of repos shown with their worktrees replaces the set of those folded, starts empty and is kept in `refrail.worktrees.open`.
+  - **Order**: `ordered` sorts each group by `refrail.repos.order` before the pins are put first; `bands` says which repos a repo moves among (the pinned ones, a project's pinned ones, a project's others, the rest), and `reorder` writes the band's new order into the places its members held, in the pins for a pinned band, else in the order (the order is filled out with every repo first, so the other groups keep theirs). The drag is pointer events on the row (5 px before it moves; a line above the row it lands before, or below the last; Escape; the click after a drop is swallowed), not HTML drag and drop. "Move up" and "Move down" in the repo menu call `reorder` too.
+  - **Tab** (`src/App.tsx`, `open`): the tab shown is kept when it is one of Log, Files, CI, Stats and Console and the repo is readable, else the Log; Files and CI are marked seen when kept, so the new repo's are drawn at once.
+  - Checked in the sandbox build on six throwaway repos (alpha with two worktrees, gamma with one), driven over the DevTools port:
+    - **Folded**: the rail read "alpha +2 | beta | delta | epsilon | gamma +1 | zeta" with no worktree row; alpha's ▸ showed alpha-one and alpha-two and kept it.
+    - **Drag**: epsilon dragged up showed itself dimmed and a line above beta, then a line below zeta when dragged past the end; dropped there, it went last, the click after the drop opened nothing, and Escape on a drag of zeta left the order as it was. Move up put zeta above gamma.
+    - **Kept**: after a restart the rail had the same order and alpha still unfolded.
+    - **Pinned and projects**: delta and gamma pinned, gamma dragged above delta reordered the pins; dragged among the unpinned it stayed pinned, last of them. A project of alpha, epsilon and zeta listed them in the order, and zeta dragged above alpha went first in it, the other repos keeping their places.
+    - **Tabs**: Files on alpha stayed Files on beta (its tree drawn), CI stayed CI on gamma ("No CI found for this repo"), Stats on delta and Console on zeta stayed; alpha with a worktree's Changes tab open went to the Log on beta, the Changes tab gone.
+    - Seen while checking, from the code rather than a failure: a drag released outside the window would never have ended. The row now captures the pointer once the drag moves, and the window losing focus ends a drag as Escape does.
 
 ## From daily use after M2 (2026-12-01)
 
@@ -2096,6 +2107,16 @@ Phase 54 is held for ranked Find in files, which is not decided yet.
 - TeamCity's remote run, which builds uncommitted changes. refrail can't offer it without touching working copies.
 - Editing pipelines, secrets or cron schedules.
 - Notices of pipeline results. Backlog: a toast when a pipeline the author started ends.
+
+## From use after 0.1.8 (2026-12-15)
+
+The author asked for three things from daily use: the worktrees under a repo kept folded ("not much interested in these mirrors or workspaces"), the repos put in an order of their own and kept in it, and the tab kept when another repo opens instead of going back to the Log.
+
+### 57. The rail and the tabs keep the author's arrangement (1–1.5 hours; done, see Progress)
+
+- **Worktrees folded.** A repo with linked worktrees shows them as "+N" until its ▸ is clicked; the repos unfolded are remembered (`refrail.worktrees.open`), so a repo stays as it was left. Before, every repo started unfolded and a fold was forgotten on restart.
+- **An order of one's own.** A repo row is dragged to another place among its neighbours: the pinned repos, a project's repos (its pinned ones and the rest), or the repos of no project. A line shows where it lands, Escape puts it back, and a drop opens nothing. The repo menu has "Move up" and "Move down" for the same without a mouse. The pinned ones keep their order in the pins; the others in `refrail.repos.order`, ids in the author's order, a repo not in it coming after them as scanned (a new one goes to the end of its group). Projects keep their place: a project's own order is not asked for yet.
+- **The tab stays.** Opening another repo keeps the tab shown, Log, Files, CI, Stats or Console, now the new repo's; only the tabs of the repo left (diffs, histories, CI logs) give way to the Log, and an unreadable repo opens on it. Opening a repo to show something (a commit from Stats, a path, a file) still opens what was asked for.
 
 ## Targets
 

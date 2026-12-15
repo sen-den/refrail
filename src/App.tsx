@@ -616,10 +616,13 @@ export default function App() {
       setSelectedProject(null);
       localStorage.removeItem(LAST_PROJECT);
     }
+    // The tab shown stays when another repo opens (its Files, its CI…); only the tabs of the repo
+    // left behind (diffs, histories, CI logs) give way to the Log.
+    const kept: Tab = !repo.error && (TABS as readonly string[]).includes(tab) ? tab : "Log";
     if (repo.id === selectedId && !fresh) {
       // Clicking the open repo again opens it again: what was new is now seen.
       if (!repo.error) markOpen(repo.id, repo.path);
-      if (fromProject) setTab("Log");
+      if (fromProject) setTab(kept);
       return;
     }
     localStorage.setItem(LAST_REPO, repo.id);
@@ -638,10 +641,10 @@ export default function App() {
     setHistoryTabs([]);
     setLogTabs([]);
     setFilesRequest(null);
-    setFilesSeen(false);
+    setFilesSeen(kept === "Files");
     setCiRequest(null);
-    setCiSeen(false);
-    setTab("Log");
+    setCiSeen(kept === "CI");
+    setTab(kept);
   };
 
   /** Opens a project's Stats: its repos counted together. The Log stays per repo. */

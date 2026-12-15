@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { clock, logDate } from "./format";
 import ProjectDialog, { draftFrom, type ProjectDraft } from "./ProjectDialog";
@@ -8,6 +8,32 @@ import type { Notify, Project, Repo, RepoStatus, Unread, Worktree } from "./type
 const PINS = "refrail.pinned";
 /** Projects folded in the rail, by name. */
 const FOLDED = "refrail.projects.folded";
+/** Repos whose worktrees are shown under them; every other repo keeps its worktrees folded, as "+N". */
+const WORKTREES_OPEN = "refrail.worktrees.open";
+/** The order the author put the repos in, by id; a repo not in it comes after them, as scanned. */
+const ORDER = "refrail.repos.order";
+
+/** `list` with `id` moved to `to`, counted among the others. */
+function moved(list: string[], id: string, to: number): string[] {
+  const rest = list.filter((x) => x !== id);
+  rest.splice(Math.max(0, Math.min(to, rest.length)), 0, id);
+  return rest;
+}
+
+/** `ids` with the members of `band` in `next`'s order, each in a place one of them held. */
+function reslot(ids: string[], band: string[], next: string[]): string[] {
+  const out = [...ids];
+  ids
+    .map((id, i) => (band.includes(id) ? i : -1))
+    .filter((i) => i >= 0)
+    .forEach((slot, k) => {
+      out[slot] = next[k];
+    });
+  return out;
+}
+
+/** Repos that move among each other: the pinned ones, a project's (pinned and not), the rest. */
+type Band = { ids: string[]; pinned: boolean };
 
 function loadList(key: string): string[] {
   try {
@@ -175,7 +201,8 @@ export default function RepoRail({
   onSelectProject,
   onProjects,
 }: Props) {
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const [opened, setOpened] = useState<string[]>(() => loadList(WORKTREES_OPEN));
+  const [order, setOrder] = useState<string[]>(() => loadList(ORDER));
   const [pins, setPins] = useState<string[]>(() => loadList(PINS));
   const [folded, setFolded] = useState<string[]>(() => loadList(FOLDED));
   const [showHidden, setShowHidden] = useState(false);
@@ -191,7 +218,13 @@ export default function RepoRail({
     setFolded(next);
   };
   // Hidden repos go to the bottom; the rest are pinned repos first, in pin order, then projects
-  // with their repos, then the other repos as scanned.
+  // with their repos, then the other repos, each in the order the author put them in.
+  const rank = new Map(order.map((id, i) => [id, i]));
+  const ordered = (list: Repo[]) =>
+    list
+      .map((r, i) => [r, rank.get(r.id) ?? order.length + i] as const)
+      .sort((a, b) => a[1] - b[1])
+      .map(([r]) => r);
   const shown = repos?.filter((r) => !hidden.has(r.id)) ?? null;
   const hiddenRepos = repos?.filter((r) => hidden.has(r.id)) ?? [];
   const projectOf = new Map<string, Project>(projects.flatMap((p) => p.repos.map((id) => [id, p] as const)));
@@ -199,11 +232,11 @@ export default function RepoRail({
     ...pins.map((id) => list.find((r) => r.id === id)).filter((r): r is Repo => !!r),
     ...list.filter((r) => !pins.includes(r.id)),
   ];
-  const loose = shown ? byPins(shown.filter((r) => !projectOf.has(r.id))) : [];
+  const loose = shown ? byPins(ordered(shown.filter((r) => !projectOf.has(r.id)))) : [];
   const pinnedLoose = loose.filter((r) => pins.includes(r.id));
   const restLoose = loose.filter((r) => !pins.includes(r.id));
   const groups = shown
-    ? projects.map((project) => ({ project, members: byPins(shown.filter((r) => project.repos.includes(r.id))) })).filter((g) => g.members.length > 0)
+    ? projects.map((project) => ({ project, members: byPins(ordered(shown.filter((r) => project.repos.includes(r.id)))) })).filter((g) => g.members.length > 0)
     : [];
   const [menu, setMenu] = useState<{ x: number; y: number; repo?: Repo; project?: Project; worktree?: { repo: Repo; wt: Worktree } } | null>(null);
   /** The projects after moving a repo into `to` (null: out of every project). */
@@ -232,13 +265,116 @@ export default function RepoRail({
     };
   }, [menu]);
 
-  const toggle = (id: string) =>
-    setCollapsed((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+  const toggle = (id: string) => {
+    const next = opened.includes(id) ? opened.filter((x) => x !== id) : [...opened, id];
+    localStorage.setItem(WORKTREES_OPEN, JSON.stringify(next));
+    setOpened(next);
+  };
+
+  // Which repos a repo moves among.
+  const bands = new Map<string, Band>();
+  const band = (list: Repo[], pinned: boolean) => {
+    const b: Band = { ids: list.map((r) => r.id), pinned };
+    for (const r of list) bands.set(r.id, b);
+  };
+  band(pinnedLoose, true);
+  band(restLoose, false);
+  for (const g of groups) {
+    band(
+      g.members.filter((r) => pins.includes(r.id)),
+      true,
+    );
+    band(
+      g.members.filter((r) => !pins.includes(r.id)),
+      false,
+    );
+  }
+  /** Moves a repo to `to` among its band and keeps the order: pinned ones in the pins, the rest in ORDER. */
+  const reorder = (id: string, to: number) => {
+    const b = bands.get(id);
+    if (!b) return;
+    const next = moved(b.ids, id, to);
+    if (next.every((x, i) => x === b.ids[i])) return;
+    if (b.pinned) {
+      const p = reslot(pins, b.ids, next);
+      localStorage.setItem(PINS, JSON.stringify(p));
+      setPins(p);
+    } else {
+      const all = repos?.map((r) => r.id) ?? [];
+      const o = reslot([...order, ...all.filter((x) => !rank.has(x))], b.ids, next);
+      localStorage.setItem(ORDER, JSON.stringify(o));
+      setOrder(o);
+    }
+  };
+
+  // Dragging a repo row: past 5 px it moves, a line shows where it lands, Escape puts it back.
+  const [drag, setDrag] = useState<{ id: string; to: number } | null>(null);
+  /** Set from a drag's release until the click it causes has passed, so a drop opens nothing. */
+  const dropped = useRef(false);
+  const startDrag = (e: ReactPointerEvent, repo: Repo) => {
+    const b = bands.get(repo.id);
+    if (e.button !== 0 || !b || b.ids.length < 2) return;
+    const startY = e.clientY;
+    const row = e.currentTarget as HTMLElement;
+    const others = b.ids.filter((x) => x !== repo.id);
+    let moving = false;
+    let to = b.ids.indexOf(repo.id);
+    const move = (ev: PointerEvent) => {
+      if (!moving && Math.abs(ev.clientY - startY) < 5) return;
+      if (!moving) {
+        // Captured only once it moves, so a plain click (on the row or its ▸) stays a click; a
+        // release outside the window still ends the drag.
+        try {
+          row.setPointerCapture(ev.pointerId);
+        } catch {
+          // A pointer the browser no longer tracks: the window listeners still see the release.
+        }
+      }
+      moving = true;
+      to = others.filter((x) => {
+        const row = document.querySelector(`.repo-row[data-repo="${CSS.escape(x)}"]`);
+        if (!row) return false;
+        const r = row.getBoundingClientRect();
+        return ev.clientY > r.top + r.height / 2;
+      }).length;
+      setDrag({ id: repo.id, to });
+    };
+    const end = (keep: boolean) => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("blur", cancel);
+      window.removeEventListener("keydown", key, true);
+      if (moving) {
+        dropped.current = true;
+        setTimeout(() => (dropped.current = false), 0);
+        if (keep) reorder(repo.id, to);
+      }
+      setDrag(null);
+    };
+    const up = () => end(true);
+    const cancel = () => end(false);
+    const key = (ev: KeyboardEvent) => {
+      if (ev.key !== "Escape") return;
+      ev.stopPropagation();
+      end(false);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancel);
+    window.addEventListener("blur", cancel);
+    window.addEventListener("keydown", key, true);
+  };
+  /** The drop line on a row while a repo is dragged: above the row it lands before, or below the last. */
+  const dropClass = (id: string) => {
+    if (!drag) return null;
+    if (id === drag.id) return "dragging";
+    const b = bands.get(drag.id);
+    if (!b || !b.ids.includes(id)) return null;
+    const others = b.ids.filter((x) => x !== drag.id);
+    if (drag.to < others.length) return others[drag.to] === id ? "drop-before" : null;
+    return others[others.length - 1] === id ? "drop-after" : null;
+  };
 
   const fetchable = shown?.filter((r) => !r.error).length ?? 0;
   const menuStatus = menu?.repo ? statuses.get(menu.repo.id) : undefined;
@@ -249,7 +385,7 @@ export default function RepoRail({
   const renderRepo = (repo: Repo, separator: boolean) => {
     const main = repo.worktrees.find((w) => w.main);
     const linked = repo.worktrees.filter((w) => !w.main);
-    const open = !collapsed.has(repo.id);
+    const open = opened.includes(repo.id);
     const status = statuses.get(repo.id);
     return (
       <li
@@ -257,9 +393,11 @@ export default function RepoRail({
         className={[repo.submoduleOf && "submodule", pins.includes(repo.id) && "pinned", separator && "last-pinned"].filter(Boolean).join(" ") || undefined}
       >
         <div
-          className={repo.id === selectedId && !selectedProject ? "repo-row selected" : "repo-row"}
+          className={["repo-row", repo.id === selectedId && !selectedProject && "selected", dropClass(repo.id)].filter(Boolean).join(" ")}
+          data-repo={repo.id}
           title={repo.error ?? [repo.path, fetchLine(status)].filter(Boolean).join("\n")}
-          onClick={() => onSelect(repo)}
+          onPointerDown={(e) => startDrag(e, repo)}
+          onClick={() => !dropped.current && onSelect(repo)}
           onContextMenu={(e) => {
             e.preventDefault();
             if (!repo.error) setMenu({ x: e.clientX, y: e.clientY, repo });
@@ -269,7 +407,7 @@ export default function RepoRail({
             className={linked.length ? "chevron" : "chevron empty"}
             onClick={(e) => {
               e.stopPropagation();
-              if (linked.length) toggle(repo.id);
+              if (linked.length && !dropped.current) toggle(repo.id);
             }}
           >
             {linked.length ? (open ? "▾" : "▸") : ""}
@@ -368,7 +506,7 @@ export default function RepoRail({
   };
 
   return (
-    <aside className="pane rail">
+    <aside className={drag ? "pane rail dragging" : "pane rail"}>
       <header className="pane-title with-action">
         <span>Repositories</span>
         <span>
@@ -451,6 +589,14 @@ export default function RepoRail({
           onFetch={onFetch}
           onMarkRead={onMarkRead}
           onPin={(on) => pin(menu.repo!.id, on)}
+          onStep={(() => {
+            const b = bands.get(menu.repo!.id);
+            const at = b ? b.ids.indexOf(menu.repo!.id) : -1;
+            return {
+              up: b && at > 0 ? () => reorder(menu.repo!.id, at - 1) : null,
+              down: b && at >= 0 && at < b.ids.length - 1 ? () => reorder(menu.repo!.id, at + 1) : null,
+            };
+          })()}
           onHide={() => onHide(menu.repo!, true)}
           onCi={() => onCi(menu.repo!)}
           onChanges={(() => {
@@ -557,6 +703,7 @@ function RepoMenu({
   onFetch,
   onMarkRead,
   onPin,
+  onStep,
   onHide,
   onCi,
   onMove,
@@ -576,6 +723,8 @@ function RepoMenu({
   onFetch: (ids: string[]) => void;
   onMarkRead: (repo: Repo) => void;
   onPin: (on: boolean) => void;
+  /** One place up or down among its neighbours (pinned, its project's, the rest); null at an end. */
+  onStep: { up: (() => void) | null; down: (() => void) | null };
   onHide: () => void;
   onCi: () => void;
   /** The main checkout's Changes; null for a bare repo. */
@@ -615,6 +764,8 @@ function RepoMenu({
       })}
       <div className="menu-separator" />
       {item(pinned ? "Unpin" : "Pin to top", () => onPin(!pinned))}
+      {item("Move up", () => onStep.up?.(), { title: "One place up among its neighbours; a repo can also be dragged", disabled: !onStep.up })}
+      {item("Move down", () => onStep.down?.(), { title: "One place down among its neighbours; a repo can also be dragged", disabled: !onStep.down })}
       {item("Hide", onHide, { title: HIDE_TITLE })}
       {item("CI settings…", onCi, { title: "Where this repo's pipelines are: found in its commits' checks, a Woodpecker server, or none" })}
       <div className="menu-separator" />
