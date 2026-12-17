@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import FileTree from "./FileTree";
+import FileTree, { LineDelta } from "./FileTree";
 import { detailDate } from "./format";
 import { compareBranches, loadFavorites, refColor } from "./branches";
 import { open } from "./github";
 import { coAuthors, commitCandidates, splitMessage } from "./messageLinks";
-import type { BranchRef, CommitDetails, FileChange, GithubRepo, Identity, Refs, Repo } from "./types";
+import type { BranchRef, CommitDetails, FileChange, GithubRepo, Identity, LineCounts, Refs, Repo } from "./types";
 
 // The details pane under the JetBrains log: the files the selection changes as a folder tree,
 // then each selected commit's message in monospace, its hash, author and dates, and the
@@ -86,8 +86,44 @@ function selectionLabel(oids: string[], details: CommitDetails[] | null): string
   return `${oids.length} commits, ${oids[oids.length - 1].slice(0, 8)}…${oids[0].slice(0, 8)}`;
 }
 
+/** The line above the tree: "3 commits · 484 files +12,345 −6,789", summed over the files listed. */
+function Summary({ commits, files, lines }: { commits: number; files: FileChange[]; lines: LineCounts | null | undefined }) {
+  let added = 0;
+  let removed = 0;
+  let binary = 0;
+  for (const f of files) {
+    const n = lines?.files[f.path];
+    if (n === null) binary++;
+    else if (n) {
+      added += n[0];
+      removed += n[1];
+    }
+  }
+  const how =
+    commits === 1
+      ? "Lines added and removed against its first parent."
+      : lines?.summed
+        ? "The commits picked are not one chain, so these add up each commit's own changes, as the Diff tab shows them."
+        : "Lines added and removed from the oldest commit's parent to the newest, as one change, as the Diff tab shows it.";
+  return (
+    <div className="details-summary" title={lines ? how : undefined}>
+      {commits > 1 && <>{commits} commits · </>}
+      {files.length.toLocaleString("en-US")} {files.length === 1 ? "file" : "files"}
+      {lines ? (
+        <LineDelta n={[added, removed]} both />
+      ) : (
+        lines === undefined && <span className="ft-count">counting lines…</span>
+      )}
+      {binary > 0 && <span className="ft-count">{binary} binary</span>}
+    </div>
+  );
+}
+
 export default function Details({ repo, oids, onOpenDiff, onHistory, onOpenFile, refs, me, github, onJump }: Props) {
   const [files, setFiles] = useState<FileChange[] | null>(null);
+  /** Line counts, with the selection they were read for, so a list and counts of two selections never mix. */
+  const [lines, setLines] = useState<{ key: string; counts: LineCounts | null } | null>(null);
+  const [filesFor, setFilesFor] = useState("");
   /** The menu of a right-click on a file. */
   const [menu, setMenu] = useState<{ file: FileChange; x: number; y: number } | null>(null);
   useEffect(() => {
@@ -172,9 +208,18 @@ export default function Details({ repo, oids, onOpenDiff, onHistory, onOpenFile,
     // Wait for the selection to settle while the user walks the log with the keyboard.
     const timer = setTimeout(() => {
       const path = repo.path;
+      const key = `${path}\n${joined}`;
       invoke<FileChange[]>("commit_files", { path, oids })
-        .then((f) => !cancelled && setFiles(f))
+        .then((f) => {
+          if (cancelled) return;
+          setFiles(f);
+          setFilesFor(key);
+        })
         .catch((e) => !cancelled && setError(String(e)));
+      // Counted apart, so the tree never waits for the line counts of a big change.
+      invoke<LineCounts>("commit_lines", { path, oids })
+        .then((counts) => !cancelled && setLines({ key, counts }))
+        .catch(() => !cancelled && setLines({ key, counts: null }));
       invoke<CommitDetails[]>("commit_details", { path, oids: oids.slice(0, SHOWN_COMMITS) })
         .then((d) => !cancelled && setDetails(d))
         .catch((e) => !cancelled && setError(String(e)));
@@ -192,6 +237,9 @@ export default function Details({ repo, oids, onOpenDiff, onHistory, onOpenFile,
     // oids is compared by value through `joined`.
   }, [repo.path, joined]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  /** The counts of the listed files' selection only: undefined while counting, null if they failed. */
+  const shownLines = lines && lines.key === filesFor ? lines.counts : undefined;
+
   if (oids.length === 0) {
     return (
       <aside className="pane details">
@@ -204,9 +252,11 @@ export default function Details({ repo, oids, onOpenDiff, onHistory, onOpenFile,
     <aside className="pane details">
       <div className="details-files">
         {error && <p className="placeholder warn">{error}</p>}
+        {files && <Summary commits={oids.length} files={files} lines={shownLines} />}
         {files && (
           <FileTree
             files={files}
+            lines={shownLines?.files}
             onOpen={(f) => onOpenDiff(f, selectionLabel(oids, details))}
             onMenu={(file, x, y) => setMenu({ file, x, y })}
           />

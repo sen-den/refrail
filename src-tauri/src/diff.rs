@@ -13,6 +13,7 @@
 //! another program.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 use crate::commit::{self, FileChange};
 use crate::git::{GitError, git};
@@ -247,17 +248,8 @@ pub fn file_diff(
         }
         DiffSpec::Commits { oids } => {
             let details = commit::details(repo, oids)?;
-            // Newest first: each commit's first parent must be the next one.
-            let chain = details.len() == oids.len()
-                && details
-                    .windows(2)
-                    .all(|w| w[0].parents.first() == Some(&w[1].oid));
-            if chain {
-                let oldest = details.last().expect("at least two commits");
-                let base = match oldest.parents.first() {
-                    Some(parent) => parent.clone(),
-                    None => empty_tree(repo)?,
-                };
+            if is_chain(&details, oids) {
+                let base = chain_base(repo, &details)?;
                 let text = diff_text(
                     repo,
                     &["diff"],
@@ -320,6 +312,143 @@ pub(crate) fn diff_text(
     args.extend(paths.iter().map(String::as_str));
     let out = git(args).cwd(repo).timeout(crate::git::SLOW).run()?;
     Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// Whether commits (newest first, as `details` read them) are one first-parent chain: each
+/// commit's first parent is the next one, so together they read as one change.
+fn is_chain(details: &[commit::CommitDetails], oids: &[String]) -> bool {
+    !details.is_empty()
+        && details.len() == oids.len()
+        && details
+            .windows(2)
+            .all(|w| w[0].parents.first() == Some(&w[1].oid))
+}
+
+/// What a chain is diffed from: the oldest commit's first parent, or the empty tree for a root.
+fn chain_base(repo: &Path, details: &[commit::CommitDetails]) -> Result<String, GitError> {
+    match details.last().and_then(|oldest| oldest.parents.first()) {
+        Some(parent) => Ok(parent.clone()),
+        None => empty_tree(repo),
+    }
+}
+
+/// Lines added and removed by commits, per file, counted the way their Diff tab shows them.
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LineCounts {
+    /// By path (the new one, for a rename): `[added, removed]`, or None for a binary file.
+    pub files: BTreeMap<String, Option<[u32; 2]>>,
+    /// The commits are not one chain, so each commit's own changes were added up.
+    pub summed: bool,
+}
+
+/// `git --numstat` of commits (newest first): one commit against its first parent; a
+/// first-parent chain as one diff from the oldest one's parent to the newest, as the Diff tab
+/// shows it; any other pick as each commit's own changes, added up oldest first and following
+/// renames.
+pub fn commit_lines(repo: &Path, oids: &[String]) -> Result<LineCounts, GitError> {
+    check_spec(&DiffSpec::Commits {
+        oids: oids.to_vec(),
+    })?;
+    if oids.len() > 1 {
+        let details = commit::details(repo, oids)?;
+        if is_chain(&details, oids) {
+            let base = chain_base(repo, &details)?;
+            let mut args = vec!["-c", "core.quotePath=false", "diff"];
+            args.extend(DIFF_OPTIONS);
+            args.extend([
+                "-z",
+                "--numstat",
+                "--end-of-options",
+                base.as_str(),
+                details[0].oid.as_str(),
+            ]);
+            let out = git(args).cwd(repo).timeout(crate::git::SLOW).run()?;
+            return Ok(LineCounts {
+                files: add_up([parse_numstat(&String::from_utf8_lossy(&out))]),
+                summed: false,
+            });
+        }
+    }
+    let mut args = vec![
+        "-c",
+        "core.quotePath=false",
+        "-c",
+        "log.showSignature=false",
+        "log",
+        "--no-walk=unsorted",
+        "--diff-merges=first-parent",
+        "--format=%x01%H",
+    ];
+    args.extend(DIFF_OPTIONS);
+    args.extend(["-z", "--numstat", "--end-of-options"]);
+    args.extend(oids.iter().map(String::as_str));
+    let out = git(args).cwd(repo).timeout(crate::git::SLOW).run()?;
+    let text = String::from_utf8_lossy(&out);
+    // Printed newest first, as given; added up oldest first so a rename carries the lines before it.
+    let per_commit: Vec<_> = text
+        .split('\x01')
+        .filter(|r| !r.trim().is_empty())
+        .map(|record| parse_numstat(record.split_once('\0').map_or("", |(_, rest)| rest)))
+        .collect();
+    Ok(LineCounts {
+        files: add_up(per_commit.into_iter().rev()),
+        summed: oids.len() > 1,
+    })
+}
+
+/// One `--numstat` entry: `[added, removed]` (None for a binary file), the old path of a rename
+/// or copy, and the path.
+type Numstat = (Option<[u32; 2]>, Option<String>, String);
+
+/// `--numstat -z` output: `<added>\t<removed>\t<path>\0`, or `<added>\t<removed>\t\0<old>\0<new>\0`
+/// for a rename, with `-` for both numbers of a binary file.
+fn parse_numstat(text: &str) -> Vec<Numstat> {
+    let mut tokens = text.split('\0');
+    let mut entries = Vec::new();
+    while let Some(token) = tokens.next() {
+        let mut parts = token.trim_start_matches('\n').splitn(3, '\t');
+        let (Some(added), Some(removed), Some(path)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let lines = added
+            .parse()
+            .ok()
+            .zip(removed.parse().ok())
+            .map(|(a, r)| [a, r]);
+        if path.is_empty() {
+            let (Some(old), Some(new)) = (tokens.next(), tokens.next()) else {
+                break;
+            };
+            entries.push((lines, Some(old.to_string()), new.to_string()));
+        } else {
+            entries.push((lines, None, path.to_string()));
+        }
+    }
+    entries
+}
+
+/// Adds up per-commit entries (oldest first) by file, a renamed file taking its old name's lines.
+fn add_up(commits: impl IntoIterator<Item = Vec<Numstat>>) -> BTreeMap<String, Option<[u32; 2]>> {
+    let plus = |a: Option<[u32; 2]>, b: Option<[u32; 2]>| {
+        a.zip(b)
+            .map(|(a, b)| [a[0].saturating_add(b[0]), a[1].saturating_add(b[1])])
+    };
+    let mut files: BTreeMap<String, Option<[u32; 2]>> = BTreeMap::new();
+    for entries in commits {
+        for (lines, old, path) in entries {
+            let mut total = lines;
+            if let Some(before) = old.and_then(|o| files.remove(&o)) {
+                total = plus(before, total);
+            }
+            if let Some(before) = files.remove(&path) {
+                total = plus(before, total);
+            }
+            files.insert(path, total);
+        }
+    }
+    files
 }
 
 /// The empty tree's id in this repo's hash (SHA-1 or SHA-256), to diff a root commit against.
@@ -578,6 +707,101 @@ mod tests {
             git_ok(&repo, &["rev-parse", "HEAD"]).trim().to_string()
         };
         (repo, vec![root, c0, c1, c2, c3])
+    }
+
+    #[test]
+    fn counts_lines_as_the_diff_tab_shows_them() {
+        let sb = Sandbox::new();
+        let (repo, c) = history(&sb);
+        let lines = |oids: &[&String]| {
+            let oids: Vec<String> = oids.iter().map(|o| o.to_string()).collect();
+            commit_lines(&repo, &oids).unwrap()
+        };
+        let counts = |l: &LineCounts| -> Vec<(String, Option<[u32; 2]>)> {
+            l.files.iter().map(|(p, n)| (p.clone(), *n)).collect()
+        };
+        // One commit: "one" became "two".
+        let one = lines(&[&c[2]]);
+        assert!(!one.summed);
+        assert_eq!(counts(&one), [("f.txt".into(), Some([1, 1]))]);
+        // c3, c2, c1 are a chain: one diff from c0 ("one") to c3 ("three").
+        let chain = lines(&[&c[4], &c[3], &c[2]]);
+        assert!(!chain.summed);
+        assert_eq!(
+            counts(&chain),
+            [
+                ("f.txt".into(), Some([1, 1])),
+                ("other.txt".into(), Some([1, 0]))
+            ]
+        );
+        // c3 and c1 without c2: each commit's own change, added up.
+        let gaps = lines(&[&c[4], &c[2]]);
+        assert!(gaps.summed);
+        assert_eq!(counts(&gaps), [("f.txt".into(), Some([2, 2]))]);
+        // A root commit against nothing.
+        let root = lines(&[&c[1]]);
+        assert_eq!(counts(&root), [("f.txt".into(), Some([1, 0]))]);
+    }
+
+    #[test]
+    fn counted_lines_follow_renames_and_leave_binary_files_uncounted() {
+        let sb = Sandbox::new();
+        let repo = sb.repo("repo");
+        let commit = |files: &[(&str, &[u8])], message: &str| {
+            for (path, content) in files {
+                std::fs::write(repo.join(path), content).unwrap();
+                git_ok(&repo, &["add", path]);
+            }
+            sb.git_timed(&repo, &["commit", "-q", "-m", message]);
+            git_ok(&repo, &["rev-parse", "HEAD"]).trim().to_string()
+        };
+        let text = "a\nb\nc\nd\ne\nf\ng\nh\n";
+        commit(
+            &[("old.txt", text.as_bytes()), ("b.bin", b"\0\x01\x02")],
+            "add",
+        );
+        let grow = commit(&[("old.txt", format!("{text}i\n").as_bytes())], "grow");
+        commit(&[("x.txt", b"x\n")], "unrelated");
+        git_ok(&repo, &["mv", "old.txt", "new.txt"]);
+        let moved = commit(
+            &[
+                ("new.txt", format!("{text}i\nj\n").as_bytes()),
+                ("b.bin", b"\0\x03"),
+            ],
+            "rename and grow",
+        );
+
+        // Not a chain (the unrelated commit is left out): the rename carries old.txt's line.
+        let l = commit_lines(&repo, &[moved.clone(), grow]).unwrap();
+        assert!(l.summed);
+        assert_eq!(
+            l.files.into_iter().collect::<Vec<_>>(),
+            [
+                ("b.bin".to_string(), None),
+                ("new.txt".to_string(), Some([2, 0]))
+            ]
+        );
+        // The rename alone.
+        let l = commit_lines(&repo, &[moved]).unwrap();
+        assert_eq!(l.files.get("new.txt"), Some(&Some([1, 0])));
+        assert!(!l.files.contains_key("old.txt"));
+    }
+
+    #[test]
+    fn parses_numstat_with_renames_and_binary_files() {
+        let text = "\n-\t-\tb.bin\x001\t0\tn2.txt\x001\t0\t\x00old.txt\x00new.txt\x00";
+        assert_eq!(
+            parse_numstat(text),
+            [
+                (None, None, "b.bin".to_string()),
+                (Some([1, 0]), None, "n2.txt".to_string()),
+                (
+                    Some([1, 0]),
+                    Some("old.txt".to_string()),
+                    "new.txt".to_string()
+                ),
+            ]
+        );
     }
 
     #[test]

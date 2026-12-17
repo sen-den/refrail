@@ -212,6 +212,16 @@ export type FileChange = {
   version?: string;
 };
 
+/** Lines added and removed per path, `[added, removed]`; null for a binary file. */
+export type FileLines = Record<string, [number, number] | null>;
+
+/** Lines the selected commits add and remove, counted as their Diff tab shows them. */
+export type LineCounts = {
+  files: FileLines;
+  /** Not one chain of commits: each commit's own changes, added up. */
+  summed: boolean;
+};
+
 /** A commit of a file's history (history::HistoryEntry), with the path the file had in it. */
 export type HistoryEntry = {
   oid: string;

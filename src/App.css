@@ -1002,6 +1002,42 @@ input[type="range"]:focus-visible {
   margin-left: 4px;
 }
 
+/* Lines added and removed: the details pane's summary line, and each changed file and folder. */
+.details-summary {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 21px;
+  padding: 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.line-delta {
+  display: inline-flex;
+  gap: 5px;
+  margin-left: 6px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.details-summary .line-delta {
+  font-size: 12px;
+}
+
+.lines-added {
+  color: var(--green);
+}
+
+.lines-removed {
+  color: var(--error);
+}
+
+.lines-none {
+  color: var(--faint);
+}
+
 /* Review comments on a file of a compared branch's pull request. */
 .ft-notes {
   margin-left: 6px;

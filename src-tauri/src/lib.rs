@@ -615,6 +615,12 @@ async fn commit_files(path: String, oids: Vec<String>) -> Result<Vec<FileChange>
         .await
 }
 
+/// Lines added and removed by the selected commits, per file, as their Diff tab counts them.
+#[tauri::command]
+async fn commit_lines(path: String, oids: Vec<String>) -> Result<diff::LineCounts, String> {
+    blocking(move || diff::commit_lines(Path::new(&path), &oids).map_err(|e| e.to_string())).await
+}
+
 /// Branches containing a commit ("In N branches").
 #[tauri::command]
 async fn commit_branches(path: String, oid: String) -> Result<Vec<String>, String> {
@@ -2173,6 +2179,7 @@ pub fn run() {
             commit_patch,
             commit_resolve,
             commit_files,
+            commit_lines,
             commit_branches,
             diff_files,
             diff_file,

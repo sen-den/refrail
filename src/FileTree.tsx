@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { displayPath, isWindows } from "./format";
-import type { FileChange } from "./types";
+import type { FileChange, FileLines } from "./types";
 import FileIcon from "./FileIcon";
 
 // Changed files as a folder tree, as the JetBrains changes view shows them: folders that only
@@ -56,6 +56,37 @@ export function fileName(path: string) {
   return path.slice(path.lastIndexOf("/") + 1);
 }
 
+/** Lines added and removed under each folder, by the folder's key ("/src/deep"). */
+function folderLines(files: FileChange[], lines: FileLines): Map<string, [number, number]> {
+  const sums = new Map<string, [number, number]>();
+  for (const f of files) {
+    const n = lines[f.path];
+    if (!n) continue;
+    let key = "";
+    for (const part of f.path.split("/").slice(0, -1)) {
+      key = `${key}/${part}`;
+      const s = sums.get(key) ?? [0, 0];
+      sums.set(key, [s[0] + n[0], s[1] + n[1]]);
+    }
+  }
+  return sums;
+}
+
+const thousands = (n: number) => n.toLocaleString("en-US");
+
+/**
+ * "+12 −3" in green and red. `both` keeps a zero side ("+0 −3"), as the summary line does;
+ * a row leaves it out.
+ */
+export function LineDelta({ n, both = false }: { n: [number, number]; both?: boolean }) {
+  return (
+    <span className="line-delta">
+      {(both || n[0] > 0) && <span className={n[0] > 0 ? "lines-added" : "lines-none"}>+{thousands(n[0])}</span>}
+      {(both || n[1] > 0) && <span className={n[1] > 0 ? "lines-removed" : "lines-none"}>−{thousands(n[1])}</span>}
+    </span>
+  );
+}
+
 /** The files in the order the tree shows them, folders first at each level. */
 export function treeOrder(files: FileChange[]): FileChange[] {
   const out: FileChange[] = [];
@@ -81,9 +112,11 @@ type Props = {
   onViewed?: (file: FileChange, on: boolean) => void;
   /** Review comments by path, from the pull request of a compared branch. */
   notes?: Map<string, number> | null;
+  /** Lines added and removed by path: each file and folder then says how many. */
+  lines?: FileLines | null;
 };
 
-export default function FileTree({ files, selected, onSelect, onOpen, onMenu, viewed = null, onViewed, notes = null }: Props) {
+export default function FileTree({ files, selected, onSelect, onOpen, onMenu, viewed = null, onViewed, notes = null, lines = null }: Props) {
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const [opened, setOpened] = useState<Set<string>>(new Set());
   // The same paths read again (a worktree that changed, a branch that moved) keep the folders.
@@ -96,6 +129,7 @@ export default function FileTree({ files, selected, onSelect, onOpen, onMenu, vi
     setOpened(new Set());
   }
   const root = useMemo(() => buildTree(files), [files]);
+  const sums = useMemo(() => (lines ? folderLines(files, lines) : null), [files, lines]);
   const expandAll = files.length <= EXPAND_UP_TO;
   const isOpen = (key: string) => (expandAll ? !closed.has(key) : opened.has(key));
   const toggle = (key: string) => {
@@ -120,6 +154,7 @@ export default function FileTree({ files, selected, onSelect, onOpen, onMenu, vi
           <span className="ft-count">
             {child.count} {child.count === 1 ? "file" : "files"}
           </span>
+          {sums?.get(child.key) && <LineDelta n={sums.get(child.key)!} />}
         </li>,
       );
       if (isOpen(child.key)) out.push(...renderDir(child, depth + 1));
@@ -148,6 +183,8 @@ export default function FileTree({ files, selected, onSelect, onOpen, onMenu, vi
           <FileIcon name={fileName(f.path)} />
           {fileName(f.path)}
           {f.oldPath && fileName(f.oldPath) !== fileName(f.path) && <span className="ft-count">← {fileName(f.oldPath)}</span>}
+          {lines?.[f.path] && <LineDelta n={lines[f.path]!} />}
+          {lines?.[f.path] === null && <span className="ft-count">binary</span>}
           {notes?.get(f.path) ? (
             <span className="ft-notes" title="Review comments on this file in the pull request">
               💬 {notes.get(f.path)}

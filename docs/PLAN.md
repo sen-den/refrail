@@ -97,7 +97,7 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
   - "Collapse linear branches" hides the middle of every linear run (one parent, one child, no ref, not HEAD) and joins its ends by a dotted edge; clicking a dotted edge expands all of them (JetBrains expands one fragment).
   - The app keeps up to 4 laid-out views (the full history and filtered ones) keyed by repo and filter; a `repo-changed` event drops all views of that repo and the open one reloads, keeping the selection and the top row by commit id.
 - Branch tree: since phase 10 a click highlights the branch's commits and shows its tip, and a double-click filters the log to it (JetBrains checks out on double-click; refrail never does). The panel starts folded into a strip. Favorites are kept in the webview's local storage per repo; `master`, `main`, `dev` and their `origin/` copies start starred.
-- Details: the changed files of the selection as one tree (up to 100 commits, folded oldest first, merges against their first parent, single-folder chains compacted as `src\shared\components`), messages of up to 10 commits, and "In N branches" for up to 3.
+- Details: the changed files of the selection as one tree (up to 100 commits, folded oldest first, merges against their first parent, single-folder chains compacted as `src\shared\components`), messages of up to 10 commits, and "In N branches" for up to 3. Since phase 58 the tree has a summary line ("3 commits · 484 files +12,345 −6,789") and each file and folder its own `+added −removed`, counted as the Diff tab of the same selection shows it.
 - Multi-select and keyboard navigation.
 - A CI check column from GitHub. Phase 2 leaves a 24 px empty column for it.
 
@@ -1187,6 +1187,15 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
     - **Pinned and projects**: delta and gamma pinned, gamma dragged above delta reordered the pins; dragged among the unpinned it stayed pinned, last of them. A project of alpha, epsilon and zeta listed them in the order, and zeta dragged above alpha went first in it, the other repos keeping their places.
     - **Tabs**: Files on alpha stayed Files on beta (its tree drawn), CI stayed CI on gamma ("No CI found for this repo"), Stats on delta and Console on zeta stayed; alpha with a worktree's Changes tab open went to the Log on beta, the Changes tab gone.
     - Seen while checking, from the code rather than a failure: a drag released outside the window would never have ended. The row now captures the pointer once the drag moves, and the window losing focus ends a drag as Escape does.
+- [x] Phase 58: Lines added and removed in the details pane (see From use after 0.1.8).
+  - **Core** (`src-tauri/src/diff.rs`): `commit_lines` returns `[added, removed]` by path (null for a binary file) and whether it added up separate commits. The chain test the Diff tab used is now `is_chain` and `chain_base`, shared by both. Three new tests: one commit, a chain, a pick with a gap and a root commit on the history the diff tests use; a rename carrying its old name's lines across a gap, with a binary file left uncounted; and the `-z` parser on a rename and a binary entry. 252 tests in all; fmt and clippy on all targets clean.
+  - **UI**: `Details.tsx` asks for the counts beside the file list and shows them only for the same selection, so a quick walk down the Log never mixes two; "counting lines…" until they come. `FileTree.tsx` takes an optional `lines` map and draws `LineDelta`; the Diff tabs don't pass it yet.
+  - Checked in the sandbox build on a throwaway repo of four commits (a file grown and trimmed, a rename with a line added, a binary file), driven over the DevTools port, in the dark and light themes (screenshots in `output/lines/`):
+    - **One commit**: "2 files +1 −5", models.py −5 and README.md +1.
+    - **The rename**: "2 files +1 −0 1 binary", tools.py ← helpers.py +1, logo.png "binary"; the zero side is faint.
+    - **A chain of three**: "3 commits · 5 files +23 −6 1 binary", src +21 −6, tools.py +1 −1, the tooltip naming one change from the oldest one's parent.
+    - **Two with a gap**: "2 commits · 4 files +22 −6", the tooltip saying each commit's own changes are added up.
+    - All four agree with `git log --shortstat` and `git diff --numstat` on the same commits.
 
 ## From daily use after M2 (2026-12-01)
 
@@ -2117,6 +2126,14 @@ The author asked for three things from daily use: the worktrees under a repo kep
 - **Worktrees folded.** A repo with linked worktrees shows them as "+N" until its ▸ is clicked; the repos unfolded are remembered (`refrail.worktrees.open`), so a repo stays as it was left. Before, every repo started unfolded and a fold was forgotten on restart.
 - **An order of one's own.** A repo row is dragged to another place among its neighbours: the pinned repos, a project's repos (its pinned ones and the rest), or the repos of no project. A line shows where it lands, Escape puts it back, and a drop opens nothing. The repo menu has "Move up" and "Move down" for the same without a mouse. The pinned ones keep their order in the pins; the others in `refrail.repos.order`, ids in the author's order, a repo not in it coming after them as scanned (a new one goes to the end of its group). Projects keep their place: a project's own order is not asked for yet.
 - **The tab stays.** Opening another repo keeps the tab shown, Log, Files, CI, Stats or Console, now the new repo's; only the tabs of the repo left (diffs, histories, CI logs) give way to the Log, and an unreadable repo opens on it. Opening a repo to show something (a commit from Stats, a path, a file) still opens what was asked for.
+
+### 58. Lines added and removed in the details pane (1 hour; done, see Progress)
+
+The author asked (2026-12-17) to see `+xxx −yyy` for the commit or commits selected, in the right panel.
+
+- **What.** A summary line above the changed-files tree: the number of commits (when more than one), the files, `+added −removed` in green and red, and how many binary files have no lines to count. Each file and folder in the tree gets its own `+added −removed` (a zero side left out).
+- **Counted as the Diff tab counts.** One commit against its first parent; a first-parent chain as one diff from the oldest one's parent to the newest; any other pick as each commit's own changes, added up oldest first, a rename taking its old name's lines. The summary's tooltip says which. The summary adds up the files the tree lists, so a file added and deleted within the selection counts for nothing.
+- **Core.** `diff::commit_lines`: `git diff --numstat -z` for a chain, `git log --no-walk --numstat -z --diff-merges=first-parent` otherwise, with `--no-ext-diff --no-textconv -M`. A command of its own, so the tree never waits for the counts.
 
 ## Targets
 
