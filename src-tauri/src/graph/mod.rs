@@ -835,7 +835,13 @@ pub fn narrow_watched(
             .filter_map(|(r, k)| k.then_some(r))
             .collect();
     }
-    let mut graph = Graph::new(narrowed, options);
+    // The trunk stays on the left even where the filter hides the commit naming it.
+    let trunk: Vec<u32> = source.iter().map(|&r| base.layout.trunk_line(r)).collect();
+    let layout = Layout::build_with_trunk(&narrowed, options, Some(&trunk));
+    let mut graph = Graph {
+        commits: narrowed,
+        layout,
+    };
     // A lane keeps the color it has in the full history, as in the JetBrains log, even when
     // the filter hides the commit that carries its branch name.
     graph

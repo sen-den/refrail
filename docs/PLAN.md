@@ -82,7 +82,7 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
 - Layout: repo rail | branch tree (HEAD, Local, Remote, Tags, favorites) | tabs `Log` / `Stats` / `Diff: <file>` | details pane (changed-files tree, message, hashes, dates, "In N branches").
 - Graph: colored lanes, ref labels inside the row, own commits in bold, long edges collapsed to arrows that jump to the other end, collapse of linear branches.
 - The lane layout follows the JetBrains log (`graph/layout.rs` explains it): a layout index from a first-parent-first walk of the heads in branch order, lanes by sorting each row's elements on that index, nothing carried between rows.
-  - Heads are laid out trunk first: `master`, `main`, `dev`, each local before `origin/` (a setting), then local branches, remote branches, tags, by name.
+  - Since phase 59 the trunk is a straight line in lane 0: the first-parent lines of `master`, `main`, `dev` (each `origin/` before the local one; the list is hard-coded until a settings screen) are laid out before anything else, whether or not a branch grows from their tip. Lane 0 stays empty above the trunk's topmost commit, and an edge between two trunk commits is never cut. Then come the heads: local branches, remote branches, tags, by name.
   - A branch's color is `13 * name.hashCode()` as in JetBrains, except that the remote prefix is dropped, so `feature` and `origin/feature` share a color and a lane keeps it across fetches.
   - Long edges use the JetBrains rule: when over 10% of the edges in the first 20,000 rows span 30+ rows, edges of 30+ rows keep one row at each end; otherwise only edges of 1,000+ rows are cut, keeping 250 rows at each end.
   - The log is `git log --all --topo-order`, which includes every worktree's HEAD, minus `refs/stash`, notes, prefetch, filter-branch backups, replace and bisect refs.
@@ -1197,6 +1197,11 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
     - **A chain of three**: "3 commits · 5 files +23 −6 1 binary", src +21 −6, tools.py +1 −1, the tooltip naming one change from the oldest one's parent.
     - **Two with a gap**: "2 commits · 4 files +22 −6", the tooltip saying each commit's own changes are added up.
     - All four agree with `git log --shortstat` and `git diff --numstat` on the same commits.
+- [x] Phase 59: The trunk as a straight line on the left (see From use after 0.1.9).
+  - **Core** (`src-tauri/src/graph/layout.rs`): `Layout::build_with_trunk` lays out the trunk lines first (from the trunk refs, or from the lines a filtered view is given), then what was merged into them, then the heads, through one `walk` shared by both. `trunk_rank` puts `origin/<name>` before `<name>`. `rows` shifts lanes by one above the topmost trunk commit, and `visible` never cuts an edge between two trunk commits. `narrow` passes the full history's `trunk_line` of each shown row. New tests: the screenshot's shape (lanes, widths, nothing in lane 0 above dev, dev's color down its line), origin before local (a diverged local `dev` is a branch, one behind adds no lane), trunk edges kept whole among cut ones, a trunk line given from outside, and a filtered view whose trunk tip is hidden (a sandbox repo); the random histories now start main below the top, so the window tests cross the shifted rows. The last two fail with the hint or the rule taken out. Three tests changed where the new rule moves lanes. 257 tests in all; fmt and clippy on all targets clean.
+  - **ksu24.back**, read with `--example lanes`: all 18,454 commits of `origin/dev`'s first-parent line are in lane 0 and no other commit is; `origin/master` and `master`, old points on that line, add no lane. The top of the log is the sketch the author agreed to: `worktree-grb-…` and `schedule-group-fix` in lanes 1 and 2 above `dev`, `academic-planning` and `worktree-scale200` to the right of the trunk.
+  - Checked in the sandbox build on a throwaway repo of that shape (`output/tools/p59-sandbox.sh`; `dev` with a merged `feat/x`, `master` and `origin/master` behind it), driven over the DevTools port (`output/tools/trunk-check.mjs`; screenshots in `output/trunk/`): the trunk one olive line in lane 0 from `dev` to the merge, blue below `origin/master`; the branches newer than `dev` in lanes 1 and 2 with lane 0 empty above it; `feat/x` to the right of the merge. Filtered to "schedule", which hides `dev`'s tip, the two trunk commits stayed in lane 0 and the four `schedule-group-fix` commits in lane 1.
+  - Seen while checking, not changed: `schedule-group-fix` hashes to a hue close to `dev`'s fixed olive, so in ksu24.back the two read as one color.
 
 ## From daily use after M2 (2026-12-01)
 
@@ -2135,6 +2140,21 @@ The author asked (2026-12-17) to see `+xxx −yyy` for the commit or commits sel
 - **What.** A summary line above the changed-files tree: the number of commits (when more than one), the files, `+added −removed` in green and red, and how many binary files have no lines to count. Each file and folder in the tree gets its own `+added −removed` (a zero side left out).
 - **Counted as the Diff tab counts.** One commit against its first parent; a first-parent chain as one diff from the oldest one's parent to the newest; any other pick as each commit's own changes, added up oldest first, a rename taking its old name's lines. The summary's tooltip says which. The summary adds up the files the tree lists, so a file added and deleted within the selection counts for nothing.
 - **Core.** `diff::commit_lines`: `git diff --numstat -z` for a chain, `git log --no-walk --numstat -z --diff-merges=first-parent` otherwise, with `--no-ext-diff --no-textconv -M`. A command of its own, so the tree never waits for the counts.
+
+## From use after 0.1.9 (2026-12-18)
+
+The author asked why `dev` sat in the second lane of the ksu24.back log, under a worktree branch, with lines crossing it. Replayed on that repo, the JetBrains rule explained it: only heads are ordered, `dev`'s tip had branches on it so it was no head, and lane 0 went to the first local branch by name (`worktree-grb-…` at the top; for 13,704 commits of the history, a branch called `123`). It moved again with every rebase. The author asked for branch priorities `master`, `main`, `dev`, then the rest, with the trunk's dots flush left as the tree's trunk and the other branches growing to its right, and chose the four points below.
+
+### 59. The trunk as a straight line on the left (2 hours; done, see Progress)
+
+- **Trunks first.** The first-parent lines of the trunk branches are laid out before anything else, in the trunk order, whether or not anything grows from their tips: each takes the next layout index down to where it meets a line laid out before it. A trunk on another's line (an old `master` under `dev`, a local `dev` behind `origin/dev`) adds no line. Then what was merged into the trunks (found bottom-up, as the walk from their tips would), then the heads as before. The per-row sort is unchanged: the trunk's indexes are the lowest, so it is leftmost wherever it passes.
+- **Lane 0 kept empty above the trunk.** In the rows above the topmost trunk commit every lane moves right by one, so a branch newer than the trunk never takes lane 0 and looks like the trunk until it steps aside.
+- **`origin/<trunk>` before the local one.** The shared line is the trunk; a local `dev` with commits of its own is a branch off it.
+- **The other branches as before**: local, remote, tags, by name. Ordering them by date would move lanes with every commit.
+- **Kept whole.** An edge between two trunk commits is never cut into arrows, so a big merged branch does not take lane 0 halfway down.
+- **Filtered views.** The full history tells a filtered view which rows are trunk (`Layout::build_with_trunk`), so the trunk stays left where the filter hides the commit that names it.
+- **Not JetBrains any more.** Lanes now differ from PyCharm's wherever its trunk was not a head; colors already did. A merge in the wrong direction (the trunk merged into a feature branch, then fast-forwarded to it) makes the trunk follow the feature's line; the team's rebase workflow does not do that.
+- **`--example lanes -- <repo> [rows] [offset]`** prints a stretch of a real log as lanes, read only, to check a layout by eye.
 
 ## Targets
 

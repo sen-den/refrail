@@ -540,6 +540,42 @@ mod tests {
     }
 
     #[test]
+    fn a_filtered_view_keeps_the_trunk_on_the_left() {
+        let sb = Sandbox::new();
+        let repo = team_repo(&sb);
+        git_ok(&repo, &["checkout", "-q", "-b", "topic", "HEAD~3"]);
+        sb.git_timed(
+            &repo,
+            &[
+                "-c",
+                "user.name=Ann",
+                "-c",
+                "user.email=ann@new.example",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "feat(t): a topic",
+            ],
+        );
+        git_ok(&repo, &["checkout", "-q", "main"]);
+        let g = view(
+            &repo,
+            &LogFilter {
+                users: vec!["Ann".into()],
+                ..Default::default()
+            },
+        );
+        let rows = g.rows(0, g.len(), false);
+        let lane = |subject: &str| rows.iter().find(|r| r.subject == subject).unwrap().lane;
+        // main's tip is Bob's and hidden, so no shown commit names main; its line is still
+        // the trunk, and Ann's topic branch sits to its right.
+        assert_eq!(lane("feat(b): a feature"), 0);
+        assert_eq!(lane("fix(a): the first fix"), 0);
+        assert_eq!(lane("feat(t): a topic"), 1);
+    }
+
+    #[test]
     fn narrows_by_path_text_date_and_hash() {
         let sb = Sandbox::new();
         let repo = team_repo(&sb);
