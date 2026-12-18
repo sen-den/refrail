@@ -448,7 +448,8 @@ All three run the headless `claude -p` CLI in the repo with the user's own Claud
 - `v0.1.5` (2026-12-08), with phases 35 to 44, "From the editors".
 - `v0.1.6` (2026-12-09), with phase 45, phases 46 to 51, "Files beyond text", and one arrow for a folder in the trees.
 - `v0.1.7` (2026-12-09), the same day, for the team: the app's own words no longer selectable as page text, and sliders drawn by refrail (a teammate's showed a glyph in the thumb).
-- `v0.1.8` (2026-12-15), with phases 52, 53, 55 and 56: rebasing a stale branch as its authors, Claude summaries kept on their commits and of any commits picked, the CI tab, and deploys with the targets labelled in the Log. It is the latest.
+- `v0.1.8` (2026-12-15), with phases 52, 53, 55 and 56: rebasing a stale branch as its authors, Claude summaries kept on their commits and of any commits picked, the CI tab, and deploys with the targets labelled in the Log.
+- `v0.1.9` (2026-12-18), with phases 57 and 58: worktrees folded, repos in an order of one's own and the tab kept on another repo, and lines added and removed for the selected commits in the details pane. It is the latest.
 
 ## Stack
 
