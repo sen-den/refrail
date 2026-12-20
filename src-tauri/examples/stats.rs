@@ -109,10 +109,23 @@ fn main() {
                         b.quiet
                     );
                     if pass == "first" {
-                        for x in b.branches.iter().take(5) {
+                        for x in b.branches.iter().take(8) {
+                            let local = if x.local {
+                                " local".to_string()
+                            } else if x.unpushed > 0 {
+                                format!(" +{} local", x.unpushed)
+                            } else {
+                                String::new()
+                            };
                             println!(
-                                "  {:<40} {:<22} +{:<4} -{:<5} {:>5.1} h",
-                                x.name, x.author, x.ahead, x.behind, x.hours
+                                "  {:<40} {:<22} +{:<4} -{:<5} {:>5.1} h  written {} committed {}{local}",
+                                x.name,
+                                x.author,
+                                x.ahead,
+                                x.behind,
+                                x.hours,
+                                x.date / 1000,
+                                x.committed / 1000
                             );
                         }
                     }

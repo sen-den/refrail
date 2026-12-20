@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type PointerEvent, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ago } from "../RepoRail";
-import { barWidth, displayPath, isoDate } from "../format";
+import { barWidth, displayPath, isoDate, logDate } from "../format";
 import { CiMark, open } from "../github";
 import CodeView from "./CodeView";
 import MapView from "./MapView";
@@ -361,7 +361,9 @@ function BranchBoard({
   useEffect(() => {
     if (!github) return;
     let cancelled = false;
-    const tips = board.branches.map((b) => b.tip);
+    // A local row's tip is not on GitHub yet; asked now, "unknown" would be kept for minutes after
+    // its push.
+    const tips = board.branches.filter((b) => !b.local).map((b) => b.tip);
     if (board.trunkTip) tips.push(board.trunkTip);
     invoke<GithubBoard>("github_board", { path: repo.path, tips, fresh: false })
       .then((data) => !cancelled && setGh({ board, data, error: null }))
@@ -395,7 +397,8 @@ function BranchBoard({
   const open = board.branches.filter((b) => b.ahead > 0);
   const contained = board.branches.filter((b) => b.ahead === 0);
   const trunk = board.trunk;
-  const ready = open.filter((b) => b.behind === 0).length;
+  const ready = open.filter((b) => !b.local && b.behind === 0).length;
+  const unpushed = open.filter((b) => b.local).length;
   return (
     <div className="stats-section">
       <p className="stats-lead">
@@ -408,13 +411,14 @@ function BranchBoard({
                 <CiMark ci={ciOf(board.trunkTip)!} repo={github} oid={board.trunkTip} />
               </>
             )}
-            {board.trunkDate !== null && <>, committed {ago(board.trunkDate)}</>}.{" "}
+            {board.trunkDate !== null && <>, from {ago(board.trunkDate)}</>}.{" "}
           </>
         ) : (
           "origin has no dev, main or master to finalize into. "
         )}
         {plural(open.length, "branch has", "branches have")} commits {trunk ? `origin/${trunk} does not` : "of their own"}
-        {trunk && open.length > 0 && <>, {ready === 0 ? "none is" : plural(ready, "is", "are")} ready to finalize</>}.
+        {trunk && open.length > 0 && <>, {ready === 0 ? "none is" : plural(ready, "is", "are")} ready to finalize</>}
+        {unpushed > 0 && <>, {plural(unpushed, "is", "are")} only local, not pushed yet</>}.
         {board.days > 0 && (
           <>
             {" "}
@@ -513,8 +517,19 @@ function BoardRow({
     e.stopPropagation();
     onOperation({ kind: "finalize", branch: b.name });
   };
+  const push = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    onOperation({ kind: "push", branch: b.name });
+  };
+  const shown = refName(b);
   let action: ReactNode = null;
-  if (trunk && b.ahead > 0) {
+  if (b.local) {
+    action = (
+      <button className="apply" onClick={push} title={`Plan pushing ${b.name} to origin; once its CI ran, Finalize takes it. Nothing runs before you confirm`}>
+        Push
+      </button>
+    );
+  } else if (trunk && b.ahead > 0) {
     action =
       b.behind === 0 ? (
         <button className="apply" onClick={finalize} title={`Plan pushing origin/${b.name} to ${trunk} (a fast-forward); nothing runs before you confirm`}>
@@ -531,13 +546,19 @@ function BoardRow({
       );
   }
   return (
-    <tr className="clickable" onClick={() => onJump(b.tip, `origin/${b.name}`)} title={`Show origin/${b.name} in the log`}>
-      <td className="branch-name">{b.name}</td>
+    <tr className="clickable" onClick={() => onJump(b.tip, shown)} title={`Show ${shown} in the log`}>
+      <td className="branch-name">
+        {b.name}
+        <UnpushedTag b={b} />
+      </td>
       <td className="last">
         <span className={b.me ? "me" : undefined} title={b.email}>
           {b.author}
         </span>
-        <span className="muted"> · {ago(b.date)}</span>
+        <span className="muted" title={dateTitle(b)}>
+          {" "}
+          · {ago(b.date)}
+        </span>
         <div className="subject">{b.subject}</div>
       </td>
       <td className="num">{count(b.ahead)}</td>
@@ -571,6 +592,32 @@ function BoardRow({
       <td className="act">{action}</td>
     </tr>
   );
+}
+
+/** The ref a board row stands for: the local branch for a local row, else origin's. */
+function refName(b: BoardBranch): string {
+  return b.local ? b.name : `origin/${b.name}`;
+}
+
+/** "local" on a branch only this clone has; "+2 local" on an origin branch whose local namesake has more. */
+function UnpushedTag({ b }: { b: BoardBranch }) {
+  if (b.unpushed === 0) return null;
+  const commits = plural(b.unpushed, "commit", "commits");
+  return b.local ? (
+    <span className="branch-tag local" title={`Only in this clone: ${commits} on no origin branch. Push it to run its CI and finalize it.`}>
+      local
+    </span>
+  ) : (
+    <span className="branch-tag local" title={`Local ${b.name} has ${commits} origin/${b.name} does not: push them before finalizing.`}>
+      +{count(b.unpushed)} local
+    </span>
+  );
+}
+
+/** When the tip was written, as the log shows it, and when it was committed, if a rebase moved that. */
+function dateTitle(b: BoardBranch): string {
+  const written = `Written ${logDate(b.date / 1000)}`;
+  return Math.abs(b.committed - b.date) < 60_000 ? written : `${written}\nCommitted ${logDate(b.committed / 1000)} (rebased or picked since)`;
 }
 
 /** A board row's merge answer: ✓, "2 conflicts" with the files in its tooltip, or still checking. */
@@ -686,8 +733,8 @@ function ProjectGroup({ name, rows, onJump }: { name: string; rows: ProjectRow[]
         <tr
           key={r.repo.id}
           className={i === 0 ? "clickable" : "clickable same-branch"}
-          onClick={() => onJump(r.repo, r.b.tip, `origin/${r.b.name}`)}
-          title={`Show origin/${r.b.name} in ${r.repoName}'s log`}
+          onClick={() => onJump(r.repo, r.b.tip, refName(r.b))}
+          title={`Show ${refName(r.b)} in ${r.repoName}'s log`}
         >
           {i === 0 && (
             <td className="branch-name" rowSpan={rows.length}>
@@ -695,12 +742,18 @@ function ProjectGroup({ name, rows, onJump }: { name: string; rows: ProjectRow[]
               {rows.length > 1 && <div className="muted">in {rows.length} repos</div>}
             </td>
           )}
-          <td className="repo-cell">{r.repoName}</td>
+          <td className="repo-cell">
+            {r.repoName}
+            <UnpushedTag b={r.b} />
+          </td>
           <td className="last">
             <span className={r.b.me ? "me" : undefined} title={r.b.email}>
               {r.b.author}
             </span>
-            <span className="muted"> · {ago(r.b.date)}</span>
+            <span className="muted" title={dateTitle(r.b)}>
+              {" "}
+              · {ago(r.b.date)}
+            </span>
             <div className="subject">{r.b.subject}</div>
           </td>
           <td className="num">{count(r.b.ahead)}</td>
@@ -1086,8 +1139,8 @@ function TimeTotals({
               <tr
                 key={`${repo.id}|${b.name}`}
                 className="clickable"
-                onClick={() => onJump(repo, b.tip, `origin/${b.name}`)}
-                title={`Show origin/${b.name} in ${project ? `${repoName}'s` : "the"} log`}
+                onClick={() => onJump(repo, b.tip, refName(b))}
+                title={`Show ${refName(b)} in ${project ? `${repoName}'s` : "the"} log`}
               >
                 <td className="branch-name">{b.name}</td>
                 {project && <td className="repo-cell">{repoName}</td>}

@@ -36,7 +36,7 @@ pub struct FetchRecord {
     pub auth_failed: bool,
 }
 
-const SCHEMA_VERSION: i32 = 9;
+const SCHEMA_VERSION: i32 = 10;
 
 /// Version 7 gave `stat_commit` the author's time zone and the commit a revert reverts. The
 /// stats cache is only a cache, so an older one is dropped and read again from git.
@@ -49,6 +49,12 @@ DROP TABLE IF EXISTS stat_file;
 /// week. The blame of each file is read again.
 const DROP_BEFORE_8: &str = "
 DROP TABLE IF EXISTS blame_file;
+";
+
+/// Version 10 reads a check waiting for approval as waiting, not running. Cached CI is only a
+/// cache, so it is asked again.
+const DROP_BEFORE_10: &str = "
+DROP TABLE IF EXISTS ci_check;
 ";
 
 const SCHEMA: &str = "
@@ -230,6 +236,9 @@ impl Store {
             }
             if version > 0 && version < 8 {
                 conn.execute_batch(DROP_BEFORE_8)?;
+            }
+            if version > 0 && version < 10 {
+                conn.execute_batch(DROP_BEFORE_10)?;
             }
             conn.execute_batch(SCHEMA)?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;

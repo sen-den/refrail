@@ -14,8 +14,13 @@ use refrail_lib::store::Store;
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let path = PathBuf::from(args.next().expect("usage: github <repo> [commits]"));
+    let path = PathBuf::from(
+        args.next()
+            .expect("usage: github <repo> [commits] [branches...]"),
+    );
     let count: usize = args.next().map_or(60, |n| n.parse().expect("commits"));
+    // Branches named after the count: their tips' CI, each on a line, instead of the trunk's.
+    let named: Vec<String> = args.collect();
     let gh = Github::new(Arc::new(Store::in_memory()));
 
     let started = Instant::now();
@@ -66,17 +71,32 @@ fn main() {
             .is_ok()
         })
         .expect("origin has no dev, main or master");
-    let oids: Vec<String> = git([
-        "rev-list",
-        &format!("--max-count={count}"),
-        &format!("refs/remotes/origin/{trunk}"),
-    ])
-    .cwd(&path)
-    .text()
-    .expect("rev-list")
-    .lines()
-    .map(str::to_string)
-    .collect();
+    let tips: Vec<String> = named
+        .iter()
+        .map(|b| {
+            git(["rev-parse", "--verify", &format!("{b}^{{commit}}")])
+                .cwd(&path)
+                .text()
+                .expect("a branch of the repo")
+                .trim()
+                .to_string()
+        })
+        .collect();
+    let oids: Vec<String> = if !tips.is_empty() {
+        tips.clone()
+    } else {
+        git([
+            "rev-list",
+            &format!("--max-count={count}"),
+            &format!("refs/remotes/origin/{trunk}"),
+        ])
+        .cwd(&path)
+        .text()
+        .expect("rev-list")
+        .lines()
+        .map(str::to_string)
+        .collect()
+    };
     for pass in ["first", "again"] {
         let started = Instant::now();
         match gh.checks(&repo, &oids, false) {
@@ -89,13 +109,27 @@ fn main() {
                         .count()
                 };
                 println!(
-                    "checks {pass}: {} commits of origin/{trunk} in {} ms, {with} with checks ({} passed, {} failed, {} running)",
+                    "checks {pass}: {} commits in {} ms, {with} with checks ({} passed, {} failed, {} running, {} waiting for approval)",
                     oids.len(),
                     started.elapsed().as_millis(),
                     state(CiState::Success),
                     state(CiState::Failure),
-                    state(CiState::Pending)
+                    state(CiState::Pending),
+                    state(CiState::Waiting)
                 );
+                if pass == "first" {
+                    for (name, tip) in named.iter().zip(&tips) {
+                        let ci = found.get(tip).cloned().flatten();
+                        println!(
+                            "  {name}: {:?} {:?}",
+                            ci.as_ref().map(|c| c.state),
+                            ci.iter()
+                                .flat_map(|c| &c.checks)
+                                .map(|c| (c.name.as_str(), c.state, c.since))
+                                .collect::<Vec<_>>()
+                        );
+                    }
+                }
                 if pass == "first"
                     && let Some(ci) = oids.iter().find_map(|o| found.get(o).cloned().flatten())
                 {

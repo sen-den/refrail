@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { open } from "../github";
+import { ciMark, open } from "../github";
 import type { CiLog, LogError, LogRef, LogSection, TokenHost } from "../types";
 
 // A failed or running check's log in its own tab: the failing step first and open, the others
@@ -187,7 +187,7 @@ export default function CiLogView({ tab, onAddToken }: { tab: CiLogTab; onAddTok
   return (
     <div className="cilog">
       <div className="cl-head">
-        <span className={`ci-mark ${check.state}`}>{check.state === "failure" ? "✗" : check.state === "pending" ? "●" : "✓"}</span>
+        <span className={`ci-mark ${check.state}`}>{ciMark(check.state).icon}</span>
         <span className="cl-title">
           <b>{check.name}</b>{" "}
           <span className="muted">

@@ -29,6 +29,7 @@ fn main() {
         state: CiState::Failure,
         url: Some(url),
         id,
+        since: None,
     };
     println!("source: {:?}", logs.describe(&check));
     let started = Instant::now();

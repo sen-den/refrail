@@ -1,8 +1,9 @@
 //! The branch board: origin's branches with a commit in the last N days, how far each is
-//! from the trunk, and the `time:` hours of its own commits. Each row's finalize button opens
-//! the finalize plan, which checks everything again (see `ops`).
+//! from the trunk, and the `time:` hours of its own commits, plus local branches with commits
+//! no origin branch has. Each row's finalize (or push) button opens its plan, which checks
+//! everything again (see `ops`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Instant;
 
@@ -26,7 +27,7 @@ pub struct Board {
     /// The first of dev, main, master that origin has, and its tip.
     pub trunk: Option<String>,
     pub trunk_tip: Option<String>,
-    /// When the trunk's tip was committed, milliseconds since the epoch.
+    /// When the trunk's tip was written (author date), milliseconds since the epoch.
     pub trunk_date: Option<i64>,
     /// Newest first.
     pub branches: Vec<BoardBranch>,
@@ -42,12 +43,21 @@ pub struct BoardBranch {
     /// Without `origin/`.
     pub name: String,
     pub tip: String,
+    /// A local branch with commits no origin branch has, and no origin branch of its name on
+    /// the board. Push makes it an origin branch, which Finalize then takes.
+    pub local: bool,
+    /// Commits of the local branch of this name that no origin branch has: for a local row
+    /// all its new ones, for an origin row what the local namesake has not pushed yet.
+    pub unpushed: u32,
     /// The tip's author, as `.mailmap` gives them.
     pub author: String,
     pub email: String,
     pub me: bool,
-    /// When the tip was committed, milliseconds since the epoch.
+    /// When the tip was written (its author date, as the log shows it), milliseconds since the
+    /// epoch.
     pub date: i64,
+    /// When the tip was committed: a rebase or a cherry-pick moves this, not `date`.
+    pub committed: i64,
     pub subject: String,
     /// Commits the trunk does not have, and trunk commits the branch does not have. Behind 0
     /// means the branch contains the trunk's tip; with ahead above 0 it can be finalized.
@@ -105,14 +115,19 @@ pub fn boards(
         .collect())
 }
 
-/// One origin branch as `for-each-ref` lists it.
+/// One branch as `for-each-ref` lists it.
 struct Listed {
     name: String,
     tip: String,
+    /// Committer date, seconds: what the period is counted by, so a rebased branch stays.
     date: i64,
+    /// Author date, seconds: what the board shows.
+    authored: i64,
     author: String,
     subject: String,
     ahead_behind: Option<(u32, u32)>,
+    /// A local branch (`refs/heads/`), shown as a row of its own.
+    local: bool,
 }
 
 /// The board of the last `days` days (every branch when `days` is 0); `key` names the repo in
@@ -134,12 +149,7 @@ pub fn board(
     let trunk_ref = trunk
         .as_ref()
         .map(|(t, _)| format!("refs/remotes/origin/{t}"));
-    let listed = match list(repo, trunk_ref.as_deref()) {
-        Ok(listed) => listed,
-        // A git before 2.41 has no ahead-behind atom; count per branch instead.
-        Err(_) if trunk_ref.is_some() => list(repo, None)?,
-        Err(e) => return Err(e),
-    };
+    let listed = list_or_count(repo, ORIGIN, trunk_ref.as_deref())?;
     let since = if days == 0 {
         i64::MIN
     } else {
@@ -148,15 +158,38 @@ pub fn board(
     let trunk_date = trunk
         .as_ref()
         .and_then(|(t, _)| listed.iter().find(|l| &l.name == t))
-        .map(|l| l.date * 1000);
-    let (active, quiet): (Vec<Listed>, Vec<Listed>) = listed
+        .map(|l| l.authored * 1000);
+    // A branch's backup from a rebase as its authors (`adm3_backup_20261210T143000Z`) is not
+    // work in progress.
+    let work = |l: &Listed| {
+        l.name != "HEAD" && !TRUNKS.contains(&l.name.as_str()) && !l.name.contains("_backup_")
+    };
+    let origin_tips: HashSet<String> = listed.iter().map(|l| l.tip.clone()).collect();
+    let (mut active, quiet): (Vec<Listed>, Vec<Listed>) = listed
         .into_iter()
-        // A branch's backup from a rebase as its authors (`adm3_backup_20261210T143000Z`) is
-        // not work in progress.
-        .filter(|l| {
-            l.name != "HEAD" && !TRUNKS.contains(&l.name.as_str()) && !l.name.contains("_backup_")
-        })
+        .filter(|l| work(l))
         .partition(|l| l.date >= since);
+
+    // Local branches with commits no origin branch has: work not pushed yet. One whose origin
+    // namesake is on the board adds its count to that row; the rest get rows of their own.
+    let locals: Vec<Listed> = list_or_count(repo, LOCAL, trunk_ref.as_deref())?
+        .into_iter()
+        .filter(|l| work(l) && l.date >= since && !origin_tips.contains(&l.tip))
+        .collect();
+    let counts = git::parallel_map(locals.iter().collect(), |l| {
+        plans::on_no_origin_branch(repo, &l.tip)
+    });
+    let mut unpushed: HashMap<String, u32> = HashMap::new();
+    for (l, n) in locals.into_iter().zip(counts) {
+        let n = n?;
+        if n == 0 {
+            continue;
+        }
+        unpushed.insert(l.name.clone(), n);
+        if !active.iter().any(|a| a.name == l.name) {
+            active.push(Listed { local: true, ..l });
+        }
+    }
 
     let trunk_tip = trunk.as_ref().map(|(_, oid)| oid.clone());
     // Ahead and behind where for-each-ref could not say, and each branch's own commits.
@@ -209,10 +242,13 @@ pub fn board(
             BoardBranch {
                 name: l.name.clone(),
                 tip: l.tip.clone(),
+                local: l.local,
+                unpushed: unpushed.get(&l.name).copied().unwrap_or(0),
                 me: is_me(&me, &author, &email),
                 author,
                 email,
-                date: l.date * 1000,
+                date: l.authored * 1000,
+                committed: l.date * 1000,
                 subject: l.subject.clone(),
                 ahead: *ahead,
                 behind: *behind,
@@ -236,36 +272,56 @@ pub fn board(
     })
 }
 
-/// Origin's branches, with ahead and behind the trunk when `trunk` is given (git 2.41+).
-fn list(repo: &Path, trunk: Option<&str>) -> Result<Vec<Listed>, GitError> {
+const ORIGIN: &str = "refs/remotes/origin/";
+const LOCAL: &str = "refs/heads/";
+
+/// The branches under `prefix`, with ahead and behind the trunk when git can say.
+fn list_or_count(repo: &Path, prefix: &str, trunk: Option<&str>) -> Result<Vec<Listed>, GitError> {
+    match list(repo, prefix, trunk) {
+        Ok(listed) => Ok(listed),
+        // A git before 2.41 has no ahead-behind atom; count per branch instead.
+        Err(_) if trunk.is_some() => list(repo, prefix, None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The branches under `prefix`, with ahead and behind the trunk when `trunk` is given
+/// (git 2.41+).
+fn list(repo: &Path, prefix: &str, trunk: Option<&str>) -> Result<Vec<Listed>, GitError> {
     let mut format = String::from(
-        "--format=%(refname:lstrip=3)%00%(objectname)%00%(committerdate:unix)%00\
+        "--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(authordate:unix)%00\
          %(authorname) %(authoremail)%00%(subject)",
     );
     if let Some(t) = trunk {
         format.push_str(&format!("%00%(ahead-behind:{t})"));
     }
-    let text = git(["for-each-ref", &format, "refs/remotes/origin/"])
-        .cwd(repo)
-        .text()?;
-    Ok(text.lines().filter_map(parse_line).collect())
+    let text = git(["for-each-ref", &format, prefix]).cwd(repo).text()?;
+    Ok(text.lines().filter_map(|l| parse_line(l, prefix)).collect())
 }
 
-fn parse_line(line: &str) -> Option<Listed> {
+fn parse_line(line: &str, prefix: &str) -> Option<Listed> {
     let mut f = line.split('\0');
-    let (name, tip, date, author, subject) =
-        (f.next()?, f.next()?, f.next()?, f.next()?, f.next()?);
+    let (name, tip, date, authored, author, subject) = (
+        f.next()?,
+        f.next()?,
+        f.next()?,
+        f.next()?,
+        f.next()?,
+        f.next()?,
+    );
     let ahead_behind = f.next().and_then(|ab| {
         let (a, b) = ab.split_once(' ')?;
         Some((a.parse().ok()?, b.parse().ok()?))
     });
     Some(Listed {
-        name: name.to_string(),
+        name: name.strip_prefix(prefix)?.to_string(),
         tip: tip.to_string(),
         date: date.parse().unwrap_or(0),
+        authored: authored.parse().unwrap_or(0),
         author: author.to_string(),
         subject: subject.to_string(),
         ahead_behind,
+        local: false,
     })
 }
 
@@ -305,12 +361,14 @@ mod tests {
 
     #[test]
     fn parses_for_each_ref_lines() {
-        let line = "feature/x\0abc\x001700000000\0Olga <olga@x>\0feat: x\x003 1";
-        let l = parse_line(line).unwrap();
+        let line = "refs/remotes/origin/feature/x\0abc\x001700000000\x001600000000\0Olga <olga@x>\0feat: x\x003 1";
+        let l = parse_line(line, ORIGIN).unwrap();
+        assert_eq!((l.date, l.authored), (1_700_000_000, 1_600_000_000));
         assert_eq!(l.name, "feature/x");
         assert_eq!(l.author, "Olga <olga@x>");
         assert_eq!(l.ahead_behind, Some((3, 1)));
-        let without = parse_line("b\0abc\x001\0A <a@x>\0s").unwrap();
+        let without = parse_line("refs/heads/b\0abc\x001\x001\0A <a@x>\0s", LOCAL).unwrap();
+        assert_eq!(without.name, "b");
         assert_eq!(without.ahead_behind, None);
     }
 
@@ -413,5 +471,104 @@ mod tests {
         assert!(both[0].error.is_none());
         assert!(both[1].board.is_none() && both[1].error.is_some());
         assert!(boards(&store, &repos[1..], 0, later).is_err());
+    }
+
+    #[test]
+    fn local_branches_with_unpushed_commits_get_rows_or_counts() {
+        let sb = Sandbox::new();
+        let origin = sb.bare("origin.git");
+        let repo = sb.repo("r");
+        git_ok(&repo, &["config", "user.name", "Test"]);
+        git_ok(&repo, &["config", "user.email", "test@example.com"]);
+        git_ok(
+            &repo,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        git_ok(&repo, &["branch", "dev"]);
+        // "shared" is on origin, with one more commit here; "mine" is only here, one commit on
+        // top of dev; "pushed" is here and on origin alike; "behind" is an old dev, nothing new.
+        git_ok(&repo, &["checkout", "-q", "-b", "shared", "dev"]);
+        sb.commit(&repo, "s1.txt", "feat: s1");
+        git_ok(&repo, &["checkout", "-q", "-b", "pushed", "dev"]);
+        sb.commit(&repo, "p.txt", "feat: p");
+        git_ok(&repo, &["checkout", "-q", "dev"]);
+        git_ok(&repo, &["branch", "behind"]);
+        sb.commit(&repo, "d.txt", "feat: dev moves");
+        git_ok(&repo, &["push", "-q", "origin", "dev", "shared", "pushed"]);
+        git_ok(&repo, &["checkout", "-q", "shared"]);
+        sb.commit(&repo, "s2.txt", "feat: s2 not pushed");
+        git_ok(&repo, &["checkout", "-q", "-b", "mine", "dev"]);
+        sb.commit(&repo, "m.txt", "feat: m not pushed");
+        let mine_tip = git_ok(&repo, &["rev-parse", "mine"]).trim().to_string();
+        let now = git_ok(&repo, &["log", "-1", "--format=%ct", "mine"])
+            .trim()
+            .parse::<i64>()
+            .unwrap();
+
+        let store = Store::in_memory();
+        let b = board(&store, "r", &repo, 7, now).unwrap();
+        let rows: Vec<(&str, bool, u32)> = b
+            .branches
+            .iter()
+            .map(|x| (x.name.as_str(), x.local, x.unpushed))
+            .collect();
+        assert!(rows.contains(&("mine", true, 1)), "{rows:?}");
+        assert!(rows.contains(&("shared", false, 1)), "{rows:?}");
+        assert!(rows.contains(&("pushed", false, 0)), "{rows:?}");
+        assert_eq!(
+            rows.len(),
+            3,
+            "nothing new on behind, dev is the trunk: {rows:?}"
+        );
+        let mine = b.branches.iter().find(|x| x.name == "mine").unwrap();
+        assert_eq!(mine.tip, mine_tip);
+        assert_eq!((mine.ahead, mine.behind), (1, 0));
+        let shared = b.branches.iter().find(|x| x.name == "shared").unwrap();
+        assert_eq!(
+            (shared.ahead, shared.behind),
+            (1, 1),
+            "an origin row counts origin's tip, not the local one"
+        );
+    }
+
+    #[test]
+    fn the_board_shows_when_a_commit_was_written() {
+        let sb = Sandbox::new();
+        let origin = sb.bare("origin.git");
+        let repo = sb.repo("r");
+        git_ok(&repo, &["config", "user.name", "Test"]);
+        git_ok(&repo, &["config", "user.email", "test@example.com"]);
+        git_ok(
+            &repo,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        git_ok(&repo, &["branch", "dev"]);
+        git_ok(&repo, &["checkout", "-q", "-b", "rebased", "dev"]);
+        sb.commit(&repo, "r.txt", "feat: r");
+        // Written long ago, committed again now, as a rebase does.
+        git_ok(
+            &repo,
+            &[
+                "commit",
+                "-q",
+                "--amend",
+                "--no-edit",
+                "--date=2000-01-01T00:00:00Z",
+            ],
+        );
+        git_ok(&repo, &["push", "-q", "origin", "dev", "rebased"]);
+        let now = git_ok(&repo, &["log", "-1", "--format=%ct", "rebased"])
+            .trim()
+            .parse::<i64>()
+            .unwrap();
+        let b = board(&Store::in_memory(), "r", &repo, 7, now).unwrap();
+        let r = b.branches.iter().find(|x| x.name == "rebased").unwrap();
+        assert_eq!(
+            r.date, 946_684_800_000,
+            "the author date, as the log shows it"
+        );
+        assert_eq!(r.committed, now * 1000);
+        // The period counts the commit date, so a branch rebased today stays on the board.
+        assert_eq!(b.quiet, 0);
     }
 }

@@ -51,6 +51,9 @@ pub enum CiState {
     Success,
     Failure,
     Pending,
+    /// Not started until someone approves it: a Woodpecker pipeline "pending approval", a
+    /// GitHub Actions run waiting for its reviewers or for a maintainer's approval.
+    Waiting,
 }
 
 /// One check run or commit status.
@@ -63,6 +66,9 @@ pub struct Check {
     /// A check run's id (`databaseId`): a GitHub Actions job's id, for its log.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<u64>,
+    /// When a commit status took its state, seconds since the epoch: how long one has waited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<i64>,
 }
 
 /// A commit's checks, rolled up as GitHub rolls them up.
@@ -76,9 +82,11 @@ pub struct Ci {
 }
 
 impl Ci {
-    /// Nothing about it can change any more (until someone re-runs a check).
+    /// Nothing about it can change any more (until someone re-runs a check). A check waiting
+    /// for approval is not settled: once approved, it runs.
     pub fn settled(&self) -> bool {
-        self.state != CiState::Pending && self.checks.iter().all(|c| c.state != CiState::Pending)
+        let open = |s: CiState| matches!(s, CiState::Pending | CiState::Waiting);
+        !open(self.state) && self.checks.iter().all(|c| !open(c.state))
     }
 
     /// The names of the checks in `state`.
@@ -169,7 +177,7 @@ pub fn checks_query(oids: &[String]) -> String {
       nodes {{
         __typename
         ... on CheckRun {{ name status conclusion detailsUrl databaseId }}
-        ... on StatusContext {{ context state targetUrl }}
+        ... on StatusContext {{ context state targetUrl description createdAt }}
       }}
     }}
   }}
@@ -224,6 +232,18 @@ fn parse_rollup(rollup: &Value) -> Ci {
         .and_then(|c| c.get("totalCount"))
         .and_then(Value::as_u64)
         .map_or(checks.len() as u32, |n| n as u32);
+    // GitHub rolls a check waiting for approval up as pending (or, for a run waiting for a
+    // maintainer, as failed). When every check was read and the only ones not passed are
+    // waiting, nothing runs and nothing failed: the commit waits.
+    let waits = checks.iter().any(|c| c.state == CiState::Waiting);
+    let open = checks
+        .iter()
+        .any(|c| matches!(c.state, CiState::Pending | CiState::Failure));
+    let state = if state != CiState::Success && waits && !open && checks.len() as u32 == total {
+        CiState::Waiting
+    } else {
+        state
+    };
     Ci {
         state,
         checks,
@@ -235,27 +255,40 @@ fn parse_context(node: &Value) -> Option<Check> {
     let text = |key: &str| node.get(key).and_then(Value::as_str);
     match text("__typename")? {
         "CheckRun" => {
-            let state = if text("status") != Some("COMPLETED") {
-                CiState::Pending
-            } else {
-                match text("conclusion").unwrap_or("") {
-                    "SUCCESS" | "NEUTRAL" | "SKIPPED" => CiState::Success,
-                    _ => CiState::Failure,
-                }
+            let state = match (text("status"), text("conclusion").unwrap_or("")) {
+                // A job waiting for its environment's reviewers.
+                (Some("WAITING"), _) => CiState::Waiting,
+                (Some("COMPLETED"), "SUCCESS" | "NEUTRAL" | "SKIPPED") => CiState::Success,
+                // A run from a first-time contributor, waiting for a maintainer's approval.
+                (Some("COMPLETED"), "ACTION_REQUIRED") => CiState::Waiting,
+                (Some("COMPLETED"), _) => CiState::Failure,
+                _ => CiState::Pending,
             };
             Some(Check {
                 name: text("name")?.to_string(),
                 state,
                 url: text("detailsUrl").map(str::to_string),
                 id: node.get("databaseId").and_then(Value::as_u64),
+                since: None,
             })
         }
-        "StatusContext" => Some(Check {
-            name: text("context")?.to_string(),
-            state: status_state(text("state").unwrap_or("PENDING")),
-            url: text("targetUrl").map(str::to_string),
-            id: None,
-        }),
+        "StatusContext" => {
+            let mut state = status_state(text("state").unwrap_or("PENDING"));
+            // Woodpecker reports a pipeline nobody approved as pending, "Pipeline is pending
+            // approval": it has not started.
+            let approval =
+                text("description").is_some_and(|d| d.to_ascii_lowercase().contains("approval"));
+            if state == CiState::Pending && approval {
+                state = CiState::Waiting;
+            }
+            Some(Check {
+                name: text("context")?.to_string(),
+                state,
+                url: text("targetUrl").map(str::to_string),
+                id: None,
+                since: text("createdAt").and_then(parse_time),
+            })
+        }
         _ => None,
     }
 }
@@ -395,6 +428,79 @@ mod tests {
         let q = checks_query(&[good.clone(), "HEAD\") { x }".into(), "abc".into()]);
         assert!(q.contains(&format!("c0: object(oid: \"{good}\")")));
         assert_eq!(q.matches("object(oid:").count(), 1);
+    }
+
+    #[test]
+    fn a_check_waiting_for_approval_waits_and_does_not_run() {
+        let oid = |c: char| c.to_string().repeat(40);
+        let data = json!({ "repository": {
+            // Woodpecker: the pipeline nobody approved, beside a check that passed.
+            "c0": { "oid": oid('a'), "committedDate": "2026-12-03T19:53:57Z", "statusCheckRollup": {
+                "state": "PENDING",
+                "contexts": { "totalCount": 2, "nodes": [
+                    { "__typename": "CheckRun", "name": "check", "status": "COMPLETED", "conclusion": "SUCCESS", "detailsUrl": null },
+                    { "__typename": "StatusContext", "context": "ci/woodpecker/push/build", "state": "PENDING",
+                      "description": "Pipeline is pending approval", "createdAt": "2026-12-03T19:53:57Z",
+                      "targetUrl": "https://ci.example/repos/1/pipeline/1635/1" }
+                ]}
+            }},
+            // A pipeline that started is running, not waiting.
+            "c1": { "oid": oid('b'), "committedDate": "2026-12-03T19:53:57Z", "statusCheckRollup": {
+                "state": "PENDING",
+                "contexts": { "totalCount": 1, "nodes": [
+                    { "__typename": "StatusContext", "context": "ci/woodpecker/push/build", "state": "PENDING",
+                      "description": "Pipeline is running", "createdAt": "2026-12-03T19:53:57Z", "targetUrl": null }
+                ]}
+            }},
+            // GitHub Actions: a job waiting for its reviewers, and one still running.
+            "c2": { "oid": oid('c'), "committedDate": "2026-12-03T19:53:57Z", "statusCheckRollup": {
+                "state": "PENDING",
+                "contexts": { "totalCount": 2, "nodes": [
+                    { "__typename": "CheckRun", "name": "deploy", "status": "WAITING", "conclusion": null, "detailsUrl": null },
+                    { "__typename": "CheckRun", "name": "tests", "status": "IN_PROGRESS", "conclusion": null, "detailsUrl": null }
+                ]}
+            }},
+            // A first-time contributor's run, waiting for a maintainer: GitHub rolls it up as failed.
+            "c3": { "oid": oid('d'), "committedDate": "2026-12-03T19:53:57Z", "statusCheckRollup": {
+                "state": "FAILURE",
+                "contexts": { "totalCount": 1, "nodes": [
+                    { "__typename": "CheckRun", "name": "ci", "status": "COMPLETED", "conclusion": "ACTION_REQUIRED", "detailsUrl": null }
+                ]}
+            }},
+            // More checks than were read: the unread ones may be running, so pending stays.
+            "c4": { "oid": oid('e'), "committedDate": "2026-12-03T19:53:57Z", "statusCheckRollup": {
+                "state": "PENDING",
+                "contexts": { "totalCount": 60, "nodes": [
+                    { "__typename": "StatusContext", "context": "build", "state": "PENDING",
+                      "description": "Pipeline is pending approval", "targetUrl": null }
+                ]}
+            }}
+        }});
+        let mut found = parse_checks(&data);
+        found.sort_by(|x, y| x.oid.cmp(&y.oid));
+        let ci: Vec<Ci> = found.into_iter().map(|c| c.ci.unwrap()).collect();
+
+        assert_eq!(ci[0].state, CiState::Waiting);
+        assert_eq!(ci[0].checks[1].state, CiState::Waiting);
+        assert_eq!(
+            ci[0].checks[1].since,
+            Some(1_796_327_637),
+            "when it began to wait"
+        );
+        assert_eq!(ci[0].checks[0].since, None);
+        assert!(!ci[0].settled(), "approved, it runs");
+
+        assert_eq!(ci[1].state, CiState::Pending);
+        assert_eq!(ci[1].checks[0].state, CiState::Pending);
+
+        assert_eq!(ci[2].state, CiState::Pending, "one job is running");
+        assert_eq!(ci[2].named(CiState::Waiting), vec!["deploy"]);
+
+        assert_eq!(ci[3].state, CiState::Waiting);
+        assert_eq!(ci[3].checks[0].state, CiState::Waiting);
+
+        assert_eq!(ci[4].state, CiState::Pending);
+        assert_eq!(ci[4].checks[0].state, CiState::Waiting);
     }
 
     #[test]

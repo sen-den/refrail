@@ -20,6 +20,7 @@ pub(super) fn draft(repo: &Path, request: &Request, ci: &dyn CiSource) -> Result
         Request::RebaseOrigin { branch, as_authors } => {
             super::rewrite::rebase_origin(repo, branch, *as_authors)
         }
+        Request::Push { branch } => push(repo, branch),
         Request::Sync => sync(repo),
         Request::Delete { refs } => delete(repo, refs),
         Request::Cleanup { selected } => cleanup(repo, selected.as_deref()),
@@ -98,7 +99,7 @@ pub(super) fn count_with(repo: &Path, revs: &[&str], merges: bool) -> Result<u32
 }
 
 /// Commits `oid` reaches that no origin branch does.
-fn on_no_origin_branch(repo: &Path, oid: &str) -> Result<u32, GitError> {
+pub fn on_no_origin_branch(repo: &Path, oid: &str) -> Result<u32, GitError> {
     // A full commit id from rev-parse, so it cannot be read as an option.
     let command = git(["rev-list", "--count", oid, "--not", "--remotes=origin"]).cwd(repo);
     let describe = command.describe();
@@ -615,19 +616,27 @@ fn finalize(
                 d.links = ci_links(&c, ci.commit_url(repo, &tip), &tip);
             }
             Some(c) => {
-                let failed = c.state == CiState::Failure;
                 d.links = ci_links(&c, ci.commit_url(repo, &tip), &tip);
-                let names = c.named(if failed {
-                    CiState::Failure
-                } else {
-                    CiState::Pending
-                });
+                let names = c.named(c.state);
                 let names = if names.is_empty() {
                     String::new()
                 } else {
                     format!(": {}", names.join(", "))
                 };
-                let what = if failed { "failed" } else { "is still running" };
+                let (what, next) = match c.state {
+                    CiState::Failure => (
+                        "failed",
+                        "Please look at the checks, push a fix, and ask again.",
+                    ),
+                    CiState::Waiting => (
+                        "is waiting for approval",
+                        "Please approve the pipeline (or ask someone who can), and ask again.",
+                    ),
+                    _ => (
+                        "is still running",
+                        "Please wait for the checks to finish, and ask again.",
+                    ),
+                };
                 if ignore_ci {
                     d.warnings.push(format!(
                         "CI {what} on {}{names}. You chose to finalize anyway.",
@@ -642,14 +651,10 @@ fn finalize(
                         },
                     });
                     let message = format!(
-                        "{branch} cannot be finalized yet: CI {what} on {}{names}. Please look at the checks, push a fix if they failed, and ask again.",
+                        "{branch} cannot be finalized yet: CI {what} on {}{names}. {next}",
                         short(&tip)
                     );
-                    let reason = if failed {
-                        format!("CI failed{names}")
-                    } else {
-                        format!("CI is still running{names}")
-                    };
+                    let reason = format!("CI {what}{names}");
                     return Ok(d.block_with(reason, message));
                 }
             }
@@ -1329,6 +1334,69 @@ fn cleanup(repo: &Path, selected: Option<&[String]>) -> Result<Draft, GitError> 
     Ok(d)
 }
 
+/// Push a local branch to origin as it is: a new branch there, or a fast-forward of the one
+/// there. Never forced; a branch origin has moved past is rebased first.
+fn push(repo: &Path, branch: &str) -> Result<Draft, GitError> {
+    let mut d = Draft::new(format!("Push {branch}"), "Push to origin");
+    if !has_origin(repo)? {
+        return Ok(d.block("There is no origin remote to push to."));
+    }
+    if TRUNKS.contains(&branch) {
+        return Ok(d.block(format!(
+            "{branch} is a trunk branch: Finalize moves origin's trunk, a branch at a time."
+        )));
+    }
+    let Some(tip) = rev(repo, &format!("refs/heads/{branch}"))? else {
+        return Ok(d.block(format!("There is no local branch {branch}.")));
+    };
+    d.title = format!("Push {branch} to origin");
+    let subject = git(["log", "-1", "--format=%s", &tip]).cwd(repo).text()?;
+    d.facts
+        .push(format!("{branch} is at {} {}", short(&tip), subject.trim()));
+    match rev(repo, &format!("refs/remotes/origin/{branch}"))? {
+        Some(o) if o == tip => {
+            return Ok(d.block(format!(
+                "origin/{branch} is already at {}: there is nothing to push.",
+                short(&tip)
+            )));
+        }
+        Some(o) if !is_ancestor(repo, &o, &tip)? => {
+            return Ok(d.block(format!(
+                "origin/{branch} has commits {branch} does not, so a push would have to be forced. Rebase {branch} first, or fetch and look at what changed."
+            )));
+        }
+        Some(o) => d.facts.push(format!(
+            "origin/{branch} moves from {} to {}: {}, a fast-forward.",
+            short(&o),
+            short(&tip),
+            plural(count(repo, &o, &tip)?, "commit", "commits")
+        )),
+        None => d
+            .facts
+            .push(format!("origin has no {branch} yet; the push creates it.")),
+    }
+    let new = on_no_origin_branch(repo, &tip)?;
+    if new > 0 {
+        d.facts.push(format!(
+            "{} on no origin branch yet {} there.",
+            plural(new, "commit", "commits"),
+            if new == 1 { "goes" } else { "go" }
+        ));
+    }
+    if let Some((trunk, _)) = trunk(repo)? {
+        d.facts.push(format!(
+            "CI runs on the pushed branch; once it passed, Finalize fast-forwards origin/{trunk} to it."
+        ));
+    }
+    let refspec = format!("{tip}:refs/heads/{branch}");
+    d.steps.push(Step::git(
+        format!("Push {} to origin/{branch}", short(&tip)),
+        &["push", "origin", &refspec],
+        true,
+    ));
+    Ok(d)
+}
+
 fn create(repo: &Path, tag: bool, name: &str, at: &str, push: bool) -> Result<Draft, GitError> {
     let kind = if tag { "tag" } else { "branch" };
     let mut d = Draft::new(
@@ -1606,6 +1674,7 @@ mod tests {
                     state,
                     url: None,
                     id: None,
+                    since: None,
                 })
                 .collect(),
             total: names.len() as u32,
@@ -1714,6 +1783,107 @@ mod tests {
     }
 
     #[test]
+    fn finalize_names_ci_waiting_for_approval() {
+        let s = Setup::new();
+        s.team_push("feature", "dev", &["a.txt"]);
+        s.fetch();
+        let request = Request::Finalize {
+            branch: "feature".into(),
+            ignore_ci: false,
+        };
+        let waiting = s.plan_with(request, &FakeCi(ci(CiState::Waiting, &["build"])));
+        let blocked = waiting.blocked.unwrap();
+        assert_eq!(blocked.reason, "CI is waiting for approval: build");
+        let message = blocked.message.unwrap();
+        assert!(message.contains("Please approve the pipeline"), "{message}");
+        assert_eq!(waiting.follow_up.unwrap().label, "Finalize anyway");
+    }
+
+    #[test]
+    fn push_creates_or_fast_forwards_an_origin_branch_and_never_forces() {
+        let s = Setup::new();
+        s.fetch();
+        // Only here: one commit on top of dev.
+        git_ok(&s.mine, &["checkout", "-q", "-b", "mine", "origin/dev"]);
+        let tip = s.sb.commit(&s.mine, "m.txt", "feat: m");
+        let plan = s.plan(Request::Push {
+            branch: "mine".into(),
+        });
+        assert!(plan.blocked.is_none(), "{:?}", plan.blocked);
+        assert_eq!(plan.title, "Push mine to origin");
+        assert!(
+            plan.facts
+                .iter()
+                .any(|f| f == "origin has no mine yet; the push creates it.")
+        );
+        assert!(
+            plan.facts
+                .iter()
+                .any(|f| f == "1 commit on no origin branch yet goes there.")
+        );
+        assert_eq!(plan.steps.len(), 1);
+        assert!(
+            !plan.steps[0].command.contains("force"),
+            "{}",
+            plan.steps[0].command
+        );
+        assert!(s.run(&plan).ok);
+        assert_eq!(s.at(&s.origin, "refs/heads/mine"), Some(tip.clone()));
+
+        // Nothing new: blocked.
+        let same = s.plan(Request::Push {
+            branch: "mine".into(),
+        });
+        assert!(same.blocked.unwrap().reason.contains("nothing to push"));
+
+        // One more commit: a fast-forward.
+        let next = s.sb.commit(&s.mine, "m2.txt", "feat: m2");
+        let plan = s.plan(Request::Push {
+            branch: "mine".into(),
+        });
+        assert!(plan.blocked.is_none(), "{:?}", plan.blocked);
+        assert!(
+            plan.facts.iter().any(|f| f.contains("a fast-forward")),
+            "{:?}",
+            plan.facts
+        );
+        assert!(s.run(&plan).ok);
+        assert_eq!(s.at(&s.origin, "refs/heads/mine"), Some(next.clone()));
+
+        // Someone else moved origin's: a push would be forced, so it is blocked.
+        git_ok(&s.team, &["fetch", "-q", "origin", "mine:mine"]);
+        s.team_push("mine", "mine", &["t.txt"]);
+        s.fetch();
+        s.sb.commit(&s.mine, "m3.txt", "feat: m3");
+        let diverged = s.plan(Request::Push {
+            branch: "mine".into(),
+        });
+        let blocked = diverged.blocked.unwrap();
+        assert!(
+            blocked.reason.contains("would have to be forced"),
+            "{}",
+            blocked.reason
+        );
+        assert!(diverged.steps.is_empty());
+
+        // A trunk, or a branch that is not here.
+        assert!(
+            s.plan(Request::Push {
+                branch: "dev".into()
+            })
+            .blocked
+            .is_some()
+        );
+        assert!(
+            s.plan(Request::Push {
+                branch: "nope".into()
+            })
+            .blocked
+            .is_some()
+        );
+    }
+
+    #[test]
     fn finalize_waits_for_green_ci_unless_told_otherwise() {
         let s = Setup::new();
         s.team_push("feature", "dev", &["a.txt"]);
@@ -1755,6 +1925,7 @@ mod tests {
                             state: CiState::Pending,
                             url: Some("https://ci.example/pipeline/7".into()),
                             id: None,
+                            since: None,
                         },
                     }),
                 },

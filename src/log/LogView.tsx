@@ -418,7 +418,7 @@ export default function LogView({
   }, [ciFor, repo.path]);
   useEffect(() => {
     // Refs moved: what was still running or missing may have changed.
-    for (const [oid, c] of ci.current) if (!c || c.state === "pending") ci.current.delete(oid);
+    for (const [oid, c] of ci.current) if (!c || c.state === "pending" || c.state === "waiting") ci.current.delete(oid);
     ciAsked.current.clear();
   }, [version]);
   useEffect(() => {

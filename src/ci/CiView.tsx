@@ -36,7 +36,7 @@ export function stateOf(state: string) {
 /** The log tab's word for a state (cilog reads the log whatever it is). */
 function ciState(state: string): CiState {
   const cls = stateOf(state).cls;
-  return cls === "success" ? "success" : cls === "failure" ? "failure" : "pending";
+  return cls === "success" ? "success" : cls === "failure" ? "failure" : cls === "blocked" ? "waiting" : "pending";
 }
 
 const EVENTS: Record<string, string> = {

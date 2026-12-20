@@ -52,6 +52,8 @@ pub enum Request {
         #[serde(default, rename = "asAuthors")]
         as_authors: bool,
     },
+    /// Push a local branch to origin: a new branch, or a fast-forward of origin's. Never forced.
+    Push { branch: String },
     /// Fast-forward local branches to their origin upstreams.
     Sync,
     /// Delete these refs: `refs/heads/…`, `refs/remotes/origin/…` (on origin), `refs/tags/…`.

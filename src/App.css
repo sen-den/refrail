@@ -2257,6 +2257,11 @@ input[type="range"]:focus-visible {
   font-size: 11px;
 }
 
+.op-link-ci.waiting {
+  color: var(--warn);
+  font-size: 11px;
+}
+
 .op-message {
   margin: 0 0 8px;
   white-space: pre-wrap;
@@ -2671,6 +2676,19 @@ input[type="range"]:focus-visible {
 .stats-table.board {
   width: 100%;
   max-width: 1100px;
+}
+
+/* A board row's commits on no origin branch: "local", or "+2 local" beside origin's. */
+.branch-tag.local {
+  margin-left: 6px;
+  padding: 0 5px;
+  border: 1px solid var(--warn);
+  border-radius: 3px;
+  color: var(--warn);
+  font-family: var(--ui-font);
+  font-size: 10px;
+  line-height: 14px;
+  vertical-align: 1px;
 }
 
 .stats-table.board td.last {
@@ -3328,6 +3346,12 @@ input[type="range"]:focus-visible {
 
 .ci-mark.pending {
   color: var(--ci-pending);
+  font-size: 11px;
+}
+
+/* Waiting for approval: nothing runs, so it reads as quiet, not as work in progress. */
+.ci-mark.waiting {
+  color: var(--warn);
   font-size: 11px;
 }
 

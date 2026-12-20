@@ -431,6 +431,7 @@ export type OpRequest =
   | { kind: "finalize"; branch: string; ignoreCi?: boolean }
   | { kind: "rebase"; branch: string }
   | { kind: "rebaseOrigin"; branch: string; asAuthors: boolean }
+  | { kind: "push"; branch: string }
   | { kind: "sync" }
   | { kind: "delete"; refs: string[] }
   | { kind: "cleanup"; selected: string[] | null }
@@ -740,11 +741,17 @@ export type BoardBranch = {
   /** Without `origin/`. */
   name: string;
   tip: string;
+  /** A local branch with commits no origin branch has (no origin row of its name). */
+  local: boolean;
+  /** Commits of the local branch of this name that no origin branch has. */
+  unpushed: number;
   author: string;
   email: string;
   me: boolean;
-  /** Milliseconds. */
+  /** When the tip was written (author date), milliseconds. */
   date: number;
+  /** When it was committed, milliseconds: a rebase moves this, not `date`. */
+  committed: number;
   subject: string;
   ahead: number;
   behind: number;
@@ -754,10 +761,12 @@ export type BoardBranch = {
   own: number;
 };
 
-/** A commit's CI, rolled up as GitHub rolls it up (github::Ci). */
-export type CiState = "success" | "failure" | "pending";
-/** A check run or commit status; `id` is a check run's (a GitHub Actions job's). */
-export type CiCheck = { name: string; state: CiState; url: string | null; id?: number };
+/** A commit's CI, rolled up as GitHub rolls it up (github::Ci). "waiting": nothing runs until
+ * someone approves it (a Woodpecker pipeline pending approval). */
+export type CiState = "success" | "failure" | "pending" | "waiting";
+/** A check run or commit status; `id` is a check run's (a GitHub Actions job's), `since` a
+ * commit status's time in seconds (how long one has waited). */
+export type CiCheck = { name: string; state: CiState; url: string | null; id?: number; since?: number };
 
 /** A check whose log to read: the commit, and the check as its CI lists it (cilog::LogRef). */
 export type LogRef = { oid: string; check: CiCheck };

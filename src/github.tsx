@@ -11,7 +11,17 @@ const MARK: Record<CiState, { icon: string; word: string }> = {
   success: { icon: "✓", word: "passed" },
   failure: { icon: "✗", word: "failed" },
   pending: { icon: "●", word: "running" },
+  waiting: { icon: "⏸", word: "waiting for approval" },
 };
+
+/** "for 17 days", "for 3 h": how long a check has waited, from its status's time (seconds). */
+function waited(since: number | undefined, now = Date.now()): string {
+  if (!since || !Number.isFinite(since)) return "";
+  const minutes = Math.max(0, Math.floor((now / 1000 - since) / 60));
+  if (minutes < 60) return ` for ${minutes} min`;
+  if (minutes < 48 * 60) return ` for ${Math.floor(minutes / 60)} h`;
+  return ` for ${Math.floor(minutes / (24 * 60))} days`;
+}
 
 export function repoUrl(repo: GithubRepo): string {
   return `https://github.com/${repo.owner}/${repo.name}`;
@@ -24,7 +34,10 @@ export function commitUrl(repo: GithubRepo, oid: string): string {
 /** "CI failed: tests ✗, lint ●; build ✓", one check per line. */
 export function ciSummary(ci: Ci): string {
   const head = `CI ${MARK[ci.state].word}`;
-  const lines = ci.checks.map((c) => `${MARK[c.state].icon} ${c.name}: ${MARK[c.state].word}`);
+  const lines = ci.checks.map(
+    (c) => `${MARK[c.state].icon} ${c.name}: ${MARK[c.state].word}${c.state === "waiting" ? waited(c.since) : ""}`,
+  );
+  if (ci.state === "waiting") lines.push("Nothing runs until someone approves it in the CI.");
   if (ci.total > ci.checks.length) lines.push(`… and ${ci.total - ci.checks.length} more`);
   return [head, ...lines].join("\n");
 }
@@ -113,6 +126,7 @@ function CiPopover({ ci, repo, oid, x, y, onClose }: { ci: Ci; repo: GithubRepo;
     <div className="ci-pop" ref={box} style={place} role="dialog" aria-label="CI checks" onMouseDown={(e) => e.stopPropagation()}>
       <div className="ci-pop-head">
         CI {MARK[ci.state].word} on {oid.slice(0, 8)}
+        {ci.state === "waiting" && waited(Math.min(...ci.checks.filter((c) => c.state === "waiting" && c.since).map((c) => c.since!)))}
       </div>
       {ci.checks.map((c, i) => {
         const s = sources?.[i];
@@ -122,7 +136,7 @@ function CiPopover({ ci, repo, oid, x, y, onClose }: { ci: Ci; repo: GithubRepo;
             <span className={`ci-mark ${c.state}`} aria-label={MARK[c.state].word}>
               {MARK[c.state].icon}
             </span>
-            <span className="ci-pop-name" title={`${c.name}: ${MARK[c.state].word}`}>
+            <span className="ci-pop-name" title={`${c.name}: ${MARK[c.state].word}${c.state === "waiting" ? waited(c.since) : ""}`}>
               {c.name}
             </span>
             {readable &&

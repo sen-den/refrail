@@ -190,6 +190,7 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
     - Each open row's button opens the finalize plan: "Finalize" when the branch contains the trunk's tip, "Behind N" when it must be rebased first (the plan then offers the message for its author). Clicking a row shows its tip in the log.
     - PR numbers and CI status wait for phase 7.
     - **Merges** since phase 29: whether the branch merges into the trunk without conflicts. ✓, or "2 conflicts" in amber with the files in its tooltip. Only a branch both ahead and behind needs git (a branch already in the trunk, or containing its tip, is ✓ outright); those are asked after the board is drawn, "…" until then. A project's board has no such column.
+    - **Since phase 60:** local branches with commits no origin branch has get rows of their own, marked "local", with Push instead of Finalize; an origin row whose local namesake has more says "+N local". "Last commit" is the tip's author date, as the log shows it (the commit date still decides the period), and CI waiting for approval shows ⏸, not ●.
   - **Layout.** The Stats tab takes the details column, as a Diff tab does. It has four views (Branches, Activity, Time, Hotspots) and a period of 7, 30 or 90 days, both remembered. Reloading after a ref moved keeps the previous view on screen, dimmed.
 - How phase 12 extended the periods:
   - **Periods.** 7, 30 and 90 days, 6 months (182 days), 1 year (365 days) and all time. All time starts on the day of the first commit counted and goes through `rev-list` with no date limit.
@@ -1204,6 +1205,19 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
   - Checked in the sandbox build on a throwaway repo of that shape (`output/tools/p59-sandbox.sh`; `dev` with a merged `feat/x`, `master` and `origin/master` behind it), driven over the DevTools port (`output/tools/trunk-check.mjs`; screenshots in `output/trunk/`): the trunk one olive line in lane 0 from `dev` to the merge, blue below `origin/master`; the branches newer than `dev` in lanes 1 and 2 with lane 0 empty above it; `feat/x` to the right of the merge. Filtered to "schedule", which hides `dev`'s tip, the two trunk commits stayed in lane 0 and the four `schedule-group-fix` commits in lane 1.
   - Seen while checking, not changed: `schedule-group-fix` hashes to a hue close to `dev`'s fixed olive, so in ksu24.back the two read as one color.
 
+- [x] Phase 60: The Branches board as the repo is (see From use after 0.1.10).
+  - **Core.**
+    - `github::query` reads the waiting state (`CiState::Waiting`, a check's `since`), and `Ci::settled` counts it as open.
+    - `github` keeps a waiting commit fresh whatever its age, and a commit it does not know for a minute; `store` schema 10 drops the CI cache once.
+    - `ops`: `Request::Push` and its plan; Finalize's CI gate words each state.
+    - `stats::board` lists `refs/heads/` beside origin's branches, counts `unpushed` with `plans::on_no_origin_branch`, and gives each row its author and commit dates.
+    - `--example github -- <repo> [commits] [branches...]` prints the named branches' CI; `--example stats` prints both dates and the local marks.
+  - **Tests.** Woodpecker's approval, a pipeline that runs, a job waiting for reviewers, a first-time contributor's run and a partly read list (query); the cache rules for an unknown and a waiting commit (github; fails with the waiting rule taken out); Finalize blocked on waiting; Push creating, fast-forwarding, refusing to force, a trunk and a missing branch; local rows, "+1 local" and the dates (board). 262 tests; fmt and clippy on all targets clean.
+  - **ksu24.back**, read only. GitHub answered the new query: `academic-planning` and `diploma-supplement` read as waiting (since 18 and 3 December), `schedule-group-fix` and `claude/vigilant-sagan-6hx1wk` as passed, `origin/dev` as failed. The board (`--example stats`) opens with `fix/scale-wiring-lesson-set`, local, +1 and nothing behind, in 641 ms.
+  - Checked in the sandbox build (`output/tools/p60-sandbox.sh`, fake GitHub `p60-fake.mjs`, driver `p60-check.mjs`; screenshots in `output/board/`): `local-fix` marked local with Push, `ci-passed` with "+1 local", ⏸ on `approval-wait` "for 3 days", `rebased` written 12 days ago with today's commit date in its tooltip. Finalize on `approval-wait` was blocked with "CI is waiting for approval"; Push created `origin/local-fix` with one plain push, and the board then had it ready to finalize.
+  - Found in the check and fixed: the board asked GitHub about the local row's tip and kept that "unknown" answer for ten minutes, so the pushed branch showed no CI; the popover cut "waiting for 3 days" off (it is in the header now).
+  - Not changed: the board does not poll CI by itself, so a pushed branch's checks appear at the board's next reload (in the check, ✓ on `local-fix` a minute after its push).
+
 ## From daily use after M2 (2026-12-01)
 
 What the author noted after a day on refrail, and what came of each point. The author chose the three open questions (the recommended answer each time); phase 10 built the rest.
@@ -2156,6 +2170,22 @@ The author asked why `dev` sat in the second lane of the ksu24.back log, under a
 - **Filtered views.** The full history tells a filtered view which rows are trunk (`Layout::build_with_trunk`), so the trunk stays left where the filter hides the commit that names it.
 - **Not JetBrains any more.** Lanes now differ from PyCharm's wherever its trunk was not a head; colors already did. A merge in the wrong direction (the trunk merged into a feature branch, then fast-forwarded to it) makes the trunk follow the feature's line; the team's rebase workflow does not do that.
 - **`--example lanes -- <repo> [rows] [offset]`** prints a stretch of a real log as lanes, read only, to check a layout by eye.
+
+## From use after 0.1.10 (2026-12-20)
+
+The author sent the ksu24.back Branches board with "does not seem to behave correctly". Every count on it matched git; three things on it misled. Eight of its ten rows had the orange ● ("running") for Woodpecker pipelines that were only waiting for approval, one of them since 3 December. The one branch ready to finalize, `fix/scale-wiring-lesson-set`, was missing because it existed only locally, so the header said none was ready. And "Last commit" showed commit dates where the log shows author dates, so a rebased branch read days newer on the board. The author chose to fix all three.
+
+### 60. The Branches board as the repo is (3 hours; done, see Progress)
+
+- **Waiting for approval.** A CI state of its own, `waiting`, beside passed, failed and running:
+  - a commit status still pending whose description mentions approval (Woodpecker's "Pipeline is pending approval");
+  - a check run in `WAITING` (a deployment waiting for its reviewers), or completed with `ACTION_REQUIRED` (a first-time contributor's run waiting for a maintainer);
+  - a commit whose only unpassed checks wait, every check read, waits as a whole.
+- **How it shows.** ⏸ in amber; the tooltip and the popover's header say how long ("waiting for approval for 3 days", from the status's time). The CI tab's `blocked` maps to it too. Finalize blocks on it with its own wording ("Please approve the pipeline, or ask someone who can"), and "Finalize anyway" stays. A waiting commit is never settled by age, as it can be approved any day; the CI cache is dropped once (store schema 10) so the old "running" answers are read again.
+- **Local branches.** A local branch active in the period with commits no origin branch has gets a row of its own, marked "local", when origin has no row of its name, with "Push" in place of Finalize. An origin row whose local namesake has more says "+N local". The header counts local rows apart ("1 is only local, not pushed yet") and not as ready.
+- **Push.** A new plan, `git push origin <tip>:refs/heads/<branch>`: a new branch on origin, or a fast-forward of origin's, never forced. Blocked for a trunk, for a branch origin already has at that commit, and for one origin has moved past (rebase it first). It names the commits that reach origin for the first time and says CI runs on the pushed branch, after which Finalize takes it.
+- **Dates.** "Last commit" is the tip's author date, as the log shows it, and rows are ordered by it; the tooltip adds the commit date when a rebase or a pick moved it. The period still counts the commit date, so a branch rebased today stays on the board.
+- **GitHub and unpushed commits.** The board does not ask GitHub about a local row's tip, and a commit GitHub does not know yet is asked again after a minute (it was ten), since it may have been pushed by then.
 
 ## Targets
 

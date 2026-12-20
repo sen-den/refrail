@@ -29,8 +29,9 @@ const KEYCHAIN_SERVICE: &str = "refrail";
 const KEYCHAIN_USER: &str = "github.com";
 /// Checks still running are asked again after this long.
 const PENDING_TTL_MS: i64 = 60_000;
-/// A commit whose CI failed, or that has no checks (or GitHub does not know yet), is asked again
-/// after this long: a failed check may be re-run...
+/// A commit whose CI failed or waits for approval, or that has no checks, is asked again after
+/// this long: a failed check may be re-run... (A commit GitHub does not know yet is asked again
+/// after [`PENDING_TTL_MS`]: it may be pushed any moment.)
 const QUIET_TTL_MS: i64 = 10 * 60_000;
 /// ...until it is this old; then it will not get any, and a check still running is stuck.
 const QUIET_AFTER_SECS: i64 = 86_400;
@@ -665,27 +666,32 @@ impl Github {
                 .map(|c| (c.oid.clone(), c))
                 .collect();
             for oid in batch {
-                let (ci, settled) = match answered.remove(oid) {
+                let (ci, settled, fetched) = match answered.remove(oid) {
                     Some(c) => {
                         // A day after the commit, what is still missing or running never
-                        // comes (a CI that skipped it, a status nobody finishes).
-                        let old = c.committed > 0 && now / 1000 - c.committed > QUIET_AFTER_SECS;
+                        // comes (a CI that skipped it, a status nobody finishes). A check
+                        // waiting for approval can be approved any day, so it is asked again.
+                        let waiting = c.ci.as_ref().is_some_and(|ci| ci.state == CiState::Waiting);
+                        let old = !waiting
+                            && c.committed > 0
+                            && now / 1000 - c.committed > QUIET_AFTER_SECS;
                         // Before that, only a pass is final: a failed check may be re-run.
                         let settled = old
                             || c.ci
                                 .as_ref()
                                 .is_some_and(|ci| ci.settled() && ci.state == CiState::Success);
-                        (c.ci, settled)
+                        (c.ci, settled, now)
                     }
-                    // Not on GitHub (not pushed yet).
-                    None => (None, false),
+                    // Not on GitHub (not pushed yet): kept only as long as a running check, as
+                    // it may be pushed any moment.
+                    None => (None, false, now - (QUIET_TTL_MS - PENDING_TTL_MS)),
                 };
                 save.push((
                     oid.clone(),
                     CachedCi {
                         ci: ci.as_ref().and_then(|c| serde_json::to_string(c).ok()),
                         settled,
-                        fetched: now,
+                        fetched,
                     },
                 ));
                 out.insert(oid.clone(), ci);
@@ -808,7 +814,7 @@ mod tests {
 
     #[test]
     fn asks_github_only_for_checks_that_may_still_change() {
-        let [a, b, c, d, f] = ["a", "b", "c", "d", "f"].map(|x| x.repeat(40));
+        let [a, b, c, d, e, f] = ["a", "b", "c", "d", "e", "f"].map(|x| x.repeat(40));
         let rollup = |state: &str| {
             json!({ "state": state, "contexts": { "totalCount": 1, "nodes": [
                 { "__typename": "StatusContext", "context": "ci", "state": state, "targetUrl": null }
@@ -819,7 +825,11 @@ mod tests {
             "c0": { "oid": a, "committedDate": "2999-01-01T00:00:00Z", "statusCheckRollup": rollup("SUCCESS") },
             "c1": { "oid": b, "committedDate": "2999-01-01T00:00:00Z", "statusCheckRollup": rollup("PENDING") },
             "c2": { "oid": c, "committedDate": "2020-01-01T00:00:00Z", "statusCheckRollup": null },
-            "c3": { "oid": f, "committedDate": "2999-01-01T00:00:00Z", "statusCheckRollup": rollup("FAILURE") }
+            "c3": { "oid": f, "committedDate": "2999-01-01T00:00:00Z", "statusCheckRollup": rollup("FAILURE") },
+            // Waiting for approval since 2020: still asked again, as it can be approved any day.
+            "c4": { "oid": e, "committedDate": "2020-01-01T00:00:00Z", "statusCheckRollup": { "state": "PENDING",
+                "contexts": { "totalCount": 1, "nodes": [{ "__typename": "StatusContext", "context": "ci",
+                    "state": "PENDING", "description": "Pipeline is pending approval", "targetUrl": null }] } } }
         }}});
         let (api, asked) = fake_github(200, answer);
         let store = Arc::new(Store::in_memory());
@@ -833,6 +843,7 @@ mod tests {
             b.clone(),
             c.clone(),
             d.clone(),
+            e.clone(),
             f.clone(),
             "HEAD".into(),
         ];
@@ -863,18 +874,29 @@ mod tests {
         assert_eq!(asked_now(), 1, "settled, or asked moments ago");
         assert_eq!(again, first);
 
+        // Not on GitHub: asked again a minute later, as it may have been pushed by then.
+        age(&d, 2 * 60_000);
+        gh.checks(&repo, &all, false).unwrap();
+        assert_eq!(
+            asked_now(),
+            2,
+            "a commit GitHub did not know, a minute later"
+        );
         age(&b, 2 * 60_000);
         gh.checks(&repo, &all, false).unwrap();
-        assert_eq!(asked_now(), 2, "a running check, a minute later");
+        assert_eq!(asked_now(), 3, "a running check, a minute later");
         age(&f, 11 * 60_000);
         gh.checks(&repo, &all, false).unwrap();
-        assert_eq!(asked_now(), 3, "a failed check may have been re-run");
+        assert_eq!(asked_now(), 4, "a failed check may have been re-run");
         age(&a, 24 * 60 * 60_000);
         gh.checks(&repo, &all, false).unwrap();
-        assert_eq!(asked_now(), 3, "a pass is final");
+        assert_eq!(asked_now(), 4, "a pass is final");
+        age(&e, 11 * 60_000);
+        gh.checks(&repo, &all, false).unwrap();
+        assert_eq!(asked_now(), 5, "waiting for approval, however old");
 
         gh.checks(&repo, std::slice::from_ref(&a), true).unwrap();
-        assert_eq!(asked_now(), 4, "the finalize gate always asks");
+        assert_eq!(asked_now(), 6, "the finalize gate always asks");
     }
 
     #[test]
