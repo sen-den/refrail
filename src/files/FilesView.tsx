@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as KeyEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as KeyEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import FileIcon from "../FileIcon";
-import { displayPath } from "../format";
+import { displayPath, isWindows } from "../format";
 import type { BlameCommit, BlamePrevious, FileHistory, GithubRepo, IgnoredFiles, Refs, Repo, RepoTree, TreeEntry } from "../types";
 import FileViewer from "./FileViewer";
 import FindInFiles, { type GrepOpen } from "./FindInFiles";
@@ -109,6 +110,10 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
   /** The viewer's find, set by a line opened from find in files. */
   const [findSeed, setFindSeed] = useState<{ q: FindQuery; line: number; seq: number } | null>(null);
   const list = useRef<HTMLDivElement>(null);
+  /** The tree's right-click menu, on a file or a folder. */
+  const [menu, setMenu] = useState<{ x: number; y: number; path: string; folder: boolean } | null>(null);
+  /** "Copied …" beside the count, for a moment. */
+  const [copied, setCopied] = useState<string | null>(null);
 
   const setBlameOn = (on: boolean) => {
     localStorage.setItem(BLAME_KEY, on ? "1" : "0");
@@ -378,6 +383,41 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
     [byPath, entries, onFolder, openFile],
   );
 
+  // A path as the repo names it, from its root: "src/app/run.py", the way git, GitHub and
+  // Claude Code read it. On Windows the backslashed form is offered too.
+  const copyText = (text: string) => {
+    navigator.clipboard.writeText(text);
+    setCopied(`Copied ${text}`);
+    setMenu(null);
+  };
+  const copyPath = (path: string, backslashes = false) => copyText(backslashes ? displayPath(path) : path);
+  useEffect(() => {
+    if (!copied) return;
+    const t = setTimeout(() => setCopied(null), 2000);
+    return () => clearTimeout(t);
+  }, [copied]);
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const escape = (e: KeyboardEvent) => e.key === "Escape" && setMenu(null);
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", escape);
+    window.addEventListener("blur", close);
+    list.current?.addEventListener("scroll", close);
+    const el = list.current;
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", escape);
+      window.removeEventListener("blur", close);
+      el?.removeEventListener("scroll", close);
+    };
+  }, [menu]);
+  const openMenu = (e: ReactMouseEvent, path: string, folder: boolean) => {
+    e.preventDefault();
+    setCursor(path);
+    setMenu({ x: Math.min(e.clientX, window.innerWidth - 260), y: Math.min(e.clientY, window.innerHeight - 110), path, folder });
+  };
+
   const toggle = (path: string, to?: boolean) =>
     setOpen((o) => {
       const next = new Set(o);
@@ -437,6 +477,12 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
       showRow(rowPath(r));
     };
     const r = rows[at];
+    // JetBrains' Copy Path/Reference key: the path from the repo's root.
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.altKey && e.code === "KeyC") {
+      if (r) copyPath(rowPath(r));
+      e.preventDefault();
+      return;
+    }
     if (e.key === "ArrowDown") move(at + 1);
     else if (e.key === "ArrowUp") move(at < 0 ? 0 : at - 1);
     else if (e.key === "Home") move(0);
@@ -472,7 +518,7 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
         ? `\nGit ignores it: in this checkout only, read from disk${read?.error ? `\n${read.error}` : read?.cut ? "\nOnly its first 20,000 entries are listed" : ""}`
         : "";
       drawn.push(
-        <div key={`d${path}`} className={cls.join(" ")} style={style} title={`${displayPath(path)}${note}`} onClick={() => pickRow(r)}>
+        <div key={`d${path}`} className={cls.join(" ")} style={style} title={`${displayPath(path)}${note}`} onClick={() => pickRow(r)} onContextMenu={(e) => openMenu(e, path, true)}>
           <span className={r.open ? "bt-chevron open" : "bt-chevron"}>›</span>
           <span className="ft-folder-icon" />
           <span className="ft-dir">{r.name}</span>
@@ -489,6 +535,7 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
           style={style}
           title={`${displayPath(path)}${e.size !== null ? `\n${size(e.size)}` : ""}${kind ? `\n${kind}` : ""}${e.ignored ? "\nGit ignores it: in this checkout only, read from disk" : ""}`}
           onClick={() => pickRow(r)}
+          onContextMenu={(e) => openMenu(e, path, false)}
         >
           <FileIcon name={r.name} />
           <span className="ft-dir">{r.name}</span>
@@ -654,7 +701,7 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
         ) : (
         <>
         <div className="files-count">
-          {treeError
+          {copied ? <span className="fv-copied">{copied}</span> : treeError
             ? "Not read"
             : !tree
               ? "Reading…"
@@ -689,6 +736,23 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
         )}
       </div>
       <div className="files-main">{viewer}</div>
+      {menu &&
+        createPortal(
+          <div className="context-menu" style={{ left: menu.x, top: menu.y }} onMouseDown={(e) => e.stopPropagation()}>
+            <button className="menu-item" title={menu.path} onClick={() => copyPath(menu.path)}>
+              Copy path from repo root<span className="menu-key">Ctrl+Shift+Alt+C</span>
+            </button>
+            {isWindows && (
+              <button className="menu-item" title={displayPath(menu.path)} onClick={() => copyPath(menu.path, true)}>
+                Copy path with backslashes
+              </button>
+            )}
+            <button className="menu-item" title={baseName(menu.path)} onClick={() => copyText(baseName(menu.path))}>
+              Copy {menu.folder ? "folder" : "file"} name
+            </button>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

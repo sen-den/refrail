@@ -942,6 +942,7 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
   - **UI.**
     - `src/files/tree.ts`: the tree with counts, the rows with folders holding one folder compacted, the filter (every word a part of the path, case ignored) and sizes. `src/files/FilesView.tsx`: the picker, the filter, the tree's rows (only those in view are drawn), the keys and what is remembered. `src/files/FileViewer.tsx`: the header, the rows, find, go to line, the line and blame menus.
     - App puts the tab between Log and Stats and carries requests from the ways in: the details pane's "Open at this commit", a diff tab's "Open file" and a map card's "Open file".
+    - A right-click on a file or folder in the tree: "Copy path from repo root" (`src/app/run.py`, forward slashes, as git, GitHub and Claude Code read it; Ctrl+Shift+Alt+C on the tree's cursor row, JetBrains' key), "Copy path with backslashes" on Windows, and "Copy file name" or "Copy folder name". "Copied …" shows in the count line for two seconds.
   - 205 tests in all, four new and one changed:
     - a revision's tree with each kind and size, from a branch and a tag, and errors for a missing name and `--all`;
     - a file's text as a commit has it: CRLF, no final newline, an empty file, Cyrillic, a missing path, a name that is not an id, a big file cut and whole, a binary;

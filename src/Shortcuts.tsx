@@ -51,6 +51,7 @@ export const SHORTCUTS: { place: string; keys: Key[] }[] = [
       ["Ctrl+Shift+F", "Find in files at the revision, with the selected text"],
       ["↑ ↓, Home / End, Enter", "Move in the tree or the results, open"],
       ["← / →", "Fold and unfold a folder"],
+      ["Ctrl+Shift+Alt+C", "Copy the path from the repo root (also in the right-click menu)"],
       ["Ctrl+F, F3", "Find in the file"],
       ["Alt+, / Alt+.", "The file's previous and next revision"],
     ],
