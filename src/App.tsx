@@ -7,6 +7,7 @@ import RepoRail, { FETCH_COMMAND, ago } from "./RepoRail";
 import BranchTree from "./BranchTree";
 import LogView from "./log/LogView";
 import Details from "./Details";
+import { Splitter, usePane } from "./panes";
 import Console from "./Console";
 import OpDialog from "./ops/OpDialog";
 import DiffView, { specLabel, type DiffTab } from "./diff/DiffView";
@@ -228,42 +229,6 @@ function FetchStatus({ info, statuses }: { info: ScheduleInfo | null; statuses: 
   );
 }
 
-/** A pane width the user can drag, remembered across launches. */
-function useWidth(name: string, initial: number): [number, (w: number) => void] {
-  const key = `refrail.width.${name}`;
-  const [width, setWidth] = useState(() => Number(localStorage.getItem(key)) || initial);
-  const set = useCallback(
-    (w: number) => {
-      const clamped = Math.round(Math.max(120, Math.min(900, w)));
-      localStorage.setItem(key, String(clamped));
-      setWidth(clamped);
-    },
-    [key],
-  );
-  return [width, set];
-}
-
-function Splitter({ width, onWidth, invert = false }: { width: number; onWidth: (w: number) => void; invert?: boolean }) {
-  return (
-    <div
-      className="splitter"
-      onPointerDown={(e) => {
-        const start = e.clientX;
-        const startWidth = width;
-        const target = e.currentTarget;
-        target.setPointerCapture(e.pointerId);
-        const move = (ev: PointerEvent) => onWidth(startWidth + (invert ? start - ev.clientX : ev.clientX - start));
-        const up = () => {
-          target.removeEventListener("pointermove", move);
-          target.removeEventListener("pointerup", up);
-        };
-        target.addEventListener("pointermove", move);
-        target.addEventListener("pointerup", up);
-      }}
-    />
-  );
-}
-
 export default function App() {
   const [appVersion, setAppVersion] = useState<string | null>(null);
   useEffect(() => {
@@ -322,8 +287,8 @@ export default function App() {
   const [me, setMe] = useState<Identity | null>(null);
   const [jump, setJump] = useState<{ oid: string; name: string; seq: number } | null>(null);
   const [selection, setSelection] = useState<string[]>([]);
-  const [railWidth, setRailWidth] = useWidth("rail", 210);
-  const [treeWidth, setTreeWidth] = useWidth("branches", 160);
+  const rail = usePane("rail", 210);
+  const tree = usePane("branches", 160);
   // The branch panel starts folded into a strip: commits come first, branches on request.
   const [treeFolded, setTreeFolded] = useState(() => localStorage.getItem(TREE_FOLDED) !== "0");
   const foldTree = (folded: boolean) => {
@@ -332,7 +297,7 @@ export default function App() {
   };
   /** A branch highlighted in the graph: from the tree or a ref label's menu. */
   const [highlight, setHighlight] = useState<{ full: string; name: string; color: number } | null>(null);
-  const [detailsWidth, setDetailsWidth] = useWidth("details", 360);
+  const detailsPane = usePane("details", 360);
   const [statuses, setStatuses] = useState<Map<string, RepoStatus>>(new Map());
   const [schedule, setSchedule] = useState<ScheduleInfo | null>(null);
   // Bumped when the open repo's "new" marks were recounted without its refs moving (it was
@@ -1055,7 +1020,7 @@ export default function App() {
     },
     onHide: (fulls) => setFilter((f) => ({ ...f, hidden: [...new Set([...f.hidden, ...fulls])] })),
   };
-  const treeColumn = treeFolded ? 22 : treeWidth;
+  const treeColumn = treeFolded ? 22 : tree.size;
 
   // "Go to anything": repos, projects and the open repo's branches and tags (its files and
   // commits are the box's own). Built while the box is open; picks call the latest actions.
@@ -1241,8 +1206,8 @@ export default function App() {
         gridTemplateColumns: maximized
           ? "minmax(0, 1fr)"
           : wide
-            ? `${railWidth}px 4px ${treeColumn}px 4px 1fr`
-            : `${railWidth}px 4px ${treeColumn}px 4px 1fr 4px ${detailsWidth}px`,
+            ? `${rail.size}px 4px ${treeColumn}px 4px 1fr`
+            : `${rail.size}px 4px ${treeColumn}px 4px 1fr 4px ${detailsPane.size}px`,
       }}
     >
       {/* Maximized, the panes are hidden, not dropped, so they come back as they were. */}
@@ -1270,7 +1235,7 @@ export default function App() {
         onSelectProject={selectProject}
         onProjects={saveProjects}
       />
-      <Splitter width={railWidth} onWidth={setRailWidth} />
+      <Splitter pane={rail} />
 
       {treeFolded ? (
         <aside className="pane branches-strip">
@@ -1292,7 +1257,7 @@ export default function App() {
       ) : (
         <section className="pane branches" />
       )}
-      {treeFolded ? <div className="splitter" /> : <Splitter width={treeWidth} onWidth={setTreeWidth} />}
+      {treeFolded ? <div className="splitter" /> : <Splitter pane={tree} />}
       </div>
 
       <main className="pane center">
@@ -1525,7 +1490,7 @@ export default function App() {
             ))}
       </main>
       <div className="pane-group" hidden={maximized}>
-      {!wide && <Splitter width={detailsWidth} onWidth={setDetailsWidth} invert />}
+      {!wide && <Splitter pane={detailsPane} invert />}
 
       {wide ? null : selected && !selected.error ? (
         <Details

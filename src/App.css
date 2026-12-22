@@ -122,6 +122,15 @@ input[type="range"]:focus-visible {
   background: var(--border);
 }
 
+/* Between stacked panes. */
+.splitter.row {
+  flex: none;
+  height: 5px;
+  cursor: row-resize;
+  border-left: none;
+  border-top: 1px solid var(--border);
+}
+
 .pane-title {
   padding: 8px 12px;
   color: var(--muted);
@@ -935,7 +944,6 @@ input[type="range"]:focus-visible {
 .details-files {
   flex: 0 0 45%;
   overflow: auto;
-  border-bottom: 1px solid var(--border);
   padding: 4px 0;
 }
 
@@ -3417,6 +3425,11 @@ input[type="range"]:focus-visible {
   border-bottom: 1px solid var(--border);
   max-height: 45%;
   overflow: auto;
+}
+
+/* The divider under it draws the line. */
+.catch-up.open {
+  border-bottom: none;
 }
 
 .catch-up-bar {

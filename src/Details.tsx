@@ -4,6 +4,7 @@ import FileTree, { LineDelta } from "./FileTree";
 import { detailDate } from "./format";
 import { compareBranches, loadFavorites, refColor } from "./branches";
 import { open } from "./github";
+import { RowSplitter, usePane } from "./panes";
 import { coAuthors, commitCandidates, splitMessage } from "./messageLinks";
 import type { BranchRef, CommitDetails, FileChange, GithubRepo, Identity, LineCounts, Refs, Repo } from "./types";
 
@@ -16,6 +17,9 @@ const SHOWN_COMMITS = 10;
 /** Commits whose containing branches are looked up. */
 const BRANCH_LOOKUPS = 3;
 const DELAY = 120;
+/** The least of the file tree and of the messages under it, however the divider is dragged. */
+const FILES_MIN = 60;
+const MESSAGE_MIN = 90;
 /** Branches named under a commit before "and N more". */
 const BRANCHES_SHOWN = 8;
 
@@ -125,6 +129,7 @@ export default function Details({ repo, oids, onOpenDiff, onHistory, onOpenFile,
   const [lines, setLines] = useState<{ key: string; counts: LineCounts | null } | null>(null);
   const [filesFor, setFilesFor] = useState("");
   /** The menu of a right-click on a file. */
+  const filesPane = usePane("details.files", null);
   const [menu, setMenu] = useState<{ file: FileChange; x: number; y: number } | null>(null);
   useEffect(() => {
     if (!menu) return;
@@ -250,7 +255,7 @@ export default function Details({ repo, oids, onOpenDiff, onHistory, onOpenFile,
 
   return (
     <aside className="pane details">
-      <div className="details-files">
+      <div className="details-files" style={filesPane.size === null ? undefined : { flexBasis: filesPane.size, maxHeight: `calc(100% - ${MESSAGE_MIN}px)` }}>
         {error && <p className="placeholder warn">{error}</p>}
         {files && <Summary commits={oids.length} files={files} lines={shownLines} />}
         {files && (
@@ -262,6 +267,7 @@ export default function Details({ repo, oids, onOpenDiff, onHistory, onOpenFile,
           />
         )}
       </div>
+      <RowSplitter pane={filesPane} min={FILES_MIN} rest={MESSAGE_MIN} />
       {menu && (
         <div className="context-menu" style={{ left: Math.min(menu.x, window.innerWidth - 240), top: menu.y }} onMouseDown={(e) => e.stopPropagation()}>
           <button

@@ -21,7 +21,8 @@ pub mod ignored;
 pub mod merge;
 pub mod open;
 pub mod ops;
-pub mod picture;
+pub mod panes;
+mod picture;
 pub mod projects;
 pub mod refs;
 pub mod schedule;
@@ -1284,6 +1285,17 @@ async fn save_projects(app: AppHandle, projects: Vec<Project>) -> Result<Vec<Pro
     blocking(move || projects::save(&app.state::<AppState>().store, projects)).await
 }
 
+/// The sizes of the panes the user dragged, by pane name.
+#[tauri::command]
+async fn pane_sizes(app: AppHandle) -> Result<panes::Sizes, String> {
+    blocking(move || Ok(panes::load(&app.state::<AppState>().store))).await
+}
+
+#[tauri::command]
+async fn save_pane_sizes(app: AppHandle, sizes: panes::Sizes) -> Result<(), String> {
+    blocking(move || panes::save(&app.state::<AppState>().store, &sizes)).await
+}
+
 /// Whether GitHub is connected, with which token and as whom.
 #[tauri::command]
 async fn github_status(app: AppHandle) -> Result<GithubStatus, String> {
@@ -2197,6 +2209,8 @@ pub fn run() {
             set_notify,
             set_hidden,
             save_projects,
+            pane_sizes,
+            save_pane_sizes,
             console_entries,
             op_plan,
             op_run,

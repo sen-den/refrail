@@ -1221,6 +1221,11 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
   - Found in the check and fixed: the board asked GitHub about the local row's tip and kept that "unknown" answer for ten minutes, so the pushed branch showed no CI; the popover cut "waiting for 3 days" off (it is in the header now).
   - Not changed: the board does not poll CI by itself, so a pushed branch's checks appear at the board's next reload (in the check, ✓ on `local-fix` a minute after its push).
 
+- [x] Phase 62: Dividers between stacked panes (see Dividers between stacked panes).
+  - **UI.** `src/panes.tsx` holds the one divider: `Splitter` between panes side by side (moved from `App.tsx`) and `RowSplitter` between stacked ones, over `usePane` (size, resize, keep, reset). A size is saved when the drag ends, not for each pixel. `main.tsx` reads the sizes before the first render.
+  - **Core.** `panes.rs` keeps the sizes as JSON in the app-wide preferences of `refrail.db`; commands `pane_sizes` and `save_pane_sizes`. 263 tests on this branch, one of them new; fmt and clippy clean.
+  - Checked in a release build on the phase 53 sandbox (1400×860, screenshots in `output/dividers/`, not committed), the digest lengthened by hand: dragged between its limits it went from 60 px to all but 160 px of the tab, and the log drew rows to its new bottom; the file tree went from 376 to 526 px. At 900×500 both gave way (285 and 386 px) and came back at 860. Hidden and shown, the digest kept its height. The app was killed right after the last drag and all three sizes were there on the next start, the rail's having moved over from the webview's storage. A double-click put both back.
+
 ## From daily use after M2 (2026-12-01)
 
 What the author noted after a day on refrail, and what came of each point. The author chose the three open questions (the recommended answer each time); phase 10 built the rest.
@@ -2189,6 +2194,18 @@ The author sent the ksu24.back Branches board with "does not seem to behave corr
 - **Push.** A new plan, `git push origin <tip>:refs/heads/<branch>`: a new branch on origin, or a fast-forward of origin's, never forced. Blocked for a trunk, for a branch origin already has at that commit, and for one origin has moved past (rebase it first). It names the commits that reach origin for the first time and says CI runs on the pushed branch, after which Finalize takes it.
 - **Dates.** "Last commit" is the tip's author date, as the log shows it, and rows are ordered by it; the tooltip adds the commit date when a rebase or a pick moved it. The period still counts the commit date, so a branch rebased today stays on the board.
 - **GitHub and unpushed commits.** The board does not ask GitHub about a local row's tip, and a commit GitHub does not know yet is asked again after a minute (it was ten), since it may have been pushed by then.
+
+## Dividers between stacked panes (2026-12-22)
+
+The author noted that the panes side by side can be resized by their divider, but the stacked ones, such as Claude's digest over the log, cannot.
+
+### 62. Dividers between stacked panes (1 hour; done, see Progress)
+
+- **Which.** The digest over the log, and the changed files over the commit messages in the details pane. No other tab stacks two panes; the SQLite viewer's query box has its own grip.
+- **The digest's height is a most.** A digest shorter than it takes only its own height. Until it is dragged it is 45% of the tab, as before; with no digest, or with it hidden, there is no divider.
+- **Limits.** The log keeps 160 px, the messages 90 px, the digest and the files 60 px, also when the window shrinks; the kept size comes back with the room.
+- **Double-click** puts the usual size back, on the side-by-side dividers too.
+- **Kept in `refrail.db`**, all pane sizes, as the webview's storage loses its last writes; a width saved there before is used until that pane is dragged. The blame column's width is still in the webview's storage.
 
 ## Targets
 
