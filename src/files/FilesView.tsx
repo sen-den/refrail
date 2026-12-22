@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent a
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import FileIcon from "../FileIcon";
-import { displayPath, isWindows } from "../format";
+import { displayPath } from "../format";
+import { CopyPathItems, isCopyPathKey, useCopied } from "../copyPath";
 import type { BlameCommit, BlamePrevious, FileHistory, GithubRepo, IgnoredFiles, Refs, Repo, RepoTree, TreeEntry } from "../types";
 import FileViewer from "./FileViewer";
 import FindInFiles, { type GrepOpen } from "./FindInFiles";
@@ -113,7 +114,7 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
   /** The tree's right-click menu, on a file or a folder. */
   const [menu, setMenu] = useState<{ x: number; y: number; path: string; folder: boolean } | null>(null);
   /** "Copied …" beside the count, for a moment. */
-  const [copied, setCopied] = useState<string | null>(null);
+  const { copied, copy } = useCopied();
 
   const setBlameOn = (on: boolean) => {
     localStorage.setItem(BLAME_KEY, on ? "1" : "0");
@@ -383,19 +384,6 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
     [byPath, entries, onFolder, openFile],
   );
 
-  // A path as the repo names it, from its root: "src/app/run.py", the way git, GitHub and
-  // Claude Code read it. On Windows the backslashed form is offered too.
-  const copyText = (text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopied(`Copied ${text}`);
-    setMenu(null);
-  };
-  const copyPath = (path: string, backslashes = false) => copyText(backslashes ? displayPath(path) : path);
-  useEffect(() => {
-    if (!copied) return;
-    const t = setTimeout(() => setCopied(null), 2000);
-    return () => clearTimeout(t);
-  }, [copied]);
   useEffect(() => {
     if (!menu) return;
     const close = () => setMenu(null);
@@ -477,9 +465,8 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
       showRow(rowPath(r));
     };
     const r = rows[at];
-    // JetBrains' Copy Path/Reference key: the path from the repo's root.
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.altKey && e.code === "KeyC") {
-      if (r) copyPath(rowPath(r));
+    if (isCopyPathKey(e)) {
+      if (r) copy(rowPath(r));
       e.preventDefault();
       return;
     }
@@ -739,17 +726,14 @@ export default function FilesView({ repo, refs, version, active, request, onRequ
       {menu &&
         createPortal(
           <div className="context-menu" style={{ left: menu.x, top: menu.y }} onMouseDown={(e) => e.stopPropagation()}>
-            <button className="menu-item" title={menu.path} onClick={() => copyPath(menu.path)}>
-              Copy path from repo root<span className="menu-key">Ctrl+Shift+Alt+C</span>
-            </button>
-            {isWindows && (
-              <button className="menu-item" title={displayPath(menu.path)} onClick={() => copyPath(menu.path, true)}>
-                Copy path with backslashes
-              </button>
-            )}
-            <button className="menu-item" title={baseName(menu.path)} onClick={() => copyText(baseName(menu.path))}>
-              Copy {menu.folder ? "folder" : "file"} name
-            </button>
+            <CopyPathItems
+              path={menu.path}
+              folder={menu.folder}
+              onCopy={(text) => {
+                copy(text);
+                setMenu(null);
+              }}
+            />
           </div>,
           document.body,
         )}

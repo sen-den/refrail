@@ -41,6 +41,7 @@ export const SHORTCUTS: { place: string; keys: Key[] }[] = [
       ["Alt+C / Alt+W / Alt+R", "Match case, whole word, regular expression"],
       ["F7 / Shift+F7", "Next and previous change"],
       ["Alt+↓ / Alt+↑", "Next and previous file"],
+      ["Ctrl+Shift+Alt+C", "Copy the path of the clicked file or folder, else of the shown file (also in the right-click menu)"],
       ["Esc", "Close the find bar"],
     ],
   },

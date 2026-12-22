@@ -5,6 +5,7 @@ import { detailDate } from "./format";
 import { compareBranches, loadFavorites, refColor } from "./branches";
 import { open } from "./github";
 import { RowSplitter, usePane } from "./panes";
+import { useCopied } from "./copyPath";
 import { coAuthors, commitCandidates, splitMessage } from "./messageLinks";
 import type { BranchRef, CommitDetails, FileChange, GithubRepo, Identity, LineCounts, Refs, Repo } from "./types";
 
@@ -91,7 +92,7 @@ function selectionLabel(oids: string[], details: CommitDetails[] | null): string
 }
 
 /** The line above the tree: "3 commits · 484 files +12,345 −6,789", summed over the files listed. */
-function Summary({ commits, files, lines }: { commits: number; files: FileChange[]; lines: LineCounts | null | undefined }) {
+function Summary({ copied, commits, files, lines }: { /** Said in its place for a moment. */ copied: string | null; commits: number; files: FileChange[]; lines: LineCounts | null | undefined }) {
   let added = 0;
   let removed = 0;
   let binary = 0;
@@ -109,6 +110,7 @@ function Summary({ commits, files, lines }: { commits: number; files: FileChange
       : lines?.summed
         ? "The commits picked are not one chain, so these add up each commit's own changes, as the Diff tab shows them."
         : "Lines added and removed from the oldest commit's parent to the newest, as one change, as the Diff tab shows it.";
+  if (copied) return <div className="details-summary fv-copied">{copied}</div>;
   return (
     <div className="details-summary" title={lines ? how : undefined}>
       {commits > 1 && <>{commits} commits · </>}
@@ -128,22 +130,8 @@ export default function Details({ repo, oids, onOpenDiff, onHistory, onOpenFile,
   /** Line counts, with the selection they were read for, so a list and counts of two selections never mix. */
   const [lines, setLines] = useState<{ key: string; counts: LineCounts | null } | null>(null);
   const [filesFor, setFilesFor] = useState("");
-  /** The menu of a right-click on a file. */
   const filesPane = usePane("details.files", null);
-  const [menu, setMenu] = useState<{ file: FileChange; x: number; y: number } | null>(null);
-  useEffect(() => {
-    if (!menu) return;
-    const close = () => setMenu(null);
-    const escape = (e: KeyboardEvent) => e.key === "Escape" && close();
-    document.addEventListener("mousedown", close);
-    document.addEventListener("keydown", escape);
-    window.addEventListener("blur", close);
-    return () => {
-      document.removeEventListener("mousedown", close);
-      document.removeEventListener("keydown", escape);
-      window.removeEventListener("blur", close);
-    };
-  }, [menu]);
+  const { copied: copiedPath, copy: copyPath } = useCopied();
   const [details, setDetails] = useState<CommitDetails[] | null>(null);
   const [branches, setBranches] = useState<Record<string, string[] | null>>({});
   const [error, setError] = useState<string | null>(null);
@@ -257,55 +245,55 @@ export default function Details({ repo, oids, onOpenDiff, onHistory, onOpenFile,
     <aside className="pane details">
       <div className="details-files" style={filesPane.size === null ? undefined : { flexBasis: filesPane.size, maxHeight: `calc(100% - ${MESSAGE_MIN}px)` }}>
         {error && <p className="placeholder warn">{error}</p>}
-        {files && <Summary commits={oids.length} files={files} lines={shownLines} />}
+        {files && <Summary copied={copiedPath} commits={oids.length} files={files} lines={shownLines} />}
         {files && (
           <FileTree
             files={files}
             lines={shownLines?.files}
             onOpen={(f) => onOpenDiff(f, selectionLabel(oids, details))}
-            onMenu={(file, x, y) => setMenu({ file, x, y })}
+            onCopy={copyPath}
+            fileItems={(file, close) => (
+              <>
+                <button
+                  className="menu-item"
+                  onClick={() => {
+                    onOpenDiff(file, selectionLabel(oids, details));
+                    close();
+                  }}
+                >
+                  Open the diff
+                </button>
+                <button
+                  className="menu-item"
+                  title={`The commits that changed ${file.path} up to ${oids[0].slice(0, 8)}, following renames`}
+                  onClick={() => {
+                    onHistory(file.path, oids[0]);
+                    close();
+                  }}
+                >
+                  Show history
+                </button>
+                <button
+                  className="menu-item"
+                  disabled={file.status === "D"}
+                  title={
+                    file.status === "D"
+                      ? `${file.path} is deleted at ${oids[0].slice(0, 8)}`
+                      : `${file.path} as ${oids[0].slice(0, 8)} has it, in the Files tab, with its blame`
+                  }
+                  onClick={() => {
+                    onOpenFile(file.path, oids[0]);
+                    close();
+                  }}
+                >
+                  Open at this commit
+                </button>
+              </>
+            )}
           />
         )}
       </div>
       <RowSplitter pane={filesPane} min={FILES_MIN} rest={MESSAGE_MIN} />
-      {menu && (
-        <div className="context-menu" style={{ left: Math.min(menu.x, window.innerWidth - 240), top: menu.y }} onMouseDown={(e) => e.stopPropagation()}>
-          <button
-            className="menu-item"
-            onClick={() => {
-              onOpenDiff(menu.file, selectionLabel(oids, details));
-              setMenu(null);
-            }}
-          >
-            Open the diff
-          </button>
-          <button
-            className="menu-item"
-            title={`The commits that changed ${menu.file.path} up to ${oids[0].slice(0, 8)}, following renames`}
-            onClick={() => {
-              onHistory(menu.file.path, oids[0]);
-              setMenu(null);
-            }}
-          >
-            Show history
-          </button>
-          <button
-            className="menu-item"
-            disabled={menu.file.status === "D"}
-            title={
-              menu.file.status === "D"
-                ? `${menu.file.path} is deleted at ${oids[0].slice(0, 8)}`
-                : `${menu.file.path} as ${oids[0].slice(0, 8)} has it, in the Files tab, with its blame`
-            }
-            onClick={() => {
-              onOpenFile(menu.file.path, oids[0]);
-              setMenu(null);
-            }}
-          >
-            Open at this commit
-          </button>
-        </div>
-      )}
       <div className="details-commits">
         {details?.map((d) => {
           const [subject, ...body] = d.message.split("\n");

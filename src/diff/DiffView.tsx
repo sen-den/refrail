@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { invoke } from "@tauri-apps/api/core";
 import FileTree, { LineDelta, STATUS_TEXT, treeOrder } from "../FileTree";
 import { detailDate, displayPath } from "../format";
+import { isCopyPathKey, useCopied } from "../copyPath";
 import type { BlameCommit, DiffLine, DiffOptions, DiffSpec, FileChange, FileDiff, FileLines, GithubRepo, Hunk, LineCounts, Repo, ReviewAnswer, ReviewThread, SideBlame, Whitespace, WorktreeStatus } from "../types";
 import { ReviewList, ReviewMark, ThreadCard, placeThreads, type ReviewMarks } from "./review";
 import { ago } from "../RepoRail";
@@ -353,6 +354,7 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
   const [listed, setListed] = useState<{ spec: string; files: FileChange[] } | null>(null);
   const [counted, setCounted] = useState<{ spec: string; files: FileLines | null } | null>(null);
   const [diff, setDiff] = useState<FileDiff | null>(null);
+  const { copied: copiedPath, copy: copyPath } = useCopied();
   /** "Copy diff" was just clicked: it says Copied for a moment. */
   const [copiedDiff, setCopiedDiff] = useState(false);
   useEffect(() => {
@@ -786,6 +788,18 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
     else if (id === "diff.blame") setBlameOn(!blameOn);
     else if (id.startsWith("diff.ws.") && WHITESPACE.some((w) => w.value === id.slice(8))) setWhitespace(id.slice(8) as Whitespace);
   });
+  // Away from the tree, which copies its own row's, the key copies the shown file's path.
+  const shownPath = hideFiles ? null : (file?.path ?? null);
+  useEffect(() => {
+    if (!shownPath) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || !isCopyPathKey(e)) return;
+      e.preventDefault();
+      copyPath(shownPath);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [shownPath, copyPath]);
   // Ctrl+F opens the find bar (with the selected text, when there is some on one line) and F3 steps.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -863,8 +877,8 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
       {!hideFiles && (
         <div className="diff-files">
           <div className="diff-files-head">
-            {!files ? "Reading…" : viewed.size > 0 ? `${viewed.size} of ${files.length} viewed` : `${files.length} ${files.length === 1 ? "file" : "files"}`}
-            {lineTotal && <LineDelta n={lineTotal} both />}
+            {copiedPath ? <span className="fv-copied">{copiedPath}</span> : !files ? "Reading…" : viewed.size > 0 ? `${viewed.size} of ${files.length} viewed` : `${files.length} ${files.length === 1 ? "file" : "files"}`}
+            {!copiedPath && lineTotal && <LineDelta n={lineTotal} both />}
           </div>
           {files && live && files.length === 0 ? (
             <p className="placeholder">No uncommitted changes: the worktree matches HEAD.</p>
@@ -878,6 +892,7 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
                 onViewed={canView ? (f, on) => markViewed(f, on, false) : undefined}
                 notes={notes}
                 lines={lines}
+                onCopy={copyPath}
               />
             )
           )}

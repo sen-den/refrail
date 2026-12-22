@@ -1,7 +1,9 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { displayPath, isWindows } from "./format";
 import type { FileChange, FileLines } from "./types";
 import FileIcon from "./FileIcon";
+import { CopyPathItems, isCopyPathKey } from "./copyPath";
 
 // Changed files as a folder tree, as the JetBrains changes view shows them: folders that only
 // hold one folder are folded into it ("src\shared\components"), each folder says how many files
@@ -105,8 +107,10 @@ type Props = {
   onSelect?: (file: FileChange) => void;
   /** Double click (or Enter on the selected file): open its diff. */
   onOpen?: (file: FileChange) => void;
-  /** A right-click on a file, at the pointer. */
-  onMenu?: (file: FileChange, x: number, y: number) => void;
+  /** Copies a path or a name: from a row's right-click menu, or the last clicked row's by its key. */
+  onCopy: (text: string) => void;
+  /** More items of a file's right-click menu, above the ones that copy. */
+  fileItems?: (file: FileChange, close: () => void) => ReactNode;
   /** Paths ticked "Viewed", dimmed; with `onViewed` each file has its box. */
   viewed?: Set<string> | null;
   onViewed?: (file: FileChange, on: boolean) => void;
@@ -116,9 +120,36 @@ type Props = {
   lines?: FileLines | null;
 };
 
-export default function FileTree({ files, selected, onSelect, onOpen, onMenu, viewed = null, onViewed, notes = null, lines = null }: Props) {
+export default function FileTree({ files, selected, onSelect, onOpen, onCopy, fileItems, viewed = null, onViewed, notes = null, lines = null }: Props) {
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const [opened, setOpened] = useState<Set<string>>(new Set());
+  /** The row last pressed, by its path from the repo's root; else the highlighted file. */
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [cursorFor, setCursorFor] = useState(selected);
+  if (cursorFor !== selected) {
+    setCursorFor(selected);
+    setCursor(selected ?? null);
+  }
+  const at = cursor ?? selected ?? null;
+  const [menu, setMenu] = useState<{ x: number; y: number; path: string; file: FileChange | null } | null>(null);
+  const close = () => setMenu(null);
+  useEffect(() => {
+    if (!menu) return;
+    const escape = (e: KeyboardEvent) => e.key === "Escape" && close();
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", escape);
+    window.addEventListener("blur", close);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", escape);
+      window.removeEventListener("blur", close);
+    };
+  }, [menu]);
+  const openMenu = (e: ReactMouseEvent, path: string, file: FileChange | null) => {
+    e.preventDefault();
+    const height = file && fileItems ? 190 : 110;
+    setMenu({ x: Math.min(e.clientX, window.innerWidth - 260), y: Math.min(e.clientY, window.innerHeight - height), path, file });
+  };
   // The same paths read again (a worktree that changed, a branch that moved) keep the folders.
   const paths = files.map((f) => f.path).join("\n");
   const [shownFor, setShownFor] = useState(paths);
@@ -127,6 +158,8 @@ export default function FileTree({ files, selected, onSelect, onOpen, onMenu, vi
     setShownFor(paths);
     setClosed(new Set());
     setOpened(new Set());
+    setCursor(null);
+    setMenu(null);
   }
   const root = useMemo(() => buildTree(files), [files]);
   const sums = useMemo(() => (lines ? folderLines(files, lines) : null), [files, lines]);
@@ -143,11 +176,21 @@ export default function FileTree({ files, selected, onSelect, onOpen, onMenu, vi
     else setOpened(flip);
   };
 
-  const renderDir = (dir: Dir, depth: number): React.ReactNode[] => {
-    const out: React.ReactNode[] = [];
+  const renderDir = (dir: Dir, depth: number): ReactNode[] => {
+    const out: ReactNode[] = [];
     for (const child of [...dir.dirs.values()].sort((a, b) => a.name.localeCompare(b.name))) {
+      // The key is the whole path, also of folders folded into one row.
+      const path = child.key.slice(1);
       out.push(
-        <li key={`d${child.key}`} className="ft-row" style={{ paddingLeft: 4 + depth * 16 }} onClick={() => toggle(child.key)}>
+        <li
+          key={`d${child.key}`}
+          className={path === at ? "ft-row cursor" : "ft-row"}
+          style={{ paddingLeft: 4 + depth * 16 }}
+          title={displayPath(path)}
+          onMouseDown={() => setCursor(path)}
+          onClick={() => toggle(child.key)}
+          onContextMenu={(e) => openMenu(e, path, null)}
+        >
           <span className={isOpen(child.key) ? "bt-chevron open" : "bt-chevron"}>›</span>
           <span className="ft-folder-icon" />
           <span className="ft-dir">{child.name}</span>
@@ -162,6 +205,7 @@ export default function FileTree({ files, selected, onSelect, onOpen, onMenu, vi
     for (const f of [...dir.files].sort((a, b) => a.path.localeCompare(b.path))) {
       const classes = ["ft-row", "ft-file", `s-${f.status}`];
       if (f.path === selected) classes.push("selected");
+      if (f.path === at) classes.push("cursor");
       const ticked = !!viewed?.has(f.path);
       if (ticked) classes.push("viewed");
       out.push(
@@ -170,15 +214,10 @@ export default function FileTree({ files, selected, onSelect, onOpen, onMenu, vi
           className={classes.join(" ")}
           style={{ paddingLeft: 4 + depth * 16 + 14 }}
           title={`${displayPath(f.path)} (${STATUS_TEXT[f.status]}${f.oldPath ? ` from ${displayPath(f.oldPath)}` : ""})${onOpen ? "\nDouble-click: open the diff" : ""}`}
+          onMouseDown={() => setCursor(f.path)}
           onClick={() => onSelect?.(f)}
           onDoubleClick={() => onOpen?.(f)}
-          onContextMenu={
-            onMenu &&
-            ((e) => {
-              e.preventDefault();
-              onMenu(f, e.clientX, e.clientY);
-            })
-          }
+          onContextMenu={(e) => openMenu(e, f.path, f)}
         >
           <FileIcon name={fileName(f.path)} />
           {fileName(f.path)}
@@ -207,9 +246,39 @@ export default function FileTree({ files, selected, onSelect, onOpen, onMenu, vi
   };
 
   return (
-    <ul className="ft">
-      {files.length === 0 && <li className="placeholder">No changed files.</li>}
-      {renderDir(root, 0)}
-    </ul>
+    <>
+      <ul
+        className="ft"
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (!isCopyPathKey(e) || !at) return;
+          e.preventDefault();
+          onCopy(at);
+        }}
+      >
+        {files.length === 0 && <li className="placeholder">No changed files.</li>}
+        {renderDir(root, 0)}
+      </ul>
+      {menu &&
+        createPortal(
+          <div className="context-menu" style={{ left: menu.x, top: menu.y }} onMouseDown={(e) => e.stopPropagation()}>
+            {menu.file && fileItems && (
+              <>
+                {fileItems(menu.file, close)}
+                <div className="menu-separator" />
+              </>
+            )}
+            <CopyPathItems
+              path={menu.path}
+              folder={!menu.file}
+              onCopy={(text) => {
+                onCopy(text);
+                close();
+              }}
+            />
+          </div>,
+          document.body,
+        )}
+    </>
   );
 }

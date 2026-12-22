@@ -1226,10 +1226,15 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
   - **Tests.** Two trees and a compare count as the chain they span, and one commit as `commit_lines` does (diff); the changed worktree's counts, a touched file left out, the untracked file all added, a binary and an unended file, with the index bytes and time checked unchanged after (worktree). 262 tests; fmt and clippy on all targets clean.
   - **UI.** `DiffView.tsx` asks for the counts beside the file list, keeps them only for the listed spec, and asks again whenever the list is read again (a worktree's change, the refs moving). The head reads "4 files +8 −2"; each file and folder its own `+added −removed`.
   - Checked in the sandbox build on a throwaway repo (`output/tools/diff-lines-check.mjs`; screenshots in `output/diff-lines/`): one commit "3 files +6 −2"; a chain of two "4 files +8 −2"; the Changes tab "2 files +4 −4", `untracked.txt +4`, and after `app.txt` was edited on disk "2 files +5 −3" within the 2 s poll.
+
 - [x] Phase 62: Dividers between stacked panes (see Dividers between stacked panes).
   - **UI.** `src/panes.tsx` holds the one divider: `Splitter` between panes side by side (moved from `App.tsx`) and `RowSplitter` between stacked ones, over `usePane` (size, resize, keep, reset). A size is saved when the drag ends, not for each pixel. `main.tsx` reads the sizes before the first render.
   - **Core.** `panes.rs` keeps the sizes as JSON in the app-wide preferences of `refrail.db`; commands `pane_sizes` and `save_pane_sizes`. 263 tests on this branch, one of them new; fmt and clippy clean.
   - Checked in a release build on the phase 53 sandbox (1400×860, screenshots in `output/dividers/`, not committed), the digest lengthened by hand: dragged between its limits it went from 60 px to all but 160 px of the tab, and the log drew rows to its new bottom; the file tree went from 376 to 526 px. At 900×500 both gave way (285 and 386 px) and came back at 860. Hidden and shown, the digest kept its height. The app was killed right after the last drag and all three sizes were there on the next start, the rail's having moved over from the webview's storage. A double-click put both back.
+
+- [x] Phase 63: Copy a path from the changed files' tree (see Copy a path from the changed files).
+  - **UI.** `src/copyPath.tsx` holds the menu items, the key and the "Copied ..." of the Files tab's tree, now shared. `FileTree.tsx` draws the right-click menu itself, for files and folders, with the caller's own items (the details pane's) above.
+  - Checked in a release build on throwaway repos (screenshots in `output/combined/`, not committed), the clipboard write caught in the page: by the key and by the menu, in the Diff tab and the details pane, `xlsx.py` gave `features/schedule_excel_import/parsers/xlsx.py`, its folder's folded row `features/schedule_excel_import/parsers`, a deleted file its old path and a renamed one its new path; the Files tab copies as before. In the same run the Diff tab's tree had its line counts, and a project's repo order and the dragged panes were kept over a kill.
 
 ## From daily use after M2 (2026-12-01)
 
@@ -2209,6 +2214,7 @@ The author liked the `+N −N` of the details pane and asked for them in the Dif
 
 - **What.** The tree on the left of every Diff tab (commits, a compare, two trees, a worktree's Changes) shows `+added −removed` on each file and folder, and its head line the total, as the details pane does.
 - **Counted as the tab shows the diff.** Commits as phase 58 counts them; a compare as `base...head`, two trees as `from to`; a worktree against HEAD with untracked files all added. Whitespace choices of the viewer do not change the counts.
+
 ## Dividers between stacked panes (2026-12-22)
 
 The author noted that the panes side by side can be resized by their divider, but the stacked ones, such as Claude's digest over the log, cannot.
@@ -2220,6 +2226,16 @@ The author noted that the panes side by side can be resized by their divider, bu
 - **Limits.** The log keeps 160 px, the messages 90 px, the digest and the files 60 px, also when the window shrinks; the kept size comes back with the room.
 - **Double-click** puts the usual size back, on the side-by-side dividers too.
 - **Kept in `refrail.db`**, all pane sizes, as the webview's storage loses its last writes; a width saved there before is used until that pane is dragged. The blame column's width is still in the webview's storage.
+
+## Copy a path from the changed files (2026-12-22)
+
+The author looked for the Files tab's copy path in the Diff tab's tree.
+
+### 63. Copy a path from the changed files' tree (1 hour; done, see Progress)
+
+- **Where.** The tree of the Diff tabs and the one of the details pane, on files and folders: "Copy path from repo root", "Copy path with backslashes" on Windows, "Copy file name" or "Copy folder name".
+- **The key.** Ctrl+Shift+Alt+C copies the path of the row last clicked, outlined while the tree has the focus. Elsewhere in a Diff tab it copies the shown file's.
+- **What.** A folder folded with its only child (`src\deep`) gives its whole path. A renamed file gives its new path, a deleted one the path it had.
 
 ## Targets
 
