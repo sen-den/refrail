@@ -1221,6 +1221,11 @@ Total: about 32–43 agent hours through phase 11, 21–27 more for phases 12–
   - Found in the check and fixed: the board asked GitHub about the local row's tip and kept that "unknown" answer for ten minutes, so the pushed branch showed no CI; the popover cut "waiting for 3 days" off (it is in the header now).
   - Not changed: the board does not poll CI by itself, so a pushed branch's checks appear at the board's next reload (in the check, ✓ on `local-fix` a minute after its push).
 
+- [x] Phase 61: Lines added and removed in the Diff tab's tree (see From use after 0.1.12).
+  - **Core.** `diff::lines` counts any spec: commits through `commit_lines`, a compare and two trees through `git diff --numstat -z`, a worktree through `worktree::lines` (plumbing `git diff-index --numstat` against HEAD, so the index is never written, and each untracked file counted on disk as all added; binary or over 2 MB, no count). Command `diff_lines`.
+  - **Tests.** Two trees and a compare count as the chain they span, and one commit as `commit_lines` does (diff); the changed worktree's counts, a touched file left out, the untracked file all added, a binary and an unended file, with the index bytes and time checked unchanged after (worktree). 262 tests; fmt and clippy on all targets clean.
+  - **UI.** `DiffView.tsx` asks for the counts beside the file list, keeps them only for the listed spec, and asks again whenever the list is read again (a worktree's change, the refs moving). The head reads "4 files +8 −2"; each file and folder its own `+added −removed`.
+  - Checked in the sandbox build on a throwaway repo (`output/tools/diff-lines-check.mjs`; screenshots in `output/diff-lines/`): one commit "3 files +6 −2"; a chain of two "4 files +8 −2"; the Changes tab "2 files +4 −4", `untracked.txt +4`, and after `app.txt` was edited on disk "2 files +5 −3" within the 2 s poll.
 - [x] Phase 62: Dividers between stacked panes (see Dividers between stacked panes).
   - **UI.** `src/panes.tsx` holds the one divider: `Splitter` between panes side by side (moved from `App.tsx`) and `RowSplitter` between stacked ones, over `usePane` (size, resize, keep, reset). A size is saved when the drag ends, not for each pixel. `main.tsx` reads the sizes before the first render.
   - **Core.** `panes.rs` keeps the sizes as JSON in the app-wide preferences of `refrail.db`; commands `pane_sizes` and `save_pane_sizes`. 263 tests on this branch, one of them new; fmt and clippy clean.
@@ -2195,6 +2200,14 @@ The author sent the ksu24.back Branches board with "does not seem to behave corr
 - **Dates.** "Last commit" is the tip's author date, as the log shows it, and rows are ordered by it; the tooltip adds the commit date when a rebase or a pick moved it. The period still counts the commit date, so a branch rebased today stays on the board.
 - **GitHub and unpushed commits.** The board does not ask GitHub about a local row's tip, and a commit GitHub does not know yet is asked again after a minute (it was ten), since it may have been pushed by then.
 
+## From use after 0.1.12 (2026-12-21)
+
+The author liked the `+N −N` of the details pane and asked for them in the Diff tab's file tree too.
+
+### 61. Lines added and removed in the Diff tab's tree (1 hour; done, see Progress)
+
+- **What.** The tree on the left of every Diff tab (commits, a compare, two trees, a worktree's Changes) shows `+added −removed` on each file and folder, and its head line the total, as the details pane does.
+- **Counted as the tab shows the diff.** Commits as phase 58 counts them; a compare as `base...head`, two trees as `from to`; a worktree against HEAD with untracked files all added. Whitespace choices of the viewer do not change the counts.
 ## Dividers between stacked panes (2026-12-22)
 
 The author noted that the panes side by side can be resized by their divider, but the stacked ones, such as Claude's digest over the log, cannot.

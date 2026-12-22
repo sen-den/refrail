@@ -347,6 +347,60 @@ pub fn file_diff(
     Ok(diff::whole(diff::parse_patches(&text)))
 }
 
+/// Lines added and removed against HEAD per listed file: tracked files from plumbing
+/// `git diff-index --numstat HEAD` (which never writes the index), untracked ones counted on
+/// disk as all added. A binary file, or an untracked one too big to show, has no count.
+pub fn lines(repo: &Path, worktree: &str) -> Result<diff::LineCounts, GitError> {
+    let dir = dir(repo, worktree)?;
+    let base = match head(&dir)? {
+        Some(oid) => oid,
+        None => diff::empty_tree(&dir)?,
+    };
+    let out = git([
+        "-c",
+        "core.quotePath=false",
+        "diff-index",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "-M",
+        "-z",
+        "--numstat",
+        "--end-of-options",
+        base.as_str(),
+    ])
+    .cwd(&dir)
+    .timeout(crate::git::SLOW)
+    .run()?;
+    let mut files = diff::add_up([diff::parse_numstat(&String::from_utf8_lossy(&out))]);
+    for file in read_status(&dir)?.1.files {
+        if file.status == '?' {
+            let n = untracked_lines(&dir.join(&file.path));
+            files.insert(file.path, n);
+        }
+    }
+    Ok(diff::LineCounts {
+        files,
+        summed: false,
+    })
+}
+
+/// An untracked file's lines, all added, as `git diff --no-index` counts them: None for a
+/// binary file (a NUL byte in the first 8000, git's test) or one too big to show.
+fn untracked_lines(path: &Path) -> Option<[u32; 2]> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_UNTRACKED {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    if bytes[..bytes.len().min(8000)].contains(&0) {
+        return None;
+    }
+    let newlines = bytes.iter().filter(|&&b| b == b'\n').count();
+    let unended = usize::from(bytes.last().is_some_and(|&b| b != b'\n'));
+    Some([u32::try_from(newlines + unended).unwrap_or(u32::MAX), 0])
+}
+
 /// An untracked file as added: git's patch of it against nothing, or a note when it is too
 /// big to read.
 fn untracked_diff(dir: &Path, path: &str, options: Options) -> Result<FileDiff, GitError> {
@@ -752,6 +806,32 @@ mod tests {
         assert_eq!(st.trunk.as_deref(), Some("main"));
         assert_eq!((st.ahead, st.behind), (Some(1), Some(0)));
         assert!(st.newest.is_some());
+
+        // Line counts for the tree: the touched README has none, the untracked file is all
+        // added, and the rename carries its (unchanged) lines.
+        let counted = lines(&repo, &worktree).unwrap();
+        let got: Vec<(&str, Option<[u32; 2]>)> = counted
+            .files
+            .iter()
+            .map(|(p, n)| (p.as_str(), *n))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("a.txt", Some([1, 1])),
+                ("b.txt", Some([1, 1])),
+                ("c2.txt", Some([0, 0])),
+                ("d.txt", Some([0, 1])),
+                ("new.txt", Some([2, 0])),
+            ]
+        );
+        assert_eq!(untracked_lines(&wt.join("new.txt")), Some([2, 0]));
+        fs::write(wt.join("bin.dat"), b"a\0b\n").unwrap();
+        fs::write(wt.join("open.txt"), "no end").unwrap();
+        assert_eq!(untracked_lines(&wt.join("bin.dat")), None);
+        assert_eq!(untracked_lines(&wt.join("open.txt")), Some([1, 0]));
+        fs::remove_file(wt.join("bin.dat")).unwrap();
+        fs::remove_file(wt.join("open.txt")).unwrap();
 
         let after = index_state(&wt);
         assert!(before.0 == after.0, "the index bytes changed");

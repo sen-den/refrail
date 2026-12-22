@@ -397,13 +397,33 @@ pub fn commit_lines(repo: &Path, oids: &[String]) -> Result<LineCounts, GitError
     })
 }
 
+/// Lines added and removed under any spec, per file, counted the way its Diff tab shows them.
+pub fn lines(repo: &Path, spec: &DiffSpec) -> Result<LineCounts, GitError> {
+    check_spec(spec)?;
+    let revs: Vec<String> = match spec {
+        DiffSpec::Commits { oids } => return commit_lines(repo, oids),
+        DiffSpec::Worktree { path } => return crate::worktree::lines(repo, path),
+        DiffSpec::Compare { base, head } => vec![format!("{base}...{head}")],
+        DiffSpec::Between { from, to } => vec![from.clone(), to.clone()],
+    };
+    let mut args = vec!["-c", "core.quotePath=false", "diff"];
+    args.extend(DIFF_OPTIONS);
+    args.extend(["-z", "--numstat", "--end-of-options"]);
+    args.extend(revs.iter().map(String::as_str));
+    let out = git(args).cwd(repo).timeout(crate::git::SLOW).run()?;
+    Ok(LineCounts {
+        files: add_up([parse_numstat(&String::from_utf8_lossy(&out))]),
+        summed: false,
+    })
+}
+
 /// One `--numstat` entry: `[added, removed]` (None for a binary file), the old path of a rename
 /// or copy, and the path.
-type Numstat = (Option<[u32; 2]>, Option<String>, String);
+pub(crate) type Numstat = (Option<[u32; 2]>, Option<String>, String);
 
 /// `--numstat -z` output: `<added>\t<removed>\t<path>\0`, or `<added>\t<removed>\t\0<old>\0<new>\0`
 /// for a rename, with `-` for both numbers of a binary file.
-fn parse_numstat(text: &str) -> Vec<Numstat> {
+pub(crate) fn parse_numstat(text: &str) -> Vec<Numstat> {
     let mut tokens = text.split('\0');
     let mut entries = Vec::new();
     while let Some(token) = tokens.next() {
@@ -430,7 +450,9 @@ fn parse_numstat(text: &str) -> Vec<Numstat> {
 }
 
 /// Adds up per-commit entries (oldest first) by file, a renamed file taking its old name's lines.
-fn add_up(commits: impl IntoIterator<Item = Vec<Numstat>>) -> BTreeMap<String, Option<[u32; 2]>> {
+pub(crate) fn add_up(
+    commits: impl IntoIterator<Item = Vec<Numstat>>,
+) -> BTreeMap<String, Option<[u32; 2]>> {
     let plus = |a: Option<[u32; 2]>, b: Option<[u32; 2]>| {
         a.zip(b)
             .map(|(a, b)| [a[0].saturating_add(b[0]), a[1].saturating_add(b[1])])
@@ -741,6 +763,33 @@ mod tests {
         // A root commit against nothing.
         let root = lines(&[&c[1]]);
         assert_eq!(counts(&root), [("f.txt".into(), Some([1, 0]))]);
+        // Any spec of a Diff tab: two trees, or a head since it left its base, read as the chain.
+        let between = super::lines(
+            &repo,
+            &DiffSpec::Between {
+                from: c[1].clone(),
+                to: c[4].clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(counts(&between), counts(&chain));
+        let compare = super::lines(
+            &repo,
+            &DiffSpec::Compare {
+                base: c[1].clone(),
+                head: c[4].clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(counts(&compare), counts(&chain));
+        let commits = super::lines(
+            &repo,
+            &DiffSpec::Commits {
+                oids: vec![c[2].clone()],
+            },
+        )
+        .unwrap();
+        assert_eq!(counts(&commits), counts(&one));
     }
 
     #[test]

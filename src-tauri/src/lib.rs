@@ -931,6 +931,12 @@ async fn diff_files(path: String, spec: DiffSpec) -> Result<Vec<FileChange>, Str
     blocking(move || diff::files(Path::new(&path), &spec).map_err(|e| e.to_string())).await
 }
 
+/// Lines added and removed per file under a spec, as the Diff tab counts them.
+#[tauri::command]
+async fn diff_lines(path: String, spec: DiffSpec) -> Result<diff::LineCounts, String> {
+    blocking(move || diff::lines(Path::new(&path), &spec).map_err(|e| e.to_string())).await
+}
+
 /// One file's unified diff under a spec (with its old name when it was renamed), with the
 /// whole file or the changes, and whitespace kept or left out, as the viewer asks.
 #[tauri::command]
@@ -2194,6 +2200,7 @@ pub fn run() {
             commit_lines,
             commit_branches,
             diff_files,
+            diff_lines,
             diff_file,
             diff_blame,
             diff_sides,

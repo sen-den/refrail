@@ -1,8 +1,8 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import FileTree, { STATUS_TEXT, treeOrder } from "../FileTree";
+import FileTree, { LineDelta, STATUS_TEXT, treeOrder } from "../FileTree";
 import { detailDate, displayPath } from "../format";
-import type { BlameCommit, DiffLine, DiffOptions, DiffSpec, FileChange, FileDiff, GithubRepo, Hunk, Repo, ReviewAnswer, ReviewThread, SideBlame, Whitespace, WorktreeStatus } from "../types";
+import type { BlameCommit, DiffLine, DiffOptions, DiffSpec, FileChange, FileDiff, FileLines, GithubRepo, Hunk, LineCounts, Repo, ReviewAnswer, ReviewThread, SideBlame, Whitespace, WorktreeStatus } from "../types";
 import { ReviewList, ReviewMark, ThreadCard, placeThreads, type ReviewMarks } from "./review";
 import { ago } from "../RepoRail";
 import { setViewed, tabKey, viewedPaths } from "./viewed";
@@ -351,6 +351,7 @@ function lineCount(diff: FileDiff) {
 export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSpec, github, onHistory = null, hideFiles = false, given = null, onLineHistory = null, version = 0, onOpenFile = null }: Props) {
   /** The files of the spec they were listed for, so a switched comparison never picks from the last list. */
   const [listed, setListed] = useState<{ spec: string; files: FileChange[] } | null>(null);
+  const [counted, setCounted] = useState<{ spec: string; files: FileLines | null } | null>(null);
   const [diff, setDiff] = useState<FileDiff | null>(null);
   /** "Copy diff" was just clicked: it says Copied for a moment. */
   const [copiedDiff, setCopiedDiff] = useState(false);
@@ -407,6 +408,20 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
     row.classList.add("flash");
   }, []);
   const files = listed && listed.spec === specJson ? listed.files : null;
+  /** Lines added and removed by path, for the listed spec only. */
+  const lines = counted && counted.spec === specJson ? counted.files : null;
+  const lineTotal = useMemo(() => {
+    if (!files || !lines) return null;
+    const n: [number, number] = [0, 0];
+    for (const f of files) {
+      const c = lines[f.path];
+      if (c) {
+        n[0] += c[0];
+        n[1] += c[1];
+      }
+    }
+    return n;
+  }, [files, lines]);
   const options: DiffOptions = { whole: !collapse[viewer], whitespace };
 
   const setBlameOn = (on: boolean) => {
@@ -478,6 +493,11 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
     invoke<FileChange[]>("diff_files", { path: repo.path, spec: tab.spec })
       .then((f) => !cancelled && setListed({ spec, files: f }))
       .catch((e) => !cancelled && setError(String(e)));
+    // Counted apart, so the tree never waits for the line counts of a big change; a count
+    // that fails leaves the tree without numbers.
+    invoke<LineCounts>("diff_lines", { path: repo.path, spec: tab.spec })
+      .then((c) => !cancelled && setCounted({ spec, files: c.files }))
+      .catch(() => !cancelled && setCounted({ spec, files: null }));
     return () => {
       cancelled = true;
     };
@@ -844,6 +864,7 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
         <div className="diff-files">
           <div className="diff-files-head">
             {!files ? "Reading…" : viewed.size > 0 ? `${viewed.size} of ${files.length} viewed` : `${files.length} ${files.length === 1 ? "file" : "files"}`}
+            {lineTotal && <LineDelta n={lineTotal} both />}
           </div>
           {files && live && files.length === 0 ? (
             <p className="placeholder">No uncommitted changes: the worktree matches HEAD.</p>
@@ -856,6 +877,7 @@ export default function DiffView({ repo, tab, onFile, onJump, onOpenCommit, onSp
                 viewed={canView ? viewed : null}
                 onViewed={canView ? (f, on) => markViewed(f, on, false) : undefined}
                 notes={notes}
+                lines={lines}
               />
             )
           )}
