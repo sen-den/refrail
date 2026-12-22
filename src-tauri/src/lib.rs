@@ -24,6 +24,7 @@ pub mod ops;
 pub mod panes;
 mod picture;
 pub mod projects;
+pub mod rail;
 pub mod refs;
 pub mod schedule;
 pub mod settings;
@@ -1302,6 +1303,18 @@ async fn save_pane_sizes(app: AppHandle, sizes: panes::Sizes) -> Result<(), Stri
     blocking(move || panes::save(&app.state::<AppState>().store, &sizes)).await
 }
 
+/// The rail's arrangement: pinned repos, the order of the repos of no project, folded projects
+/// and repos shown with their worktrees, by key.
+#[tauri::command]
+async fn rail_lists(app: AppHandle) -> Result<rail::Lists, String> {
+    blocking(move || Ok(rail::load(&app.state::<AppState>().store))).await
+}
+
+#[tauri::command]
+async fn save_rail_lists(app: AppHandle, lists: rail::Lists) -> Result<(), String> {
+    blocking(move || rail::save(&app.state::<AppState>().store, &lists)).await
+}
+
 /// Whether GitHub is connected, with which token and as whom.
 #[tauri::command]
 async fn github_status(app: AppHandle) -> Result<GithubStatus, String> {
@@ -2218,6 +2231,8 @@ pub fn run() {
             save_projects,
             pane_sizes,
             save_pane_sizes,
+            rail_lists,
+            save_rail_lists,
             console_entries,
             op_plan,
             op_run,

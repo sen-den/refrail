@@ -2,9 +2,10 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, ty
 import { invoke } from "@tauri-apps/api/core";
 import { clock, logDate } from "./format";
 import ProjectDialog, { draftFrom, type ProjectDraft } from "./ProjectDialog";
+import { railList, saveRailList } from "./railLists";
 import type { Notify, Project, Repo, RepoStatus, Unread, Worktree } from "./types";
 
-/** Pinned repos, in the order they were pinned (the webview's storage). */
+/** Pinned repos, in the order they were pinned (refrail's store). */
 const PINS = "refrail.pinned";
 /** Projects folded in the rail, by name. */
 const FOLDED = "refrail.projects.folded";
@@ -34,15 +35,6 @@ function reslot(ids: string[], band: string[], next: string[]): string[] {
 
 /** Repos that move among each other: the pinned ones, a project's (pinned and not), the rest. */
 type Band = { ids: string[]; pinned: boolean; project?: Project };
-
-function loadList(key: string): string[] {
-  try {
-    const saved = JSON.parse(localStorage.getItem(key) ?? "[]");
-    return Array.isArray(saved) ? saved : [];
-  } catch {
-    return [];
-  }
-}
 
 const NOTIFY: { level: Notify; label: string; title: string }[] = [
   { level: "rules", label: "Notify: by the rules", title: "The trunk moved by someone else, pushes to your branches, force-pushes, CI failing on your branch" },
@@ -201,20 +193,20 @@ export default function RepoRail({
   onSelectProject,
   onProjects,
 }: Props) {
-  const [opened, setOpened] = useState<string[]>(() => loadList(WORKTREES_OPEN));
-  const [order, setOrder] = useState<string[]>(() => loadList(ORDER));
-  const [pins, setPins] = useState<string[]>(() => loadList(PINS));
-  const [folded, setFolded] = useState<string[]>(() => loadList(FOLDED));
+  const [opened, setOpened] = useState<string[]>(() => railList(WORKTREES_OPEN));
+  const [order, setOrder] = useState<string[]>(() => railList(ORDER));
+  const [pins, setPins] = useState<string[]>(() => railList(PINS));
+  const [folded, setFolded] = useState<string[]>(() => railList(FOLDED));
   const [showHidden, setShowHidden] = useState(false);
   const [draft, setDraft] = useState<ProjectDraft | null>(null);
   const pin = (id: string, on: boolean) => {
     const next = on ? [...pins.filter((p) => p !== id), id] : pins.filter((p) => p !== id);
-    localStorage.setItem(PINS, JSON.stringify(next));
+    saveRailList(PINS, next);
     setPins(next);
   };
   const fold = (name: string) => {
     const next = folded.includes(name) ? folded.filter((n) => n !== name) : [...folded, name];
-    localStorage.setItem(FOLDED, JSON.stringify(next));
+    saveRailList(FOLDED, next);
     setFolded(next);
   };
   // Hidden repos go to the bottom; the rest are pinned repos first, in pin order, then projects
@@ -269,7 +261,7 @@ export default function RepoRail({
 
   const toggle = (id: string) => {
     const next = opened.includes(id) ? opened.filter((x) => x !== id) : [...opened, id];
-    localStorage.setItem(WORKTREES_OPEN, JSON.stringify(next));
+    saveRailList(WORKTREES_OPEN, next);
     setOpened(next);
   };
 
@@ -301,7 +293,7 @@ export default function RepoRail({
     if (next.every((x, i) => x === b.ids[i])) return;
     if (b.pinned) {
       const p = reslot(pins, b.ids, next);
-      localStorage.setItem(PINS, JSON.stringify(p));
+      saveRailList(PINS, p);
       setPins(p);
     } else if (b.project) {
       const p = b.project;
@@ -309,7 +301,7 @@ export default function RepoRail({
     } else {
       const all = repos?.map((r) => r.id) ?? [];
       const o = reslot([...order, ...all.filter((x) => !rank.has(x))], b.ids, next);
-      localStorage.setItem(ORDER, JSON.stringify(o));
+      saveRailList(ORDER, o);
       setOrder(o);
     }
   };
@@ -684,7 +676,7 @@ export default function RepoRail({
             const renamed = draft.editing !== null && draft.editing !== name ? { from: draft.editing, to: name } : undefined;
             if (renamed && folded.includes(renamed.from)) {
               const kept = folded.map((n) => (n === renamed.from ? renamed.to : n));
-              localStorage.setItem(FOLDED, JSON.stringify(kept));
+              saveRailList(FOLDED, kept);
               setFolded(kept);
             }
             onProjects(next, renamed);

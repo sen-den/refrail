@@ -11,6 +11,7 @@ import { notebookCases } from "./files/Notebook";
 import { sqliteCases } from "./files/SqliteView";
 import { themeCases } from "./theme/checks";
 import { loadPanes } from "./panes";
+import { loadRailLists } from "./railLists";
 import { startTheme } from "./theme/store";
 
 // Pure functions' own cases, run from the console of a check build (there is no UI test
@@ -30,7 +31,7 @@ import { startTheme } from "./theme/store";
 // The theme's colors and fonts go on the root element before anything is drawn.
 startTheme();
 
-void loadPanes().then(() =>
+void Promise.all([loadPanes(), loadRailLists()]).then(() =>
   ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <React.StrictMode>
       <App />
