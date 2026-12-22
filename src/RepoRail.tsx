@@ -33,7 +33,7 @@ function reslot(ids: string[], band: string[], next: string[]): string[] {
 }
 
 /** Repos that move among each other: the pinned ones, a project's (pinned and not), the rest. */
-type Band = { ids: string[]; pinned: boolean };
+type Band = { ids: string[]; pinned: boolean; project?: Project };
 
 function loadList(key: string): string[] {
   try {
@@ -218,7 +218,9 @@ export default function RepoRail({
     setFolded(next);
   };
   // Hidden repos go to the bottom; the rest are pinned repos first, in pin order, then projects
-  // with their repos, then the other repos, each in the order the author put them in.
+  // with their repos, then the other repos, each in the order the author put them in. A project's
+  // repos keep their order in the project itself, in refrail's store: the webview's storage loses
+  // its last writes when refrail quits or an update replaces it.
   const rank = new Map(order.map((id, i) => [id, i]));
   const ordered = (list: Repo[]) =>
     list
@@ -236,7 +238,7 @@ export default function RepoRail({
   const pinnedLoose = loose.filter((r) => pins.includes(r.id));
   const restLoose = loose.filter((r) => !pins.includes(r.id));
   const groups = shown
-    ? projects.map((project) => ({ project, members: byPins(ordered(shown.filter((r) => project.repos.includes(r.id)))) })).filter((g) => g.members.length > 0)
+    ? projects.map((project) => ({ project, members: byPins(project.repos.map((id) => shown.find((r) => r.id === id)).filter((r): r is Repo => !!r)) })).filter((g) => g.members.length > 0)
     : [];
   const [menu, setMenu] = useState<{ x: number; y: number; repo?: Repo; project?: Project; worktree?: { repo: Repo; wt: Worktree } } | null>(null);
   /** The projects after moving a repo into `to` (null: out of every project). */
@@ -273,8 +275,8 @@ export default function RepoRail({
 
   // Which repos a repo moves among.
   const bands = new Map<string, Band>();
-  const band = (list: Repo[], pinned: boolean) => {
-    const b: Band = { ids: list.map((r) => r.id), pinned };
+  const band = (list: Repo[], pinned: boolean, project?: Project) => {
+    const b: Band = { ids: list.map((r) => r.id), pinned, project };
     for (const r of list) bands.set(r.id, b);
   };
   band(pinnedLoose, true);
@@ -287,9 +289,11 @@ export default function RepoRail({
     band(
       g.members.filter((r) => !pins.includes(r.id)),
       false,
+      g.project,
     );
   }
-  /** Moves a repo to `to` among its band and keeps the order: pinned ones in the pins, the rest in ORDER. */
+  /** Moves a repo to `to` among its band and keeps the order: pinned ones in the pins, a project's
+   *  in the project (saved in refrail's store), the rest in ORDER. */
   const reorder = (id: string, to: number) => {
     const b = bands.get(id);
     if (!b) return;
@@ -299,6 +303,9 @@ export default function RepoRail({
       const p = reslot(pins, b.ids, next);
       localStorage.setItem(PINS, JSON.stringify(p));
       setPins(p);
+    } else if (b.project) {
+      const p = b.project;
+      onProjects(projects.map((x) => (x === p ? { ...x, repos: reslot(x.repos, b.ids, next) } : x)));
     } else {
       const all = repos?.map((r) => r.id) ?? [];
       const o = reslot([...order, ...all.filter((x) => !rank.has(x))], b.ids, next);
