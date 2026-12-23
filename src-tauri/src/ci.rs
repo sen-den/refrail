@@ -88,20 +88,48 @@ pub fn save_setting(store: &Store, id: &str, setting: Option<&Setting>) -> Resul
     stored.map_err(|e| format!("Could not store the repo's CI: {e}"))
 }
 
-/// A repo's Woodpecker, found in the CI refrail has cached for its commits (phase 7): the first
-/// check whose page is a Woodpecker pipeline names the server and the repo's id there.
+/// A repo's Woodpecker, found in the CI refrail has cached for its commits (phase 7): a check
+/// whose page is a Woodpecker pipeline names the server and the repo's id there.
+///
+/// One repo can report to several Woodpecker servers under the same status name, and GitHub
+/// keeps only the newest status of a name, so a commit may show another deployment's server.
+/// Each commit votes once for every server it names; the server named by the most commits wins,
+/// and a tie goes to the one seen first (`cached` is newest first).
 pub fn detect(cached: &[String]) -> Option<RepoCi> {
-    cached
+    // ((base, repo id), votes, host), in the order first seen
+    let mut votes: Vec<((String, u64), usize, String)> = Vec::new();
+    for ci in cached
         .iter()
         .filter_map(|json| serde_json::from_str::<Ci>(json).ok())
-        .flat_map(|ci| ci.checks)
-        .filter_map(|c| c.url)
-        .find_map(|url| crate::woodpecker::target(&url)?.ok())
-        .map(|t| RepoCi {
+    {
+        let mut named: Vec<(String, u64)> = Vec::new();
+        for t in ci
+            .checks
+            .into_iter()
+            .filter_map(|c| c.url)
+            .filter_map(|url| crate::woodpecker::target(&url)?.ok())
+        {
+            let key = (t.base(), t.repo);
+            if named.contains(&key) {
+                continue;
+            }
+            match votes.iter_mut().find(|(k, ..)| *k == key) {
+                Some((_, n, _)) => *n += 1,
+                None => votes.push((key.clone(), 1, t.host.clone())),
+            }
+            named.push(key);
+        }
+    }
+    // max_by_key keeps the last of equals, so walk from the end to let the first seen win a tie.
+    votes
+        .into_iter()
+        .rev()
+        .max_by_key(|(_, n, _)| *n)
+        .map(|((base, repo), _, host)| RepoCi {
             provider: "woodpecker".into(),
-            base: t.base(),
-            host: t.host.clone(),
-            repo: t.repo,
+            base,
+            host,
+            repo,
             name: None,
         })
 }
@@ -704,6 +732,37 @@ pub(crate) mod tests {
             ("ci.example.org", 7, "https://ci.example.org")
         );
         assert_eq!(found.label(), "Woodpecker at ci.example.org · repo 7");
+    }
+
+    #[test]
+    fn detection_picks_the_server_most_commits_name() {
+        let check = |host: &str, repo: u64, n: u64| {
+            format!(
+                r#"{{"name":"ci/woodpecker/push/build","state":"success","url":"https://{host}/repos/{repo}/pipeline/{n}/1"}}"#
+            )
+        };
+        let commit = |checks: &[String]| {
+            format!(
+                r#"{{"state":"success","checks":[{}],"total":1}}"#,
+                checks.join(",")
+            )
+        };
+        // The newest commit names another deployment's server; three older ones name ours,
+        // and one of them names ours twice (a restart), which still counts once.
+        let cached = [
+            commit(&[check("ci.other.org", 2, 9)]),
+            commit(&[check("ci.ours.org", 1, 3), check("ci.ours.org", 1, 4)]),
+            commit(&[check("ci.ours.org", 1, 2)]),
+            commit(&[check("ci.ours.org", 1, 1), check("ci.other.org", 2, 8)]),
+        ];
+        let found = detect(&cached).unwrap();
+        assert_eq!((found.host.as_str(), found.repo), ("ci.ours.org", 1));
+        // A tie goes to the server seen first, in the newest commit.
+        let tie = [
+            commit(&[check("ci.other.org", 2, 9)]),
+            commit(&[check("ci.ours.org", 1, 1)]),
+        ];
+        assert_eq!(detect(&tie).unwrap().host, "ci.other.org");
     }
 
     #[test]
