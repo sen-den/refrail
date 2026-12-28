@@ -181,6 +181,8 @@ export type BranchRef = {
   date: number;
   /** Who wrote its commit, lower case. */
   authorEmail: string;
+  /** Commits of a local master, main or dev that origin's lacks; 0 for any other ref. */
+  unpushed: number;
 };
 
 export type Refs = {

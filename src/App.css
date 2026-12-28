@@ -788,6 +788,22 @@ input[type="range"]:focus-visible {
   flex: 0 1 auto;
 }
 
+/* A local master, main or dev with commits origin does not have. */
+.ref.unpushed,
+.branches-line .unpushed {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.lrow.selected .ref.unpushed {
+  color: var(--on-selected);
+}
+
+.ref-ahead {
+  flex: none;
+  margin-left: 2px;
+}
+
 .ref-text {
   min-width: 0;
   overflow: hidden;

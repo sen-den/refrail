@@ -1,5 +1,5 @@
 import type React from "react";
-import { rankKey, refColor, type BranchRanks } from "../branches";
+import { rankKey, refColor, unpushedText, type BranchRanks } from "../branches";
 import type { RefKind, RefLabel } from "../types";
 import EnvLabels, { type EnvMark } from "./EnvLabels";
 
@@ -15,7 +15,8 @@ const MAX_COMPACT = 8;
 
 /**
  * The labels of a row, the ones that matter first, so "+N" hides the least: the current branch,
- * then the branches in the branch tree's order (trunks, favorites, yours, newest), then tags.
+ * then the branches in the branch tree's order (origin's trunks, local trunks, favorites, yours,
+ * newest), then tags.
  */
 export function groupRefs(refs: RefLabel[], ranks?: BranchRanks): Group[] {
   const groups: Group[] = [];
@@ -46,7 +47,7 @@ export function groupRefs(refs: RefLabel[], ranks?: BranchRanks): Group[] {
   const rank = (g: Group) => {
     if (g.icons[0] === "tag" || g.icons[0] === "other") return Number.MAX_SAFE_INTEGER;
     // A branch the tree does not know yet stands after those it does.
-    return Math.min(...g.refs.map((r) => ranks?.get(rankKey(r)) ?? Number.MAX_SAFE_INTEGER - 1));
+    return Math.min(...g.refs.map((r) => ranks?.get(rankKey(r))?.place ?? Number.MAX_SAFE_INTEGER - 1));
   };
   return groups.sort((a, b) => Number(b.current) - Number(a.current) || rank(a) - rank(b));
 }
@@ -89,28 +90,32 @@ export default function RefLabels({
   return (
     <span className="refs">
       {env && env.length > 0 && <EnvLabels marks={env} />}
-      {shown.map((g, i) => (
-        <span
-          key={g.title}
-          className={g.current ? "ref current" : "ref"}
-          title={`${g.title}\nRight-click: the branch menu (highlight, hide, finalize…)`}
-          onContextMenu={
-            onMenu &&
-            ((e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              onMenu(e, g.refs);
-            })
-          }
-        >
-          <span className="ref-icons" style={{ color: refColor(g.refs[0].name, g.refs[0].kind) }}>
-            {g.icons.map((k, i) => (
-              <RefIcon key={i} kind={k} />
-            ))}
+      {shown.map((g, i) => {
+        const unpushed = ranks?.get(rankKey(g.refs[0]))?.unpushed ?? 0;
+        return (
+          <span
+            key={g.title}
+            className={`ref${g.current ? " current" : ""}${unpushed ? " unpushed" : ""}`}
+            title={`${g.title}${unpushed ? `\n${unpushedText(unpushed)}` : ""}\nRight-click: the branch menu (highlight, hide, finalize…)`}
+            onContextMenu={
+              onMenu &&
+              ((e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onMenu(e, g.refs);
+              })
+            }
+          >
+            <span className="ref-icons" style={{ color: refColor(g.refs[0].name, g.refs[0].kind) }}>
+              {g.icons.map((k, i) => (
+                <RefIcon key={i} kind={k} />
+              ))}
+            </span>
+            {named(g, i) && <span className="ref-text">{g.text}</span>}
+            {unpushed > 0 && <span className="ref-ahead">↑{unpushed}</span>}
           </span>
-          {named(g, i) && <span className="ref-text">{g.text}</span>}
-        </span>
-      ))}
+        );
+      })}
       {hidden.length > 0 && (
         <span className="ref more" title={hidden.map((g) => g.title).join("\n")}>
           +{hidden.length}

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import FileTree, { LineDelta } from "./FileTree";
 import { detailDate } from "./format";
-import { compareBranches, loadFavorites, refColor } from "./branches";
+import { compareBranches, loadFavorites, refColor, unpushedText } from "./branches";
 import { open } from "./github";
 import { RowSplitter, usePane } from "./panes";
 import { useCopied } from "./copyPath";
@@ -42,7 +42,7 @@ type Props = {
   onJump: (oid: string, name: string) => void;
 };
 
-/** The branches that contain a commit, in the branch tree's order: HEAD, trunks, favorites, yours, newest. */
+/** The branches that contain a commit, in the branch tree's order: HEAD, origin's trunks, local ones, favorites, yours, newest. */
 function ordered(names: string[], refs: Refs | null, repoId: string, me: Identity | null): string[] {
   const byName = new Map<string, BranchRef>();
   for (const r of refs?.refs ?? []) if (r.kind !== "tag") byName.set(r.name, r);
@@ -59,15 +59,25 @@ function ordered(names: string[], refs: Refs | null, repoId: string, me: Identit
 function BranchesLine({ names, refs }: { names: string[]; refs: Refs | null }) {
   const [all, setAll] = useState(false);
   const shown = all ? names : names.slice(0, BRANCHES_SHOWN);
-  const kindOf = (n: string) => refs?.refs.find((r) => r.name === n)?.kind ?? "local";
+  const refOf = (n: string) => refs?.refs.find((r) => r.name === n);
+  const name = (n: string) => {
+    const unpushed = refOf(n)?.unpushed ?? 0;
+    return unpushed ? (
+      <span className="unpushed" title={unpushedText(unpushed)}>
+        {n} ↑{unpushed}
+      </span>
+    ) : (
+      n
+    );
+  };
   return (
     <>
       In {names.length} {names.length === 1 ? "branch" : "branches"}:{" "}
       {shown.map((n, i) => (
         <span key={n}>
           {i > 0 && ", "}
-          {n !== "HEAD" && <span className="branch-dot" style={{ background: refColor(n, kindOf(n)) }} />}
-          {n}
+          {n !== "HEAD" && <span className="branch-dot" style={{ background: refColor(n, refOf(n)?.kind ?? "local") }} />}
+          {name(n)}
         </span>
       ))}
       {names.length > shown.length && (

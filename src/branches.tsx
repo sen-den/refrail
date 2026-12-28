@@ -101,14 +101,16 @@ export function setFavorite(repoId: string, f: Favorites, full: string, on: bool
 const TRUNK_ORDER = ["master", "main", "dev"];
 
 /**
- * master, main, dev (each local before its origin copy), then favorites, then your own
- * branches (you wrote the tip), then the rest, newest first; ties by name.
+ * origin's master, main, dev, then the local ones, then another remote's, then favorites, then
+ * your own branches (you wrote the tip), then the rest, newest first; ties by name.
  */
 export function compareBranches(a: BranchRef, b: BranchRef, favorites: Favorites, me: Identity | null): number {
   const trunk = (r: BranchRef) => {
-    const short = r.kind === "remote" ? r.name.slice(r.name.indexOf("/") + 1) : r.name;
-    const i = TRUNK_ORDER.indexOf(short);
-    return i < 0 || r.kind === "tag" ? 99 : i * 2 + (r.kind === "remote" ? 1 : 0);
+    const slash = r.kind === "remote" ? r.name.indexOf("/") : -1;
+    const i = TRUNK_ORDER.indexOf(r.name.slice(slash + 1));
+    if (i < 0 || r.kind === "tag") return 99;
+    const where = r.kind === "local" ? 1 : r.name.slice(0, slash) === "origin" ? 0 : 2;
+    return where * TRUNK_ORDER.length + i;
   };
   const mine = (r: BranchRef) => !!me && !!r.authorEmail && me.emails.includes(r.authorEmail);
   return (
@@ -120,14 +122,16 @@ export function compareBranches(a: BranchRef, b: BranchRef, favorites: Favorites
   );
 }
 
-/** Places of branches in that order, by `rankKey`: for a list that has only names and kinds. */
-export type BranchRanks = Map<string, number>;
+/** Places of branches in that order, and what they have not pushed, by `rankKey`: for a list that has only names and kinds. */
+export type BranchRanks = Map<string, { place: number; unpushed: number }>;
+
+export const unpushedText = (n: number) => `${n} ${n === 1 ? "commit" : "commits"} not pushed to origin`;
 
 export const rankKey = (r: { kind: RefKind; name: string }) => `${r.kind}:${r.name}`;
 
 export function branchRanks(refs: BranchRef[], favorites: Favorites, me: Identity | null): BranchRanks {
   const branches = refs.filter((r) => r.kind === "local" || r.kind === "remote");
-  return new Map(branches.sort((a, b) => compareBranches(a, b, favorites, me)).map((r, i) => [rankKey(r), i]));
+  return new Map(branches.sort((a, b) => compareBranches(a, b, favorites, me)).map((r, i) => [rankKey(r), { place: i, unpushed: r.unpushed }]));
 }
 
 /** A branch commits can be cherry-picked onto; one checked out says where, and is not offered. */

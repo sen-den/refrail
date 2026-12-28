@@ -1,6 +1,6 @@
 //! Refs for the branch tree, the branches that contain a commit, and who "me" is.
 //! Read only: `for-each-ref`, `rev-parse`, `symbolic-ref`, `merge-base --is-ancestor`,
-//! `config --get` and `check-mailmap`.
+//! `rev-list --count`, `config --get` and `check-mailmap`.
 
 use std::path::Path;
 
@@ -29,7 +29,13 @@ pub struct BranchRef {
     pub date: i64,
     /// Who wrote its commit (lower case), to put your own branches first.
     pub author_email: String,
+    /// Commits of a local trunk that origin's branch of that name lacks: not pushed yet.
+    /// 0 for every other ref, and for a trunk that is only behind.
+    pub unpushed: u32,
 }
+
+/// The branches everyone works on.
+const TRUNKS: [&str; 3] = ["master", "main", "dev"];
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -54,7 +60,8 @@ pub fn list(repo: &Path) -> Result<Refs, GitError> {
     ])
     .cwd(repo)
     .text()?;
-    let refs = parse_refs(&text);
+    let mut refs = parse_refs(&text);
+    count_unpushed(repo, &mut refs);
     let head = optional(git(["rev-parse", "-q", "--verify", "HEAD^{commit}"]).cwd(repo))?;
     let head_branch = optional(git(["symbolic-ref", "-q", "--short", "HEAD"]).cwd(repo))?;
     Ok(Refs {
@@ -62,6 +69,29 @@ pub fn list(repo: &Path) -> Result<Refs, GitError> {
         head_branch,
         refs,
     })
+}
+
+/// Fills `unpushed` of the local trunks that stand elsewhere than origin's. A count git cannot
+/// give stays 0: it is a hint on a label, never a reason to show no branches.
+fn count_unpushed(repo: &Path, refs: &mut [BranchRef]) {
+    for name in TRUNKS {
+        let at =
+            |kind: RefKind, name: &str| refs.iter().position(|r| r.kind == kind && r.name == name);
+        let (Some(local), Some(origin)) = (
+            at(RefKind::Local, name),
+            at(RefKind::Remote, &format!("origin/{name}")),
+        ) else {
+            continue;
+        };
+        if refs[local].oid == refs[origin].oid {
+            continue;
+        }
+        let range = format!("{}..{}", refs[origin].oid, refs[local].oid);
+        let count = git(["rev-list", "--count", range.as_str(), "--"])
+            .cwd(repo)
+            .text();
+        refs[local].unpushed = count.ok().and_then(|n| n.trim().parse().ok()).unwrap_or(0);
+    }
 }
 
 /// Runs a query whose "no answer" is exit code 1 with nothing on stdout.
@@ -110,6 +140,7 @@ fn parse_refs(text: &str) -> Vec<BranchRef> {
             worktree: some(worktree),
             date: date.parse().unwrap_or(0),
             author_email: email.to_lowercase(),
+            unpushed: 0,
         });
     }
     refs
@@ -292,6 +323,45 @@ mod tests {
             ["HEAD", "main", "origin/main"]
         );
         assert!(containing(&repo, "--all").is_err());
+    }
+
+    #[test]
+    fn counts_what_a_local_trunk_has_not_pushed() {
+        let sb = Sandbox::new();
+        let origin = sb.bare("origin.git");
+        let repo = sb.repo("repo");
+        git_ok(
+            &repo,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        let unpushed = |name: &str| {
+            let refs = list(&repo).unwrap().refs;
+            refs.iter().find(|r| r.name == name).unwrap().unpushed
+        };
+        assert_eq!(unpushed("main"), 0, "nothing on origin to compare with");
+        let base = sb.commit(&repo, "a.txt", "A");
+        let pushed = sb.commit(&repo, "b.txt", "B");
+        git_ok(&repo, &["push", "-q", "origin", "main"]);
+        assert_eq!(unpushed("main"), 0, "the same commit");
+        sb.commit(&repo, "c.txt", "C");
+        sb.commit(&repo, "d.txt", "D");
+        assert_eq!(unpushed("main"), 2);
+        assert_eq!(unpushed("origin/main"), 0);
+        git_ok(&repo, &["branch", "feature"]);
+        git_ok(
+            &repo,
+            &[
+                "push",
+                "-q",
+                "origin",
+                &format!("{pushed}:refs/heads/feature"),
+            ],
+        );
+        assert_eq!(unpushed("feature"), 0, "only the trunks are counted");
+        git_ok(&repo, &["reset", "-q", "--hard", &base]);
+        assert_eq!(unpushed("main"), 0, "only behind");
+        sb.commit(&repo, "e.txt", "E");
+        assert_eq!(unpushed("main"), 1, "behind and ahead");
     }
 
     #[test]
