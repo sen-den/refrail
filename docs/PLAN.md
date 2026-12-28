@@ -349,6 +349,9 @@ The requirements below were settled in an elicitation session on 2026-11-30. Thi
       - A pass, with nothing still running, is kept.
       - Checks still running are asked again after a minute.
       - A failure, and a commit with no checks, are asked again after 10 minutes, since a failed check may be re-run.
+      - A check that runs or waits for approval is asked again after a minute (waiting was 10 minutes until 2026-12-28).
+    - **Open checks are asked of their own server** (2026-12-28). Woodpecker posts no status when a held pipeline is dropped, so GitHub says "pending approval" for good, and the Log showed ⏸ on commits the CI tab showed ✗ on. With a token saved for the host, `ci::refresh_marks` puts the pipeline's own state over a check GitHub calls running or waiting, in the Log and on the board: `GET /api/repos/<id>/pipelines/<n>`, 30 at most per answer, a finished pipeline once and an open one every 10 s at most. A server that fails is left alone for a minute and GitHub's word stays. The CI gate and the failed-CI notice still go by GitHub.
+    - **The Log keeps its open marks current**: while it is shown, the checks in view that run or wait are asked again every 15 s, and at once on coming back to it. Before, they were asked again only when a ref moved.
       - A day after the commit nothing changes any more (a CI that skipped it, a status nobody finished, a failure nobody re-ran), so it is kept as it is.
     - The mark is ✓, ✗ or ● in the status colors, with every check in its tooltip. Clicking it opens the failing check, or the commit on GitHub. Since 2026-12-04 a running check's own page comes before the commit's: a Woodpecker build is a commit status whose target is its pipeline, so ● opens the pipeline. Since phase 33 a click opens a popover of the checks instead, with each one's page and log (see "CI logs" below).
   - **Branch board.** Two more columns:

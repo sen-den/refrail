@@ -8,9 +8,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+use refrail_lib::ci::refresh_marks;
 use refrail_lib::git::git;
 use refrail_lib::github::{CiState, Github};
 use refrail_lib::store::Store;
+use refrail_lib::woodpecker::{Keychain, Woodpecker};
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -22,6 +24,7 @@ fn main() {
     // Branches named after the count: their tips' CI, each on a line, instead of the trunk's.
     let named: Vec<String> = args.collect();
     let gh = Github::new(Arc::new(Store::in_memory()));
+    let woodpecker = Woodpecker::new(Box::new(Keychain));
 
     let started = Instant::now();
     let status = gh.status();
@@ -100,7 +103,9 @@ fn main() {
     for pass in ["first", "again"] {
         let started = Instant::now();
         match gh.checks(&repo, &oids, false) {
-            Ok(found) => {
+            Ok(mut found) => {
+                // As the Log shows them: open checks asked of their own Woodpecker.
+                refresh_marks(&woodpecker, &mut found);
                 let with = found.values().filter(|c| c.is_some()).count();
                 let state = |s: CiState| {
                     found

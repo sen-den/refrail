@@ -53,6 +53,8 @@ const MAX_CHUNKS = 30;
 const MAX_DETAILS = 100;
 /** The check column asks GitHub about the rows in view once scrolling rests this long. */
 const CI_DELAY = 400;
+/** How often the checks in view that run or wait are asked again, while the Log is shown. */
+const CI_POLL_MS = 15_000;
 
 
 type Props = {
@@ -160,7 +162,7 @@ export default function LogView({
   /** The check column: each commit's CI as GitHub told it (null: none). */
   const ci = useRef(new Map<string, Ci | null>());
   const ciAsked = useRef(new Set<string>());
-  const [, setCiTick] = useState(0);
+  const [ciTick, setCiTick] = useState(0);
 
   const rowAt = useCallback((i: number): GraphRow | undefined => chunks.current.get(Math.floor(i / CHUNK))?.[i % CHUNK], []);
 
@@ -443,6 +445,49 @@ export default function LogView({
     }, CI_DELAY);
     return () => clearTimeout(timer);
   });
+
+  // A check that runs or waits changes with no ref moving, so while the Log is shown those in
+  // view are asked again: on coming back to it (from the CI tab, say) and every 15 s. The core
+  // keeps what cannot have changed, so this mostly costs one small read per open pipeline.
+  const openInView = useCallback(() => {
+    const oids: string[] = [];
+    for (let i = windowRef.current.from; i < windowRef.current.to; i++) {
+      const oid = rowAt(i)?.oid;
+      const state = oid && ci.current.get(oid)?.state;
+      if (oid && (state === "pending" || state === "waiting")) oids.push(oid);
+    }
+    return oids;
+  }, [rowAt]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const anyOpen = useMemo(() => openInView().length > 0, [openInView, ciTick, from, to]);
+  useEffect(() => {
+    if (!ciFor || !active || !anyOpen) return;
+    let cancelled = false;
+    let reading = false;
+    const read = () => {
+      const oids = document.hidden || reading ? [] : openInView();
+      if (!oids.length) return;
+      reading = true;
+      invoke<Record<string, Ci | null>>("github_checks", { path: repo.path, oids })
+        .then((found) => {
+          if (cancelled) return;
+          const moved = Object.entries(found).filter(([oid, c]) => JSON.stringify(c) !== JSON.stringify(ci.current.get(oid)));
+          for (const [oid, c] of moved) ci.current.set(oid, c);
+          if (moved.length) setCiTick((t) => t + 1);
+        })
+        // Unreachable: the marks stay as they were.
+        .catch(() => {})
+        .finally(() => (reading = false));
+    };
+    read();
+    const timer = window.setInterval(read, CI_POLL_MS);
+    document.addEventListener("visibilitychange", read);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", read);
+    };
+  }, [ciFor, repo.path, active, anyOpen, openInView]);
 
   // Fetch the chunks the window needs.
   useEffect(() => {

@@ -1353,13 +1353,17 @@ async fn github_checks(
     oids: Vec<String>,
 ) -> Result<HashMap<String, Option<Ci>>, String> {
     blocking(move || {
-        let github = &app.state::<AppState>().github;
-        let repo = github
+        let state = app.state::<AppState>();
+        let repo = state
+            .github
             .repo(Path::new(&path))
             .ok_or("origin is not on GitHub")?;
-        github
+        let mut found = state
+            .github
             .checks(&repo, &oids, false)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        ci::refresh_marks(state.ci_logs.woodpecker(), &mut found);
+        Ok(found)
     })
     .await
 }
@@ -1379,16 +1383,18 @@ async fn github_board(
     fresh: bool,
 ) -> Result<GithubBoard, String> {
     blocking(move || {
-        let github = &app.state::<AppState>().github;
+        let state = app.state::<AppState>();
+        let github = &state.github;
         let repo = github
             .repo(Path::new(&path))
             .ok_or("origin is not on GitHub")?;
         let prs = github
             .pull_requests(&repo, fresh)
             .map_err(|e| e.to_string())?;
-        let ci = github
+        let mut ci = github
             .checks(&repo, &tips, fresh)
             .map_err(|e| e.to_string())?;
+        ci::refresh_marks(state.ci_logs.woodpecker(), &mut ci);
         Ok(GithubBoard {
             prs: prs.as_ref().clone(),
             ci,

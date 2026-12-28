@@ -27,11 +27,12 @@ const API: &str = "https://api.github.com/graphql";
 const REST: &str = "https://api.github.com";
 const KEYCHAIN_SERVICE: &str = "refrail";
 const KEYCHAIN_USER: &str = "github.com";
-/// Checks still running are asked again after this long.
+/// Checks still running, or waiting for an approval that can come any moment, are asked again
+/// after this long.
 const PENDING_TTL_MS: i64 = 60_000;
-/// A commit whose CI failed or waits for approval, or that has no checks, is asked again after
-/// this long: a failed check may be re-run... (A commit GitHub does not know yet is asked again
-/// after [`PENDING_TTL_MS`]: it may be pushed any moment.)
+/// A commit whose CI failed, or that has no checks, is asked again after this long: a failed
+/// check may be re-run... (A commit GitHub does not know yet is asked again after
+/// [`PENDING_TTL_MS`]: it may be pushed any moment.)
 const QUIET_TTL_MS: i64 = 10 * 60_000;
 /// ...until it is this old; then it will not get any, and a check still running is stuck.
 const QUIET_AFTER_SECS: i64 = 86_400;
@@ -703,7 +704,7 @@ impl Github {
 }
 
 fn ttl(ci: Option<&Ci>) -> i64 {
-    if ci.is_some_and(|c| c.state == CiState::Pending) {
+    if ci.is_some_and(|c| matches!(c.state, CiState::Pending | CiState::Waiting)) {
         PENDING_TTL_MS
     } else {
         QUIET_TTL_MS
@@ -891,9 +892,13 @@ mod tests {
         age(&a, 24 * 60 * 60_000);
         gh.checks(&repo, &all, false).unwrap();
         assert_eq!(asked_now(), 4, "a pass is final");
-        age(&e, 11 * 60_000);
+        age(&e, 2 * 60_000);
         gh.checks(&repo, &all, false).unwrap();
-        assert_eq!(asked_now(), 5, "waiting for approval, however old");
+        assert_eq!(
+            asked_now(),
+            5,
+            "waiting for approval, however old, a minute later"
+        );
 
         gh.checks(&repo, std::slice::from_ref(&a), true).unwrap();
         assert_eq!(asked_now(), 6, "the finalize gate always asks");

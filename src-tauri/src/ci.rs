@@ -13,13 +13,14 @@
 //! so its confirmation shows the exact request, and is sent only from the author's click on it.
 //! The Console logs every one with the server's answer.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::git::git;
-use crate::github::query::Ci;
+use crate::github::query::{Ci, CiState};
 use crate::store::Store;
 use crate::woodpecker::{Pipeline, Run, Server, Woodpecker, WoodpeckerError};
 
@@ -211,6 +212,7 @@ pub fn words(e: &WoodpeckerError, host: &str, repo: Option<&RepoCi>) -> String {
             format!("This token has no push rights on {which} at {host}.")
         }
         WoodpeckerError::Forbidden(_, said) => format!("{host} refused: {said}."),
+        WoodpeckerError::Missing(_) => e.to_string(),
         WoodpeckerError::Other(m) => m.clone(),
     }
 }
@@ -317,6 +319,61 @@ pub fn crons(woodpecker: &Woodpecker, ci: &RepoCi) -> Result<Vec<crate::woodpeck
     woodpecker
         .crons(&server, ci.repo)
         .map_err(|e| words(&e, &ci.host, Some(ci)))
+}
+
+// ---------------------------------------------------------------------------------------------
+// The marks of the Log and the board
+
+/// Pipelines read for one answer at most; the others are read when the marks are asked again.
+const MARKS_READ: usize = 30;
+
+/// What a pipeline says of the check whose page names `pid`, one of its workflows. A held
+/// pipeline waits whole; one that is over gives the workflow's own end, or its own when the
+/// workflow never ran (it was declined, or cancelled while it was held).
+fn state_now(p: &Pipeline, pid: Option<u64>) -> CiState {
+    if p.waits_for_approval() {
+        return CiState::Waiting;
+    }
+    let ended = |s: &str| match s {
+        "success" => Some(CiState::Success),
+        "failure" | "error" | "killed" | "declined" => Some(CiState::Failure),
+        _ => None,
+    };
+    p.workflows
+        .iter()
+        .find(|w| Some(w.pid) == pid)
+        .and_then(|w| ended(&w.state))
+        .or_else(|| ended(&p.status))
+        .unwrap_or(CiState::Pending)
+}
+
+/// Puts what Woodpecker says now over GitHub's checks that are still open.
+///
+/// GitHub knows a pipeline only from the statuses Woodpecker posts, and Woodpecker posts none
+/// when a held pipeline is dropped: GitHub then says "pending approval" for good. So a check
+/// that runs or waits is asked of its own server, when a token is saved for it; a server that
+/// does not answer leaves GitHub's word.
+pub fn refresh_marks(woodpecker: &Woodpecker, found: &mut HashMap<String, Option<Ci>>) {
+    let mut budget = MARKS_READ;
+    for ci in found.values_mut().flatten() {
+        let mut changed = false;
+        for check in &mut ci.checks {
+            if !matches!(check.state, CiState::Pending | CiState::Waiting) {
+                continue;
+            }
+            let Some(Ok(t)) = check.url.as_deref().and_then(crate::woodpecker::target) else {
+                continue;
+            };
+            if let Some(p) = woodpecker.current(&t, &mut budget) {
+                let state = state_now(&p, t.pid);
+                changed |= state != check.state;
+                check.state = state;
+            }
+        }
+        if changed {
+            ci.roll_up();
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -720,6 +777,127 @@ pub(crate) mod tests {
     }
 
     const RUN_113: &str = r#"{"number":113,"event":"push","status":"blocked","branch":"dev","ref":"refs/heads/dev","commit":"46423a91aa","message":"feat: one\n\nbody","author":"olga","created":10,"started":0,"finished":0,"errors":[],"variables":{"B":"2","A":"1"}}"#;
+
+    #[test]
+    fn marks_follow_woodpecker_where_github_was_not_told() {
+        // 1: approved and running. 2: dropped while held, its workflow never ran. 3: still
+        // held. 4: passed. 5: deleted there. 6: one workflow passed, the other failed.
+        let (base, seen) = fake(vec![
+            (
+                "GET",
+                "/api/repos/7/pipelines/1",
+                200,
+                r#"{"number":1,"status":"running","workflows":[{"pid":1,"name":"build","state":"running"}]}"#,
+            ),
+            (
+                "GET",
+                "/api/repos/7/pipelines/2",
+                200,
+                r#"{"number":2,"status":"killed","workflows":[{"pid":1,"name":"build","state":"skipped"}]}"#,
+            ),
+            (
+                "GET",
+                "/api/repos/7/pipelines/3",
+                200,
+                r#"{"number":3,"status":"blocked","workflows":[{"pid":1,"name":"build","state":"blocked"}]}"#,
+            ),
+            (
+                "GET",
+                "/api/repos/7/pipelines/4",
+                200,
+                r#"{"number":4,"status":"success","workflows":[{"pid":1,"name":"build","state":"success"}]}"#,
+            ),
+            (
+                "GET",
+                "/api/repos/7/pipelines/6",
+                200,
+                r#"{"number":6,"status":"failure","workflows":[{"pid":1,"name":"lint","state":"success"},{"pid":2,"name":"test","state":"failure"}]}"#,
+            ),
+        ]);
+        let check = |url: String, state: &str| {
+            format!(r#"{{"name":"w","state":"{state}","url":"{url}","since":5}}"#)
+        };
+        let commit = |checks: &[String], total: usize| -> Option<Ci> {
+            let json = format!(
+                r#"{{"state":"waiting","checks":[{}],"total":{total}}}"#,
+                checks.join(",")
+            );
+            Some(serde_json::from_str(&json).unwrap())
+        };
+        let at = |n: u64, pid: u64| check(format!("{base}/repos/7/pipeline/{n}/{pid}"), "waiting");
+        let passed = check(
+            "https://github.com/o/r/actions/runs/1/job/2".into(),
+            "success",
+        );
+        let elsewhere = check(
+            "https://ci.no-token.org/repos/7/pipeline/2/1".into(),
+            "waiting",
+        );
+        let github: HashMap<String, Option<Ci>> = [
+            ("running", commit(&[passed.clone(), at(1, 1)], 2)),
+            ("dropped", commit(&[passed.clone(), at(2, 1)], 2)),
+            ("held", commit(&[at(3, 1)], 1)),
+            ("passed", commit(&[passed.clone(), at(4, 1)], 2)),
+            ("deleted", commit(&[at(5, 1)], 1)),
+            ("no token", commit(&[elsewhere], 1)),
+            ("two", commit(&[at(6, 1), at(6, 2)], 2)),
+            ("partly listed", commit(&[at(4, 1)], 60)),
+            ("none", None),
+        ]
+        .map(|(k, v)| (k.to_string(), v))
+        .into();
+        let woodpecker = client(&base);
+        let mut found = github.clone();
+        refresh_marks(&woodpecker, &mut found);
+        let state = |k: &str| found[k].as_ref().unwrap().state;
+        assert_eq!(state("running"), CiState::Pending);
+        assert_eq!(state("dropped"), CiState::Failure);
+        assert_eq!(state("held"), CiState::Waiting);
+        assert_eq!(state("passed"), CiState::Success);
+        assert_eq!(state("deleted"), CiState::Waiting, "GitHub's word is kept");
+        assert_eq!(state("no token"), CiState::Waiting, "GitHub's word is kept");
+        assert_eq!(state("two"), CiState::Failure);
+        assert_eq!(
+            found["two"].as_ref().unwrap().checks[0].state,
+            CiState::Success,
+            "each check follows its own workflow"
+        );
+        assert_eq!(
+            state("partly listed"),
+            CiState::Waiting,
+            "the checks not listed may still wait"
+        );
+        assert_eq!(found["none"], None);
+
+        // Asked again at once: every answer is still held, nothing is sent.
+        let sent = seen.lock().unwrap().len();
+        assert_eq!(sent, 6, "one read per pipeline");
+        let mut again = github.clone();
+        refresh_marks(&woodpecker, &mut again);
+        assert_eq!(again, found);
+        assert_eq!(seen.lock().unwrap().len(), sent);
+    }
+
+    #[test]
+    fn a_server_that_fails_is_left_alone_and_githubs_marks_stay() {
+        let (base, seen) = fake(vec![
+            ("GET", "/api/repos/7/pipelines/1", 401, ""),
+            ("GET", "/api/repos/7/pipelines/2", 401, ""),
+            ("GET", "/api/repos/7/pipelines/3", 401, ""),
+        ]);
+        let mut found: HashMap<String, Option<Ci>> = (1..=3)
+            .map(|n| {
+                let json = format!(
+                    r#"{{"state":"waiting","checks":[{{"name":"w","state":"waiting","url":"{base}/repos/7/pipeline/{n}/1"}}],"total":1}}"#
+                );
+                (n.to_string(), Some(serde_json::from_str(&json).unwrap()))
+            })
+            .collect();
+        let before = found.clone();
+        refresh_marks(&client(&base), &mut found);
+        assert_eq!(found, before);
+        assert_eq!(seen.lock().unwrap().len(), 1, "the others are not tried");
+    }
 
     #[test]
     fn detects_woodpecker_from_cached_checks() {

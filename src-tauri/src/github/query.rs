@@ -89,6 +89,19 @@ impl Ci {
         !open(self.state) && self.checks.iter().all(|c| !open(c.state))
     }
 
+    /// Works the state out again after one of the checks changed: failed, else running, else
+    /// waiting, else passed. With checks that were not listed only a failure is certain, so
+    /// anything else keeps the state.
+    pub fn roll_up(&mut self) {
+        let state = [CiState::Failure, CiState::Pending, CiState::Waiting]
+            .into_iter()
+            .find(|s| self.checks.iter().any(|c| c.state == *s))
+            .unwrap_or(CiState::Success);
+        if state == CiState::Failure || self.checks.len() as u32 >= self.total {
+            self.state = state;
+        }
+    }
+
     /// The names of the checks in `state`.
     pub fn named(&self, state: CiState) -> Vec<&str> {
         self.checks

@@ -15,8 +15,8 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufReader, Read};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde::de::{Deserializer, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -26,6 +26,12 @@ use crate::git::Limiter;
 
 const KEYCHAIN_SERVICE: &str = "refrail";
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// A server that cannot be reached at all (a VPN that is off) is given up on sooner.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// `current` asks again about a pipeline that is not over after this long...
+const LIVE_TTL: Duration = Duration::from_secs(10);
+/// ...and about one that is not there, or a host that failed, after this long.
+const FAILED_TTL: Duration = Duration::from_secs(60);
 /// An answer as JSON is read up to this size. A step's log is not: `read_log` takes it entry by
 /// entry, however long it is.
 const MAX_JSON: u64 = 48 * 1024 * 1024;
@@ -600,6 +606,8 @@ pub enum WoodpeckerError {
     Rejected(String),
     /// The token is good but may not do this (a write's 403): the host, and what it said.
     Forbidden(String, String),
+    /// The host has no such pipeline, step or repo (a read's 404).
+    Missing(String),
     Other(String),
 }
 
@@ -618,6 +626,9 @@ impl std::fmt::Display for WoodpeckerError {
                 "{h} refused this token: it has no push rights on the repo (403)."
             ),
             WoodpeckerError::Forbidden(h, said) => write!(f, "{h} refused: {said} (403)."),
+            WoodpeckerError::Missing(h) => {
+                write!(f, "{h} has no such pipeline, step or repo (404).")
+            }
             WoodpeckerError::Other(e) => write!(f, "{e}"),
         }
     }
@@ -642,22 +653,39 @@ fn said(body: &[u8]) -> String {
     short
 }
 
+/// A pipeline by its server's address, its repo's id there and its number.
+type PipelineKey = (String, u64, u64);
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 pub struct Woodpecker {
     agent: ureq::Agent,
     tokens: Box<dyn Tokens>,
+    /// What `current` read, and when; None: the server has no such pipeline.
+    seen: Mutex<HashMap<PipelineKey, (Instant, Option<Pipeline>)>>,
+    /// Hosts that could not be reached or turned the token down, and when.
+    down: Mutex<HashMap<String, Instant>>,
 }
 
 impl Woodpecker {
     pub fn new(tokens: Box<dyn Tokens>) -> Woodpecker {
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(TIMEOUT))
+            .timeout_connect(Some(CONNECT_TIMEOUT))
             .http_status_as_error(false)
             .max_redirects(0)
             .user_agent("refrail")
             .proxy(ureq::Proxy::try_from_env())
             .build()
             .into();
-        Woodpecker { agent, tokens }
+        Woodpecker {
+            agent,
+            tokens,
+            seen: Mutex::new(HashMap::new()),
+            down: Mutex::new(HashMap::new()),
+        }
     }
 
     pub fn has_token(&self, host: &str) -> bool {
@@ -681,6 +709,7 @@ impl Woodpecker {
             .ok_or_else(|| format!("{host} did not say whose token it is"))?
             .to_string();
         self.tokens.set(&host, token)?;
+        lock(&self.down).remove(&host);
         Ok(login)
     }
 
@@ -773,9 +802,7 @@ impl Woodpecker {
             401 => Err(WoodpeckerError::Rejected(host.to_string())),
             403 if method == Method::Get => Err(WoodpeckerError::Rejected(host.to_string())),
             403 => Err(WoodpeckerError::Forbidden(host.to_string(), said(&bytes))),
-            404 if method == Method::Get => Err(other(format!(
-                "{host} has no such pipeline, step or repo (404)."
-            ))),
+            404 if method == Method::Get => Err(WoodpeckerError::Missing(host.to_string())),
             s @ 300..=399 => Err(other(format!(
                 "{host} answered {s} with a redirect; refrail does not follow it with the token."
             ))),
@@ -840,6 +867,42 @@ impl Woodpecker {
             &format!("/api/repos/{}/pipelines/{}", t.repo, t.pipeline),
         )?;
         Ok(parse_pipeline(&v))
+    }
+
+    /// The pipeline as it is now, for a CI mark: one that is over is read once, any other again
+    /// after [`LIVE_TTL`]. None when it cannot be told: no token, no such pipeline, `budget`
+    /// (the requests the caller still allows) spent, or a host that failed, which is then left
+    /// alone for [`FAILED_TTL`].
+    pub fn current(&self, t: &Target, budget: &mut usize) -> Option<Pipeline> {
+        let key = (t.base(), t.repo, t.pipeline);
+        if let Some((at, p)) = lock(&self.seen).get(&key) {
+            let fresh = match p {
+                Some(p) => !p.running() || at.elapsed() < LIVE_TTL,
+                None => at.elapsed() < FAILED_TTL,
+            };
+            if fresh {
+                return p.clone();
+            }
+        }
+        let down = lock(&self.down)
+            .get(&t.host)
+            .is_some_and(|at| at.elapsed() < FAILED_TTL);
+        if down || *budget == 0 {
+            return None;
+        }
+        let read = match self.pipeline(t) {
+            Ok(p) => Some(p),
+            Err(WoodpeckerError::NoToken(_)) => return None,
+            // Only this pipeline is missing: the host answers.
+            Err(WoodpeckerError::Missing(_)) => None,
+            Err(_) => {
+                lock(&self.down).insert(t.host.clone(), Instant::now());
+                return None;
+            }
+        };
+        *budget -= 1;
+        lock(&self.seen).insert(key, (Instant::now(), read.clone()));
+        read
     }
 
     /// The end of a step's log: `max` bytes of its text at most.
