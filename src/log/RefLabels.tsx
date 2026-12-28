@@ -1,5 +1,5 @@
 import type React from "react";
-import { refColor } from "../branches";
+import { rankKey, refColor, type BranchRanks } from "../branches";
 import type { RefKind, RefLabel } from "../types";
 import EnvLabels, { type EnvMark } from "./EnvLabels";
 
@@ -13,7 +13,11 @@ const MAX_GROUPS = 3;
 /** Labels shown in the compact view, where most are only icons. */
 const MAX_COMPACT = 8;
 
-export function groupRefs(refs: RefLabel[]): Group[] {
+/**
+ * The labels of a row, the ones that matter first, so "+N" hides the least: the current branch,
+ * then the branches in the branch tree's order (trunks, favorites, yours, newest), then tags.
+ */
+export function groupRefs(refs: RefLabel[], ranks?: BranchRanks): Group[] {
   const groups: Group[] = [];
   const used = new Set<RefLabel>();
   const remotes = refs.filter((r) => r.kind === "remote");
@@ -39,8 +43,12 @@ export function groupRefs(refs: RefLabel[]): Group[] {
   for (const r of refs.filter((r) => r.kind === "tag" || r.kind === "other")) {
     groups.push({ text: r.name, icons: [r.kind], title: r.kind === "tag" ? `tag ${r.name}` : r.name, current: false, refs: [r] });
   }
-  // The current branch first, as JetBrains puts it.
-  return groups.sort((a, b) => Number(b.current) - Number(a.current));
+  const rank = (g: Group) => {
+    if (g.icons[0] === "tag" || g.icons[0] === "other") return Number.MAX_SAFE_INTEGER;
+    // A branch the tree does not know yet stands after those it does.
+    return Math.min(...g.refs.map((r) => ranks?.get(rankKey(r)) ?? Number.MAX_SAFE_INTEGER - 1));
+  };
+  return groups.sort((a, b) => Number(b.current) - Number(a.current) || rank(a) - rank(b));
 }
 
 export function RefIcon({ kind }: { kind: RefKind }) {
@@ -58,8 +66,11 @@ export default function RefLabels({
   tagNames = true,
   compact = false,
   env,
+  ranks,
 }: {
   refs: RefLabel[];
+  /** The branch tree's order. */
+  ranks?: BranchRanks;
   /** A right-click on a label: its refs, the branch first. */
   onMenu?: (e: React.MouseEvent, refs: RefLabel[]) => void;
   /** Tags with their names (else the icon, the name on hover). */
@@ -70,7 +81,7 @@ export default function RefLabels({
   env?: EnvMark[];
 }) {
   if (refs.length === 0 && !env?.length) return null;
-  const groups = groupRefs(refs);
+  const groups = groupRefs(refs, ranks);
   const most = compact ? MAX_COMPACT : MAX_GROUPS;
   const shown = groups.length > most ? groups.slice(0, most - 1) : groups;
   const named = (g: Group, i: number) => !(compact && i > 0) && (tagNames || g.icons[0] !== "tag");

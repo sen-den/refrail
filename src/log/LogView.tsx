@@ -6,7 +6,7 @@ import RefLabels from "./RefLabels";
 import { envMarks, mergeEnv, type EnvMark } from "./EnvLabels";
 import { loadView, rowColumns, saveView, type ViewOptions } from "./ViewMenu";
 import { ROW_H, arrowAt, colorAt, graphWidth, laneX, paintGraph } from "./paint";
-import { BranchMenu, loadFavorites, pickTargets, type BranchActions } from "../branches";
+import { BranchMenu, branchRanks, loadFavorites, pickTargets, type BranchActions, type BranchRanks } from "../branches";
 import { logDate } from "../format";
 import { CiLogContext, CiMark } from "../github";
 import { useTheme } from "../theme/store";
@@ -601,6 +601,7 @@ export default function LogView({
     [rowAt],
   );
 
+  const ranks = useMemo(() => branchRanks(refs?.refs ?? [], loadFavorites(repo.id), me), [refs, me, repo.id]);
   const onRefMenu = useCallback((e: React.MouseEvent, labels: RefLabel[]) => {
     setRefMenu({ x: e.clientX, y: e.clientY, refs: labels });
   }, []);
@@ -986,6 +987,7 @@ export default function LogView({
                   github={github}
                   view={view}
                   columns={columns}
+                  ranks={ranks}
                   onRefMenu={onRefMenu}
                   onDown={onRowDown}
                   onMove={onRowMove}
@@ -1224,6 +1226,7 @@ type RowProps = {
   github: GithubRepo | null;
   view: ViewOptions;
   columns: string;
+  ranks: BranchRanks;
   onRefMenu: (e: React.MouseEvent, refs: RefLabel[]) => void;
   onDown: (e: React.MouseEvent<HTMLDivElement>, index: number) => void;
   onMove: (e: React.MouseEvent<HTMLDivElement>, index: number) => void;
@@ -1231,7 +1234,7 @@ type RowProps = {
   onAi: (e: React.MouseEvent<HTMLSpanElement>, index: number, how: "enter" | "leave" | "click") => void;
 };
 
-const LogRow = memo(function LogRow({ index, row, selected, mine, ci, env, bookmark, ai, aiRunning, tinted, github, view, columns, onRefMenu, onDown, onMove, onMenu, onAi }: RowProps) {
+const LogRow = memo(function LogRow({ index, row, selected, mine, ci, env, bookmark, ai, aiRunning, tinted, github, view, columns, ranks, onRefMenu, onDown, onMove, onMenu, onAi }: RowProps) {
   const base = selected ? "lrow selected" : row?.inHead && view.tintCurrent ? "lrow current" : "lrow";
   const dimmed = view.dimMerges && row && row.parents > 1 ? `${base} merge-dim` : base;
   const cls = tinted ? `${dimmed} ai-covered` : dimmed;
@@ -1274,7 +1277,7 @@ const LogRow = memo(function LogRow({ index, row, selected, mine, ci, env, bookm
           </span>
         )}
         <span className="subject-text">{row?.subject}</span>
-        {row && <RefLabels refs={row.refs} onMenu={onRefMenu} tagNames={view.tagNames} compact={view.compactRefs} env={env} />}
+        {row && <RefLabels refs={row.refs} ranks={ranks} onMenu={onRefMenu} tagNames={view.tagNames} compact={view.compactRefs} env={env} />}
       </div>
       {view.author && <div className={mine ? "c-author mine" : "c-author"}>{row?.author}</div>}
       {view.date && <div className="c-date">{row && logDate(row.time)}</div>}

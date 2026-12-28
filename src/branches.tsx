@@ -120,6 +120,16 @@ export function compareBranches(a: BranchRef, b: BranchRef, favorites: Favorites
   );
 }
 
+/** Places of branches in that order, by `rankKey`: for a list that has only names and kinds. */
+export type BranchRanks = Map<string, number>;
+
+export const rankKey = (r: { kind: RefKind; name: string }) => `${r.kind}:${r.name}`;
+
+export function branchRanks(refs: BranchRef[], favorites: Favorites, me: Identity | null): BranchRanks {
+  const branches = refs.filter((r) => r.kind === "local" || r.kind === "remote");
+  return new Map(branches.sort((a, b) => compareBranches(a, b, favorites, me)).map((r, i) => [rankKey(r), i]));
+}
+
 /** A branch commits can be cherry-picked onto; one checked out says where, and is not offered. */
 export type PickTarget = { name: string; disabled: string | null };
 
