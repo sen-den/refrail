@@ -37,6 +37,17 @@ function size(bytes: number): string {
   return bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
+/** What a long log is missing, by step: "the first 27.0 MB of build and the first 310 KB of test". */
+function leftOut(log: CiLog): string {
+  const cut = log.sections.filter((s) => s.leftOut > 0).sort((a, b) => b.leftOut - a.leftOut);
+  const parts = cut.slice(0, 3).map((s) => `the first ${size(s.leftOut)} of ${s.title}`);
+  // A GitHub Actions job's log is one text, cut before it is split into steps.
+  const before = log.leftOut - cut.reduce((n, s) => n + s.leftOut, 0);
+  if (before > 0) parts.unshift(`the job's first ${size(before)}`);
+  if (cut.length > 3) parts.push(`the start of ${cut.length - 3} more ${cut.length === 4 ? "step" : "steps"}`);
+  return parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : (parts[0] ?? "");
+}
+
 function stateWord(s: LogSection): string {
   if (s.exitCode !== null && s.failing) return `${s.state ?? "failed"}, exit code ${s.exitCode}`;
   return s.state ?? (s.failing ? "failed" : "");
@@ -243,7 +254,7 @@ export default function CiLogView({ tab, onAddToken }: { tab: CiLogTab; onAddTok
         </p>
       )}
       {log && log.leftOut > 0 && (
-        <p className="cl-cut-note">The log is over 5 MB: its first {size(log.leftOut)} are left out here. Open it in the browser for all of it.</p>
+        <p className="cl-cut-note">This log is too long to show whole. Left out here: {leftOut(log)}. Open it in the browser for all of it.</p>
       )}
       {log && (
         <div className="cl-scroll" ref={scroller} onScroll={(e) => setView({ top: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight })}>

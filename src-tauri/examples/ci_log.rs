@@ -49,13 +49,14 @@ fn main() {
             );
             for s in &log.sections {
                 println!(
-                    "{} {} ({}{} lines)",
+                    "{} {} ({}{} lines, {} bytes left out)",
                     if s.failing { "✗" } else { "·" },
                     s.title,
                     s.state
                         .as_deref()
                         .map_or(String::new(), |st| format!("{st}, ")),
-                    s.lines.len()
+                    s.lines.len(),
+                    s.left_out
                 );
             }
             if let Some(first) = log.sections.first() {

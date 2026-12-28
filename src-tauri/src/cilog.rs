@@ -14,10 +14,17 @@ use serde::{Deserialize, Serialize};
 use crate::github::{Check, CiState, Github, GithubError};
 use crate::woodpecker::{self, Target, Woodpecker, WoodpeckerError};
 
-/// A log keeps its last 5 MB.
-pub const MAX_LOG: usize = 5 * 1024 * 1024;
-/// Logs of finished checks kept in memory.
+/// What a log may hold, shared among its steps by `share`.
+pub const MAX_LOG: usize = 50 * 1024 * 1024;
+/// The end every step keeps, however long the others are.
+const STEP_END: usize = 256 * 1024;
+/// What a line counts as at least, so that a log is at most about 546,000 lines: a page is no
+/// taller than 33.5 million device pixels, and the lines past that (18 pixels each, times the
+/// display's scaling, up to 300%) could not be scrolled to.
+const LINE_COST: usize = 96;
+/// Logs of finished checks kept in memory, and the text they may hold together.
 const KEPT: usize = 10;
+const KEPT_BYTES: usize = 2 * MAX_LOG;
 
 /// A check whose log to read: the commit, and the check as its CI lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,7 +155,8 @@ pub struct CiLog {
     pub waits_for_approval: bool,
     /// The failing steps first, then the others in their order.
     pub sections: Vec<Section>,
-    /// Bytes left out from the start, over 5 MB in all.
+    /// Bytes left out in all: each section's `left_out`, and what a GitHub Actions job's log lost
+    /// before its first section.
     pub left_out: usize,
     /// The Woodpecker server it came from, for its token dialog.
     pub server: Option<TokenHost>,
@@ -181,9 +189,37 @@ impl Section {
         }
     }
 
-    fn bytes(&self) -> usize {
-        self.lines.iter().map(|l| l.len() + 1).sum()
+    fn cost(&self) -> usize {
+        self.lines.iter().map(|l| cost(l)).sum()
     }
+
+    /// Keeps its last lines that cost at most `room` (the end of the last one, when that alone is
+    /// longer), and counts the rest as left out.
+    fn keep_end(&mut self, room: usize) {
+        let mut kept = 0;
+        let mut from = self.lines.len();
+        while from > 0 && kept + cost(&self.lines[from - 1]) <= room {
+            from -= 1;
+            kept += cost(&self.lines[from]);
+        }
+        if from == self.lines.len()
+            && let Some(last) = self.lines.last_mut()
+        {
+            let mut at = last.len().saturating_sub(room);
+            while !last.is_char_boundary(at) {
+                at += 1;
+            }
+            self.left_out += at;
+            last.drain(..at);
+            from -= 1;
+        }
+        self.left_out += self.lines.drain(..from).map(|l| l.len() + 1).sum::<usize>();
+        self.lines.shrink_to_fit();
+    }
+}
+
+fn cost(line: &str) -> usize {
+    (line.len() + 1).max(LINE_COST)
 }
 
 /// A line as a terminal would show it: what follows its last carriage return, without ANSI
@@ -305,29 +341,38 @@ fn failing_first(sections: Vec<Section>) -> Vec<Section> {
     failing
 }
 
-/// Keeps the sections within `budget` bytes, in their order: each keeps its last lines that
-/// fit; what does not fit is counted as left out.
-fn within(sections: &mut [Section], mut budget: usize) -> usize {
-    let mut left_out = 0;
-    for s in sections {
-        let size = s.bytes();
-        if size <= budget {
-            budget -= size;
-            continue;
-        }
-        let mut kept = 0;
-        let mut from = s.lines.len();
-        while from > 0 && kept + s.lines[from - 1].len() < budget {
-            from -= 1;
-            kept += s.lines[from].len() + 1;
-        }
-        let dropped = size - kept;
-        s.lines.drain(..from);
-        s.left_out += dropped;
-        left_out += dropped;
-        budget -= kept;
+/// Cuts the sections to `max` in all, each at its start. Every section keeps its end
+/// (`STEP_END`, or an even share when there are many); what is left goes to the failing ones
+/// first, then the running ones, then the others, the shortest first so that a long one is cut
+/// rather than several short ones.
+fn share(sections: &mut [Section], max: usize) {
+    let costs: Vec<usize> = sections.iter().map(Section::cost).collect();
+    if costs.iter().sum::<usize>() <= max {
+        return;
     }
-    left_out
+    let end = STEP_END.min(max / sections.len());
+    let mut rooms: Vec<usize> = costs.iter().map(|c| end.min(*c)).collect();
+    let mut left = max - rooms.iter().sum::<usize>();
+    let mut order: Vec<usize> = (0..sections.len()).collect();
+    order.sort_by_key(|&i| {
+        let s = &sections[i];
+        let rank = match s.state.as_deref() {
+            _ if s.failing => 0,
+            Some("running") => 1,
+            _ => 2,
+        };
+        (rank, costs[i])
+    });
+    for i in order {
+        let more = left.min(costs[i] - rooms[i]);
+        rooms[i] += more;
+        left -= more;
+    }
+    for (i, s) in sections.iter_mut().enumerate() {
+        if rooms[i] < costs[i] {
+            s.keep_end(rooms[i]);
+        }
+    }
 }
 
 /// Reads to the end, keeping the last `max` bytes from the start of a line; returns them and
@@ -432,6 +477,13 @@ impl CiLogs {
         if !built.running {
             kept.push_front((key, Arc::clone(&built)));
             kept.truncate(KEPT);
+            let mut held = 0;
+            let fit = kept.iter().take_while(|(_, l)| {
+                held += l.sections.iter().map(Section::cost).sum::<usize>();
+                held <= KEPT_BYTES
+            });
+            let fit = fit.count();
+            kept.truncate(fit);
         }
         Ok(built)
     }
@@ -448,13 +500,16 @@ impl CiLogs {
                 )),
                 e => LogError::plain(e.to_string()),
             })?;
+        let mut sections = failing_first(actions_sections(&text, left_out > 0));
+        share(&mut sections, MAX_LOG);
+        let left_out = left_out + sections.iter().map(|s| s.left_out).sum::<usize>();
         Ok(CiLog {
             source: "GitHub Actions",
             check: check.name.clone(),
             url: check.url.clone(),
             running,
             waits_for_approval: false,
-            sections: failing_first(actions_sections(&text, left_out > 0)),
+            sections,
             left_out,
             server: None,
         })
@@ -482,13 +537,12 @@ impl CiLogs {
                 s.exit_code = Some(step.exit_code);
             }
             if step.started {
-                s.lines = self
+                let log = self
                     .woodpecker
-                    .step_log(t, step.id)
-                    .map_err(error)?
-                    .iter()
-                    .map(|l| plain(l))
-                    .collect();
+                    .step_log(t, step.id, MAX_LOG)
+                    .map_err(error)?;
+                s.lines = log.lines.iter().map(|l| plain(l)).collect();
+                s.left_out = log.left_out;
             }
             if let Some(e) = &step.error {
                 s.lines.push(format!("Error: {e}"));
@@ -496,9 +550,11 @@ impl CiLogs {
                 s.lines.push(format!("Error: exit code {}", step.exit_code));
             }
             sections.push(s);
+            // At each step, so that several long ones are never held whole together.
+            share(&mut sections, MAX_LOG);
         }
-        let mut sections = failing_first(sections);
-        let left_out = within(&mut sections, MAX_LOG);
+        let sections = failing_first(sections);
+        let left_out = sections.iter().map(|s| s.left_out).sum();
         Ok(CiLog {
             source: "Woodpecker",
             check: check.name.clone(),
@@ -927,21 +983,79 @@ mod tests {
         );
     }
 
+    /// A step of `n` lines, each costing 100: "0…", "1…".
+    fn step(title: &str, state: &str, n: usize) -> Section {
+        let mut s = Section::new(title);
+        s.state = Some(state.into());
+        s.failing = state == "failure";
+        s.lines = (0..n).map(|i| format!("{i:<99}")).collect();
+        s
+    }
+
     #[test]
-    fn keeps_the_last_five_megabytes_and_names_what_it_cannot_read() {
+    fn a_long_log_gives_room_to_failing_and_running_steps_and_leaves_every_step_its_end() {
+        let shown = |sections: &[Section]| -> Vec<(usize, usize)> {
+            sections
+                .iter()
+                .map(|s| (s.lines.len(), s.left_out))
+                .collect()
+        };
+        let mut all = vec![step("clone", "success", 2), step("build", "success", 8)];
+        share(&mut all, 1000);
+        assert_eq!(shown(&all), [(2, 0), (8, 0)], "what fits is whole");
+
+        // The case that hid the running step: an earlier, noisy one that passed.
+        let mut noisy = vec![
+            step("clone", "success", 2),
+            step("build", "success", 100_000),
+            step("test", "running", 40_000),
+        ];
+        share(&mut noisy, 5_000_000);
+        assert_eq!(shown(&noisy)[0], (2, 0));
+        assert_eq!(shown(&noisy)[2], (40_000, 0), "the running step is whole");
+        assert_eq!(shown(&noisy)[1], (9_998, 90_002 * 100));
+        assert!(
+            noisy[1].lines.last().unwrap().starts_with("99999 "),
+            "its end is kept"
+        );
+
+        let mut red = vec![
+            step("build", "success", 50_000),
+            step("lint", "running", 50_000),
+            step("test", "failure", 50_000),
+        ];
+        share(&mut red, 5_000_000);
+        let end = STEP_END / 100;
+        assert_eq!(red[0].lines.len(), end);
+        assert_eq!(red[1].lines.len(), end);
+        assert!(red[2].lines.len() > 44_000, "the failing step goes first");
+        assert!(red.iter().map(Section::cost).sum::<usize>() <= 5_000_000);
+
+        let mut one = vec![step("a", "running", 1), step("b", "success", 1)];
+        one[0].lines = vec!["і".repeat(500)];
+        share(&mut one, 201);
+        assert_eq!(
+            one[0].lines[0],
+            "і".repeat(50),
+            "a line too long keeps its end"
+        );
+        assert_eq!(one[0].left_out, 900);
+        assert_eq!(one[1].lines.len(), 1);
+
+        let mut short = vec![Section::new("dots")];
+        short[0].lines = vec![".".into(); 10];
+        share(&mut short, 5 * LINE_COST);
+        assert_eq!(shown(&short), [(5, 10)], "a short line counts as more");
+    }
+
+    #[test]
+    fn keeps_a_logs_end_and_names_what_it_cannot_read() {
         let text = "a".repeat(10) + "\n" + &"b".repeat(30) + "\n" + &"c".repeat(30) + "\n";
         let (kept, left) = read_tail(text.as_bytes(), 40).unwrap();
         assert_eq!(String::from_utf8(kept).unwrap(), "c".repeat(30) + "\n");
         assert_eq!(left, 42, "from the start of a whole line");
         let (kept, left) = read_tail(text.as_bytes(), 1000).unwrap();
         assert_eq!((kept.len(), left), (text.len(), 0));
-
-        let mut sections = vec![Section::new("test"), Section::new("clone")];
-        sections[0].lines = vec!["x".repeat(9), "y".repeat(9)];
-        sections[1].lines = vec!["z".repeat(9)];
-        assert_eq!(within(&mut sections, 15), 20);
-        assert_eq!(sections[0].lines, ["y".repeat(9)]);
-        assert!(sections[1].lines.is_empty());
 
         let logs = logs(github("http://127.0.0.1:9"), Memory::default());
         let elsewhere = check(

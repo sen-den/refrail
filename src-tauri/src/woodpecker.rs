@@ -13,19 +13,21 @@
 //! HTTPS (a server on this machine excepted, for tests and sandboxes), and redirects are not
 //! followed, so it cannot be carried anywhere else.
 
-use std::collections::HashMap;
-use std::io::Read;
+use std::collections::{HashMap, VecDeque};
+use std::io::{BufReader, Read};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::de::{Deserializer, SeqAccess, Visitor};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::git::Limiter;
 
 const KEYCHAIN_SERVICE: &str = "refrail";
 const TIMEOUT: Duration = Duration::from_secs(30);
-/// A step's log as JSON is read up to this size (base64 makes it a third bigger than the text).
+/// An answer as JSON is read up to this size. A step's log is not: `read_log` takes it entry by
+/// entry, however long it is.
 const MAX_JSON: u64 = 48 * 1024 * 1024;
 
 /// Woodpecker requests at once, across the app.
@@ -489,30 +491,75 @@ pub fn parse_pipeline(v: &Value) -> Pipeline {
     }
 }
 
+/// The end of a step's log.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct LogTail {
+    pub lines: Vec<String>,
+    /// Bytes left out before them.
+    pub left_out: usize,
+}
+
+/// A log entry, as Woodpecker sends it.
+#[derive(Deserialize)]
+struct LogEntry {
+    #[serde(default, rename = "type")]
+    kind: Option<u64>,
+    #[serde(default)]
+    line: Option<u64>,
+    #[serde(default)]
+    data: Option<String>,
+}
+
 /// A step's log lines: the output (stdout and stderr) of `GET /api/repos/<id>/logs/<n>/<step>`,
-/// in order. Exit-code, metadata and progress entries are left out.
-pub fn parse_log(v: &Value) -> Vec<String> {
-    let Some(entries) = v.as_array() else {
-        return Vec::new();
-    };
-    let mut entries: Vec<&Value> = entries
-        .iter()
-        .filter(|e| matches!(e.get("type").and_then(Value::as_u64), Some(0 | 1) | None))
-        .collect();
-    entries.sort_by_key(|e| e.get("line").and_then(Value::as_u64).unwrap_or(0));
-    let mut lines = Vec::new();
-    for e in entries {
-        let data = e
-            .get("data")
-            .and_then(Value::as_str)
-            .and_then(base64)
-            .unwrap_or_default();
-        let text = String::from_utf8_lossy(&data);
-        for line in text.trim_end_matches('\n').split('\n') {
-            lines.push(line.to_string());
+/// in order. Exit-code, metadata and progress entries are left out. Entries are taken one by
+/// one and only the last ones, `max` bytes of text, are held, so a long log costs no more than
+/// that.
+pub fn read_log(reader: impl Read, max: usize) -> serde_json::Result<LogTail> {
+    struct Entries {
+        max: usize,
+    }
+    impl<'de> Visitor<'de> for Entries {
+        type Value = LogTail;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a list of log entries")
+        }
+
+        /// `null`: a step with no output.
+        fn visit_unit<E>(self) -> Result<LogTail, E> {
+            Ok(LogTail::default())
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<LogTail, A::Error> {
+            let mut held: VecDeque<(u64, String)> = VecDeque::new();
+            let (mut bytes, mut left_out) = (0, 0);
+            while let Some(e) = seq.next_element::<LogEntry>()? {
+                if !matches!(e.kind, Some(0 | 1) | None) {
+                    continue;
+                }
+                let data = e.data.as_deref().and_then(base64).unwrap_or_default();
+                let text = String::from_utf8_lossy(&data).into_owned();
+                bytes += text.len() + 1;
+                held.push_back((e.line.unwrap_or(0), text));
+                while bytes > self.max && held.len() > 1 {
+                    let size = held.pop_front().map_or(0, |(_, t)| t.len() + 1);
+                    bytes -= size;
+                    left_out += size;
+                }
+            }
+            held.make_contiguous().sort_by_key(|(line, _)| *line);
+            let mut lines = Vec::with_capacity(held.len());
+            for (_, text) in held {
+                lines.extend(text.trim_end_matches('\n').split('\n').map(str::to_string));
+            }
+            Ok(LogTail { lines, left_out })
         }
     }
-    lines
+    let mut json =
+        serde_json::Deserializer::from_reader(BufReader::with_capacity(64 * 1024, reader));
+    let log = json.deserialize_any(Entries { max })?;
+    json.end()?;
+    Ok(log)
 }
 
 /// Standard or URL-safe base64, padded or not: Go's JSON for a byte slice.
@@ -664,6 +711,28 @@ impl Woodpecker {
         body: Option<&Value>,
         token: &str,
     ) -> Result<(u16, Vec<u8>), WoodpeckerError> {
+        self.send(scheme, host, method, path, body, token, |status, reader| {
+            let mut bytes = Vec::new();
+            reader
+                .take(MAX_JSON)
+                .read_to_end(&mut bytes)
+                .map_err(|e| WoodpeckerError::Other(format!("{host}: {e}")))?;
+            Ok((status, bytes))
+        })
+    }
+
+    /// `request`, with a good answer's body given to `take` as it arrives.
+    #[allow(clippy::too_many_arguments)]
+    fn send<T>(
+        &self,
+        scheme: &str,
+        host: &str,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        token: &str,
+        take: impl FnOnce(u16, &mut dyn Read) -> Result<T, WoodpeckerError>,
+    ) -> Result<T, WoodpeckerError> {
         let other = |e: String| WoodpeckerError::Other(e);
         let url = format!("{scheme}://{host}{path}");
         let auth = format!("Bearer {token}");
@@ -691,6 +760,9 @@ impl Woodpecker {
         };
         let mut resp = sent.map_err(|e| other(format!("{host} could not be reached: {e}")))?;
         let status = resp.status().as_u16();
+        if matches!(status, 200 | 204) {
+            return take(status, &mut resp.body_mut().as_reader());
+        }
         let mut bytes = Vec::new();
         resp.body_mut()
             .as_reader()
@@ -698,7 +770,6 @@ impl Woodpecker {
             .read_to_end(&mut bytes)
             .map_err(|e| other(format!("{host}: {e}")))?;
         match status {
-            200 | 204 => Ok((status, bytes)),
             401 => Err(WoodpeckerError::Rejected(host.to_string())),
             403 if method == Method::Get => Err(WoodpeckerError::Rejected(host.to_string())),
             403 => Err(WoodpeckerError::Forbidden(host.to_string(), said(&bytes))),
@@ -771,12 +842,23 @@ impl Woodpecker {
         Ok(parse_pipeline(&v))
     }
 
-    pub fn step_log(&self, t: &Target, step: u64) -> Result<Vec<String>, WoodpeckerError> {
-        let v = self.json(
-            t,
-            &format!("/api/repos/{}/logs/{}/{step}", t.repo, t.pipeline),
-        )?;
-        Ok(parse_log(&v))
+    /// The end of a step's log: `max` bytes of its text at most.
+    pub fn step_log(&self, t: &Target, step: u64, max: usize) -> Result<LogTail, WoodpeckerError> {
+        let token = self.token(t)?;
+        let path = format!("/api/repos/{}/logs/{}/{step}", t.repo, t.pipeline);
+        self.send(
+            &t.scheme,
+            &t.host,
+            Method::Get,
+            &path,
+            None,
+            &token,
+            |_, body| {
+                read_log(body, max).map_err(|e| {
+                    WoodpeckerError::Other(format!("{}'s log could not be read: {e}", t.host))
+                })
+            },
+        )
     }
 
     /// A page of a repo's pipelines, newest first; `query` is the filter's query string.
@@ -884,7 +966,17 @@ mod tests {
             { "line": 2, "type": 2, "data": "MQ==" },
             { "line": 3, "type": 1, "data": null }
         ]);
-        assert_eq!(parse_log(&log), vec!["first", "second", ""]);
+        let log = log.to_string();
+        let all = read_log(log.as_bytes(), 1000).unwrap();
+        assert_eq!(
+            (all.lines, all.left_out),
+            (vec!["first".into(), "second".into(), "".into()], 0)
+        );
+        assert_eq!(
+            read_log("null".as_bytes(), 1000).unwrap(),
+            LogTail::default()
+        );
+        assert!(read_log(&log.as_bytes()[..log.len() - 3], 1000).is_err());
         let p = parse_pipeline(&json!({ "number": 390, "status": "failure", "workflows": [
             { "pid": 1, "name": "build", "state": "failure", "children": [
                 { "id": 11, "pid": 2, "name": "clone", "state": "success", "exit_code": 0, "started": 5 },
