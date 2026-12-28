@@ -454,7 +454,8 @@ All three run the headless `claude -p` CLI in the repo with the user's own Claud
 - `v0.1.10` (2026-12-19), with phase 59: the trunk as a straight line on the left, every branch to its right.
 - `v0.1.11` (2026-12-20), with phase 60: the Branches board shows CI waiting for approval, local branches with a Push button, and author dates.
 - `v0.1.12` (2026-12-21): the Files tree copies a path from the repo root from its right-click menu or with Ctrl+Shift+Alt+C.
-- `v0.1.13` (2026-12-22), with phases 61 to 63: dividers between stacked panes that can be dragged, lines added and removed and copy path in the Diff tab's tree, and a project's repo order kept after a restart. It is the latest.
+- `v0.1.13` (2026-12-22), with phases 61 to 63: dividers between stacked panes that can be dragged, lines added and removed and copy path in the Diff tab's tree, and a project's repo order kept after a restart.
+- `v0.1.14` (2026-12-28): pins, folds and the order of loose repos kept after a restart; the CI tab's Woodpecker server found by what most commits name; origin's trunks first among a row's labels and in branch lists, with unpushed local trunks highlighted; and CI logs up to 50 MB, a longer one keeping its failing and running steps. It is the latest.
 
 ## Stack
 
